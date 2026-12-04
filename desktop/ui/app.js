@@ -248,7 +248,22 @@ function selectionWarnings(s,p){
  const same=all.filter(x=>x.s.key+"/"+x.p.id!==k&&identity(x).toLowerCase()===(p.internalId||p.id).toLowerCase());
  if(same.length)out.push("Potential package ID collision: "+same.map(x=>x.s.key).join(", "));
  if(!selected.has(k))return out;
- for(const raw of p.requires||[]){const r=relationParts(raw),matches=chosen.filter(x=>identity(x)===r.id);if(!matches.length)out.push("Required package not selected: "+r.id+(r.version?" "+r.version:"")+" (USB not checked)");else if(r.version)out.push("Requirement version not yet verified: "+r.id+" "+r.version);}
- for(const other of chosen){if(other.s.key+"/"+other.p.id===k)continue;for(const raw of p.conflicts||[]){const r=relationParts(raw);if(r.id===identity(other))out.push("Declared conflict with "+other.p.name+(r.version?" ("+r.version+"; range not evaluated)":""));}for(const raw of other.p.conflicts||[]){const r=relationParts(raw);if(r.id===(p.internalId||p.id))out.push(other.p.name+" declares a conflict"+(r.version?" ("+r.version+"; range not evaluated)":""));}}
+ function evaluate(x,range){return SparkVersions.satisfies(preferredRelease(x.s,x.p)?.tag_name,range);}
+ for(const raw of p.requires||[]){
+  const r=relationParts(raw),matches=chosen.filter(x=>identity(x)===r.id);
+  if(!matches.length){out.push("Required package not selected: "+r.id+(r.version?" "+r.version:"")+" (USB not checked)");continue;}
+  const outcomes=matches.map(x=>evaluate(x,r.version));
+  if(r.version){if(outcomes.includes(true))out.push("Requirement provisionally met by release tag: "+r.id+" "+r.version+" (mod.json not verified)");else if(outcomes.includes(null))out.push("Requirement version unresolved: "+r.id+" "+r.version);else out.push("Selected release tags do not meet requirement: "+r.id+" "+r.version+" (provisional)");}
+ }
+ function conflict(owner,other,raw){const r=relationParts(raw);if(r.id!==identity(other))return;const result=evaluate(other,r.version);if(result===false)return;out.push((result===null?"Possible version-specific conflict: ":"Declared conflict: ")+owner.p.name+" / "+other.p.name+(r.version?" ("+r.version+"; release tag provisional)":""));}
+ for(const other of chosen){if(other.s.key+"/"+other.p.id===k)continue;for(const raw of p.conflicts||[])conflict({s,p},other,raw);for(const raw of other.p.conflicts||[])conflict(other,{s,p},raw);}
+ // Only selected, uniquely identified dependencies create graph edges.
+ const byId=new Map();for(const x of chosen){const id=identity(x);if(!byId.has(id))byId.set(id,[]);byId.get(id).push(x);}
+ const visiting=new Set(),visited=new Set(),trail=[];
+ function walk(x){const id=x.s.key+"/"+x.p.id;if(visiting.has(id)){const i=trail.findIndex(t=>t.key===id);return [...trail.slice(i).map(t=>t.name),x.p.name];}if(visited.has(id))return null;visiting.add(id);trail.push({key:id,name:x.p.name});
+  for(const raw of x.p.requires||[]){const r=relationParts(raw),targets=byId.get(r.id)||[];if(targets.length===1){const cycle=walk(targets[0]);if(cycle)return cycle;}}
+  trail.pop();visiting.delete(id);visited.add(id);return null;
+ }
+ const cycle=walk({s,p});if(cycle)out.push("Declared dependency cycle: "+cycle.join(" → "));
  return [...new Set(out)];
 }
