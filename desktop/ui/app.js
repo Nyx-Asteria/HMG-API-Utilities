@@ -21,6 +21,7 @@ function navigate(page){
   document.querySelectorAll("nav button").forEach(b=>{if(b.dataset.page===page)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
   for(const s of main.children)s.hidden=s.id!==page;
   main.scrollTop=pageScroll.get(page)||0;
+  if(page==="usb"&&!usbDiscovered&&!usbBusy)refreshUSB();
 }
 function pushPage(node){
   const origin=visiblePage();
@@ -54,7 +55,7 @@ function hubTab(collections){$("packages").setAttribute("aria-pressed",String(!c
 $("packages").addEventListener("click",()=>hubTab(false));
 $("collections").addEventListener("click",()=>hubTab(true));
 for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","display_mode"],["release","release_preference"]]) $(id).addEventListener("change",e=>change(key,e.target.value));
-(async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();drawCatalog();})();
+(async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();queueMicrotask(drawCatalog);})();
 
 let sources=[], sourceBusy=false, sourceReady=false;
 const selected=new Set();
@@ -355,15 +356,79 @@ function effectiveRelations(s,p,key){
  return [...new Map([...declared,...native].map(r=>[JSON.stringify(relationParts(r)),r])).values()];
 }
 
-let usbVolumes=[],usbBusy=false;
-function usbControls(){ $("usb-refresh").disabled=usbBusy;$("usb-volume").disabled=usbBusy||!usbVolumes.length;$("usb-inspect").disabled=usbBusy||!usbVolumes.length;}
-$("usb-refresh").onclick=async()=>{usbBusy=true;usbControls();$("usb-inventory").replaceChildren();try{usbVolumes=await invoke("list_usb_volumes");$("usb-volume").replaceChildren(...usbVolumes.map((v,i)=>{const o=el("option",(v.label||"USB")+" · "+v.root+" · "+(v.free/1073741824).toFixed(1)+" GiB free / "+(v.capacity/1073741824).toFixed(1)+" GiB");o.value=String(i);return o;}));$("usb-status").textContent=usbVolumes.length?"Select a mounted exFAT USB volume.":"No eligible mounted exFAT USB volumes.";}catch(e){usbVolumes=[];$("usb-volume").replaceChildren();$("usb-status").textContent=String(e);}finally{usbBusy=false;usbControls();}};
-$("usb-volume").onchange=()=>{$("usb-inventory").replaceChildren();$("usb-status").textContent="Select Inspect packages to scan this volume.";};
-$("usb-inspect").onclick=async()=>{const v=usbVolumes[Number($("usb-volume").value)];if(!v||usbBusy)return;usbBusy=true;usbControls();const out=$("usb-inventory");out.replaceChildren();$("usb-status").textContent="Inspecting HMGAPI/updates…";try{const result=await invoke("inspect_usb_volume",{id:v.id,root:v.root});$("usb-status").textContent=result.entries.length+" entries · read-only inventory";out.append(el("p",result.metadata.message));for(const w of result.warnings)out.append(el("p",w));for(const r of result.entries){const card=el("article");card.className="source-card";card.append(el("strong",r.filename),el("p",r.bytes.toLocaleString()+" bytes"));if(r.package)card.append(el("p",r.package.name+" · "+r.package.id+" · "+r.package.version),el("p","SHA-256: "+r.package.sha256),el("p","Origin and signature not verified"));if(r.association&&r.package){card.append(el("p","Lock state: "+r.association.lock_state));if(r.association.provenance){const p=r.association.provenance;card.append(el("p","Recorded origin (unverified): "+p.repository+" · "+p.releaseTag+" · "+p.asset+(p.member?" · "+p.member:"")));}if(r.association.warning)card.append(el("p","⚠ "+r.association.warning));}if(r.warning)card.append(el("p","⚠ "+r.warning));out.append(card);}}catch(e){$("usb-status").textContent=String(e);}finally{usbBusy=false;usbControls();}};usbControls();
+let usbVolumes=[],usbBusy=false,usbDiscovered=false;
+let usbDestination=null;
+function selectedUSB(){
+ const value=$("usb-volume").value;
+ return value===""?null:usbVolumes[Number(value)]||null;
+}
+function usbControls(){
+ $("usb-refresh").disabled=usbBusy;
+ $("usb-volume").disabled=usbBusy||!usbVolumes.length;
+}
+function capacity(v){
+ $("usb-capacity").hidden=!v;
+ if(!v)return;
+ const used=Math.max(0,v.capacity-v.free);
+ const gib=n=>(n/1073741824).toFixed(1)+" GiB";
+ $("usb-capacity-name").textContent=(v.label||"USB")+" · "+v.root;
+ $("usb-capacity-text").textContent=gib(v.free)+" free / "+gib(v.capacity);
+ const bar=$("usb-capacity-bar");
+ bar.max=Math.max(1,v.capacity);bar.value=Math.min(bar.max,used);
+ bar.setAttribute("aria-valuetext",gib(used)+" used, "+gib(v.free)+" free");
+}
+function renderUSBInventory(result){
+ const out=$("usb-inventory");out.replaceChildren();
+ const recognized=result.entries.filter(r=>r.package).length;
+ $("usb-status").textContent=recognized+" packages · "+result.entries.length+" entries · read-only inventory";
+ capacity(result.volume);
+ if(!result.entries.length){
+  const empty=el("div");empty.className="usb-empty";
+  const plus=el("button","+");plus.className="usb-add";plus.type="button";plus.setAttribute("aria-label","Add packages in Package Hub");plus.onclick=()=>{hubTab(false);navigate("hub");};
+  empty.append(plus,el("h2","No packages found"),el("p","Add packages in Package Hub"),el("p","Logs have not been scanned yet."));out.append(empty);
+ }
+ const diagnostic=el("details");diagnostic.append(el("summary","Inventory diagnostics"),el("p",result.metadata.message));for(const w of result.warnings)diagnostic.append(el("p",w));out.append(diagnostic);
+ for(const r of result.entries){
+  const card=el("article");card.className="source-card";card.append(el("strong",r.filename),el("p",r.bytes.toLocaleString()+" bytes"));
+  if(r.package)card.append(el("p",r.package.name+" · "+r.package.id+" · "+r.package.version),el("p","SHA-256: "+r.package.sha256),el("p","Origin and signature not verified"));
+  if(r.association&&r.package){
+   card.append(el("p","Lock state: "+r.association.lock_state));
+   if(r.association.provenance){const p=r.association.provenance;card.append(el("p","Recorded origin (unverified): "+p.repository+" · "+p.releaseTag+" · "+p.asset+(p.member?" · "+p.member:"")));}
+   if(r.association.warning)card.append(el("p","⚠ "+r.association.warning));
+  }
+  if(r.warning)card.append(el("p","⚠ "+r.warning));out.append(card);
+ }
+}
+async function scanSelectedUSB(){
+ const v=selectedUSB();$("usb-inventory").replaceChildren();capacity(v);
+ if(!v){usbDestination=null;$("usb-status").textContent="No eligible mounted exFAT USB volumes.";return;}
+ usbDestination={id:v.id,root:v.root};
+ $("usb-status").textContent="Inspecting HMGAPI/updates…";
+ try{const result=await invoke("inspect_usb_volume",{id:v.id,root:v.root});renderUSBInventory(result);}
+ catch(e){$("usb-status").textContent="Scan failed: "+String(e);capacity(null);usbDestination=null;}
+}
+async function refreshUSB(){
+ if(usbBusy)return;usbBusy=true;usbControls();
+ const previous=usbDestination;const out=$("usb-inventory");out.replaceChildren();capacity(null);
+ $("usb-status").textContent="Discovering mounted exFAT USB drives…";
+ try{
+  usbVolumes=await invoke("list_usb_volumes");usbDiscovered=true;
+  const select=$("usb-volume");select.replaceChildren(...usbVolumes.map((v,i)=>{const o=el("option",(v.label||"USB")+" · "+v.root);o.value=String(i);return o;}));
+  if(usbVolumes.length){
+   const match=usbVolumes.findIndex(v=>v.id===previous?.id&&v.root===previous?.root);
+   select.value=String(match>=0?match:0);
+  }
+  await scanSelectedUSB();
+ }catch(e){usbVolumes=[];usbDestination=null;$("usb-volume").replaceChildren();$("usb-status").textContent="Drive discovery failed: "+String(e);capacity(null);}
+ finally{usbBusy=false;usbControls();}
+}
+$("usb-refresh").onclick=refreshUSB;
+$("usb-volume").onchange=async()=>{if(usbBusy)return;usbBusy=true;usbControls();try{await scanSelectedUSB();}finally{usbBusy=false;usbControls();}};
+usbControls();
 
 async function previewUSB(requests){
  const d=makeDialog("Preview USB transfer"),status=el("p","Discovering USB drives…"),select=el("select"),run=el("button","Plan transfer"),out=el("div"),close=el("button","Close");run.disabled=true;close.onclick=()=>d.close();d.append(status,select,run,out,close);d.showModal();
- try{const volumes=await invoke("list_usb_volumes");for(const [i,v] of volumes.entries()){const o=el("option",(v.label||"USB")+" · "+v.root);o.value=String(i);select.append(o);}status.textContent=volumes.length?"Select the destination to preview. No writes are performed.":"No eligible exFAT USB drives.";run.disabled=!volumes.length;
+ try{const volumes=await invoke("list_usb_volumes");for(const [i,v] of volumes.entries()){const o=el("option",(v.label||"USB")+" · "+v.root);o.value=String(i);select.append(o);}const retained=volumes.findIndex(v=>v.id===usbDestination?.id&&v.root===usbDestination?.root);if(retained>=0)select.value=String(retained);status.textContent=volumes.length?"Select the destination to preview. No writes are performed.":"No eligible exFAT USB drives.";run.disabled=!volumes.length;
  run.onclick=async()=>{run.disabled=true;select.disabled=true;out.replaceChildren();try{const v=volumes[Number(select.value)];const p=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests});out.append(el("p","Required: "+p.required_bytes.toLocaleString()+" bytes · Available: "+p.free_bytes.toLocaleString()+" bytes"));for(const s of p.steps){out.append(el("h3",s.id+" · "+s.version),el("p",s.action+" · "+s.filename+(s.lock_new?" · Lock new build":"")));if(s.reason)out.append(el("p",s.reason));for(const f of s.preserve)out.append(el("p","Preserve: "+f));for(const f of s.retire_after_verified_commit)out.append(el("p","Retire only after verified commit: "+f));}for(const b of p.blockers)out.append(el("p","⚠ "+b));}catch(e){out.append(el("p",String(e)));}finally{run.disabled=false;select.disabled=false;}};
  }catch(e){status.textContent=String(e);}
 }
