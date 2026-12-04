@@ -137,14 +137,17 @@ pub(crate) struct TransferPreview{
  #[serde(flatten)] plan:crate::transfer_plan::Plan,
  resolved:Vec<crate::sources::ResolvedTransfer>,
  dependencies:Vec<crate::dependency_review::Finding>,
+ staged:Vec<crate::staging::StagedSummary>,
+ #[serde(skip)] stage_allowed:bool,
 }
 #[tauri::command]
-pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>)->Result<TransferPreview,String>{
+pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:Option<bool>)->Result<TransferPreview,String>{
  use crate::transfer_plan::{Existing,Lock,plan};
  if requests.is_empty()||requests.len()>64{return Err("Select between 1 and 64 package releases".into())}
  let preference={let p=settings.0.lock().map_err(|e|e.to_string())?;crate::read_settings(&p)?.release_preference};
  let (incoming,resolved)=crate::sources::transfer_candidates(&store,&requests,&preference)?;
- tauri::async_runtime::spawn_blocking(move||{
+ let planning_incoming=incoming.clone();
+ let mut preview=tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
   let metadata=usb_inventory::read(path);
@@ -156,15 +159,25 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   }).collect();
   let current=select_volume(&id,&root)?;
   if current.capacity!=volume.capacity{return Err("Volume changed during planning".into())}
-  let mut result=plan(&existing,&incoming,current.free,complete,metadata.status!="invalid",false);
+  let mut result=plan(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",false);
   let selected:Vec<_>=resolved.iter().map(|r|r.review_package()).collect();
   let usb:Vec<_>=entries.iter().filter_map(|e|e.package.as_ref()).map(|c|crate::dependency_review::Package{
    id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),origin:None,requires:c.requires.clone(),conflicts:c.conflicts.clone(),selected:false
   }).collect();
   let dependencies=crate::dependency_review::review(&selected,&usb);
   for f in &dependencies{if f.blocking{result.blockers.push(format!("{}: {} — {}",f.owner,f.relation,f.message));}}
+  let stage_allowed=result.blockers.is_empty();
   result.blockers.push("Head-unit installed packages and HMG-API version are not known; compatibility is not verified.".into());
   result.blockers.push("Preview only: signing, coexistence and write-safety gates not yet implemented".into());
-  Ok(TransferPreview{plan:result,resolved,dependencies})
- }).await.map_err(|e|e.to_string())?
+  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],stage_allowed})
+ }).await.map_err(|e|e.to_string())??;
+ if verify_bytes.unwrap_or(false)&&preview.stage_allowed{
+  let indices:Vec<_>=preview.plan.steps.iter().enumerate().filter(|(_,s)|s.action=="copy").map(|(i,_)|i).collect();
+  if !indices.is_empty(){
+   let mut batch=crate::staging::stage(&incoming,&preview.resolved,&indices).await?;
+   preview.staged=batch.files.drain(..).map(|f|f.summary).collect();
+   // Dropping the temporary directory removes all staged bytes. This is not a transfer.
+  }
+ }
+ Ok(preview)
 }

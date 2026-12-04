@@ -549,11 +549,11 @@ async function prepareInstall(items){
   if(!v){v=await chooseModal("Choose USB destination","Select the drive for the selected packages.",volumes.map(x=>({label:(x.label||"USB")+" · "+x.root,value:x})));}
   if(!v){report("Installation canceled");return;}
   usbDestination={id:v.id,root:v.root};
-  report("Checking dependencies and transfer readiness…");
-  const plan=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests});
-  const technical=[...(plan.blockers||[]),...(plan.steps||[]).map(x=>x.id+" "+x.version+" · "+x.action)];
+  report("Checking dependencies and verifying package bytes…");
+  const plan=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests,verifyBytes:true});
+  const technical=[...(plan.blockers||[]),...(plan.steps||[]).map(x=>x.id+" "+x.version+" · "+x.action),...(plan.staged||[]).map(x=>x.id+" "+x.version+" · Exact bytes verified locally · SHA-256 "+x.sha256+(x.publisher_digest_verified?" · Publisher asset digest matched":" · No publisher asset digest supplied"))];
   // Current native preview deliberately never executes a transfer.
-  await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". This development build is read-only; no packages were copied.",technical);
+  await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". "+(plan.staged?.length?plan.staged.length+" package ZIPs verified in temporary local storage. ":"")+"This development build is read-only; no packages were copied.",technical);
   report("Preparation complete · No USB files written");
  }catch(e){report("Installation blocked");await installResult("Installation could not continue",String(e)+" No USB files were written.");}
  finally{selectionBusy=false;drawSources();}
