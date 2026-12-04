@@ -66,7 +66,14 @@ fn discover()->Result<Vec<Volume>,String>{
 #[cfg(not(any(target_os="windows",target_os="linux")))]
 fn discover()->Result<Vec<Volume>,String>{Err("Unsupported media platform".into())}
 fn select_volume(id:&str,root:&str)->Result<Volume,String>{
- discover()?.into_iter().find(|v|v.id==id&&v.root==root&&v.filesystem.eq_ignore_ascii_case("exfat")).ok_or("Selected USB volume disconnected or changed".into())
+ let volumes=discover()?;
+ let mut matches=volumes.iter().filter(|v|v.id==id);
+ let v=matches.next().ok_or("Selected USB volume disconnected or changed")?;
+ if matches.next().is_some()||v.root!=root||!v.filesystem.eq_ignore_ascii_case("exfat")||volumes.iter().filter(|x|x.root.eq_ignore_ascii_case(root)).count()!=1{return Err("USB volume identity or mount location ambiguous".into())}
+ Ok(v.clone())
+}
+fn same_volume(a:&Volume,b:&Volume)->bool{
+ a.id==b.id&&a.root==b.root&&a.capacity==b.capacity&&a.filesystem.eq_ignore_ascii_case(&b.filesystem)
 }
 fn child_dir(parent:&Path,name:&str)->Result<Option<PathBuf>,String>{
  let mut matches=vec![];
@@ -119,13 +126,15 @@ pub async fn inspect_usb_volume(id:String,root:String)->Result<Inventory,String>
   let (mut entries,warnings)=scan(root_path)?;
   for e in &mut entries{e.association=Some(usb_inventory::associate(&metadata,&e.filename,e.package.as_ref()));}
   let current=select_volume(&id,&root)?;
-  if current.capacity!=volume.capacity{return Err("Volume changed during scan".into())}
+  if !same_volume(&current,&volume){return Err("Volume changed during scan".into())}
   Ok(Inventory{volume:current,entries,warnings,metadata})
  }).await.map_err(|e|e.to_string())?
 }
 #[cfg(test)]
 mod tests{
  use super::*;
+ #[test]fn volume_identity(){let a=Volume{id:"a".into(),root:"/mnt/usb".into(),label:"USB".into(),filesystem:"exFAT".into(),capacity:100,free:50};let mut b=a.clone();b.free=20;assert!(same_volume(&a,&b));b.id="b".into();assert!(!same_volume(&a,&b));}
+ #[test]fn snapshot_detects_change(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();let (a,w)=scan(d.path()).unwrap();let m=usb_inventory::read(d.path());let old=destination_snapshot(&a,&w,&m).unwrap();fs::write(p.join("unrelated.txt"),b"x").unwrap();let (b,w)=scan(d.path()).unwrap();assert_ne!(old,destination_snapshot(&b,&w,&m).unwrap());}
  #[test]fn missing_dirs_not_created(){let d=tempfile::tempdir().unwrap();assert!(scan(d.path()).unwrap().0.is_empty());assert!(!d.path().join("HMGAPI").exists());}
  #[test]fn unknown_preserved(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();fs::write(p.join("keep.txt"),b"hello").unwrap();let (r,_)=scan(d.path()).unwrap();assert_eq!(r.len(),1);assert!(r[0].package.is_none());assert_eq!(fs::read(p.join("keep.txt")).unwrap(),b"hello");}
  #[cfg(target_os="linux")]
@@ -139,6 +148,15 @@ pub(crate) struct TransferPreview{
  dependencies:Vec<crate::dependency_review::Finding>,
  staged:Vec<crate::staging::StagedSummary>,
  #[serde(skip)] stage_allowed:bool,
+ #[serde(skip)] volume:Volume,
+ #[serde(skip)] snapshot:String,
+}
+// Snapshot includes all names, exact inspected package digests, and portable metadata.
+fn destination_snapshot(entries:&[Entry],warnings:&[String],metadata:&usb_inventory::MetadataStatus)->Result<String,String>{
+ use sha2::{Sha256,Digest};
+ let mut warnings=warnings.to_vec();warnings.sort();
+ let bytes=serde_json::to_vec(&(entries,warnings,metadata)).map_err(|e|e.to_string())?;
+ Ok(format!("{:x}",Sha256::digest(bytes)))
 }
 #[tauri::command]
 pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:Option<bool>)->Result<TransferPreview,String>{
@@ -147,6 +165,7 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
  let preference={let p=settings.0.lock().map_err(|e|e.to_string())?;crate::read_settings(&p)?.release_preference};
  let (incoming,resolved)=crate::sources::transfer_candidates(&store,&requests,&preference)?;
  let planning_incoming=incoming.clone();
+ let (destination_id,destination_root)=(id.clone(),root.clone());
  let mut preview=tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
@@ -158,7 +177,7 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
    Existing{filename:e.filename.clone(),id:e.package.as_ref().map(|p|p.id.clone()),version:e.package.as_ref().map(|p|p.version.clone()),sha256:e.package.as_ref().map(|p|p.sha256.clone()),lock:match a.lock_state.as_str(){"locked"=>Lock::Locked,"unlocked"=>Lock::Unlocked,_=>Lock::Unknown}}
   }).collect();
   let current=select_volume(&id,&root)?;
-  if current.capacity!=volume.capacity{return Err("Volume changed during planning".into())}
+  if !same_volume(&current,&volume){return Err("Volume changed during planning".into())}
   let mut result=plan(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",false);
   let selected:Vec<_>=resolved.iter().map(|r|r.review_package()).collect();
   let usb:Vec<_>=entries.iter().filter_map(|e|e.package.as_ref()).map(|c|crate::dependency_review::Package{
@@ -169,12 +188,24 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   let stage_allowed=result.blockers.is_empty();
   result.blockers.push("Head-unit installed packages and HMG-API version are not known; compatibility is not verified.".into());
   result.blockers.push("Preview only: signing, coexistence and write-safety gates not yet implemented".into());
-  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],stage_allowed})
+  let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
+  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],stage_allowed,volume:current,snapshot})
  }).await.map_err(|e|e.to_string())??;
  if verify_bytes.unwrap_or(false)&&preview.stage_allowed{
   let indices:Vec<_>=preview.plan.steps.iter().enumerate().filter(|(_,s)|s.action=="copy").map(|(i,_)|i).collect();
   if !indices.is_empty(){
    let mut batch=crate::staging::stage(&incoming,&preview.resolved,&indices).await?;
+   // Revalidate destination and inventory after network and local staging latency.
+   let volume=preview.volume.clone();let snapshot=preview.snapshot.clone();let required=preview.plan.required_bytes;
+   tauri::async_runtime::spawn_blocking(move||{
+    let now=select_volume(&destination_id,&destination_root)?;
+    if !same_volume(&volume,&now){return Err("USB changed during package verification".to_owned())}
+    let root=Path::new(&now.root);let metadata=usb_inventory::read(root);let (entries,warnings)=scan(root)?;
+    if destination_snapshot(&entries,&warnings,&metadata)?!=snapshot{return Err("USB contents or inventory changed during verification; retry".to_owned())}
+    let final_volume=select_volume(&destination_id,&destination_root)?;
+    if !same_volume(&now,&final_volume)||final_volume.free<required{return Err("USB changed or has insufficient space after verification".to_owned())}
+    Ok(())
+   }).await.map_err(|e|e.to_string())??;
    preview.staged=batch.files.drain(..).map(|f|f.summary).collect();
    // Dropping the temporary directory removes all staged bytes. This is not a transfer.
   }

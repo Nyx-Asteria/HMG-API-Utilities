@@ -12,6 +12,7 @@ mod transfer_plan;
 mod dependency_review;
 mod version_match;
 mod staging;
+mod transaction;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
