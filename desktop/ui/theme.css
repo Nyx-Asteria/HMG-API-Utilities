@@ -120,3 +120,25 @@ footer{padding:10px 24px}
 .source-disabled{background:var(--bg);border-style:dashed}.source-disabled .source-identity,.source-disabled .source-arrow,.source-disabled .source-indicators{opacity:.52;filter:grayscale(1)}
 .spark-confirm{width:min(460px,90vw);border-radius:12px;box-shadow:0 16px 48px #0005;padding:24px}.spark-confirm h2{margin:0 0 12px;font-size:20px}.spark-confirm p{line-height:1.5}.confirm-actions{justify-content:flex-end;margin-top:24px}.confirm-danger{color:var(--text);border-color:#b94b50}.confirm-danger:hover{background:#a62c36;color:white}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+/* Storefront: no diagnostic UI in the normal package details path. */
+:root{--accent-ink:#15171e}
+:root[data-theme=hyundai_light]{--accent-ink:#fff}
+.primary-action{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:650;border-radius:5px;padding:12px 18px}
+.primary-action:not(:disabled):hover{background:var(--accent);color:var(--accent-ink);filter:brightness(1.08)}
+.selection-toolbar .primary-action:not(:disabled){box-shadow:0 0 14px color-mix(in srgb,var(--accent) 28%,transparent)}
+.store-page{display:flex;flex-direction:column;gap:16px}
+.store-hero{align-self:center;width:min(100%,600px);flex:none;border-radius:8px}
+.store-hero.art-preview{width:min(100%,400px)}
+.store-product{display:grid;grid-template-columns:minmax(0,1fr) 225px;gap:24px;align-items:center}
+.store-identity{display:flex;align-items:center;gap:18px;min-width:0}
+.store-identity>.art-icon{width:88px}
+.store-names{min-width:0}.store-names h1{margin:0 0 6px;font-size:25px;font-weight:650;overflow-wrap:anywhere}.store-names p{margin:0;line-height:1.4}
+.store-controls{display:grid;gap:8px}.store-controls select{min-width:0;width:100%}
+.store-description p{margin:0;line-height:1.55}.store-long-description{line-height:1.55;overflow-wrap:anywhere}.store-long-description p+p{margin-top:10px}
+.store-relations{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:10px 0;border-top:1px solid var(--line)}
+.store-relations h3{margin:0 0 6px}.store-relations p{margin:0;line-height:1.45}
+.store-page .store-section{margin:0;border:1px solid var(--line);border-radius:5px;padding:0 14px;background:var(--panel)}
+.store-section summary{font-weight:600}.store-section[open]{padding-bottom:14px}.store-status{font-size:12px;margin:0}
+.choice-dialog select{display:block;width:100%;margin-top:16px}
+.install-result{max-height:80vh;overflow:auto}.install-result details{overflow-wrap:anywhere}.install-result summary{color:var(--accent);cursor:pointer}

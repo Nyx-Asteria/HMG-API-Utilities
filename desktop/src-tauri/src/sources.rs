@@ -16,6 +16,8 @@ struct Package {
     #[serde(default, skip_serializing_if="Vec::is_empty")] conflicts: Vec<Relation>,
     #[serde(default, skip_serializing_if="Vec::is_empty")] replaces: Vec<String>,
     #[serde(default)] description: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")] long_description: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")] preferred_artwork: Option<String>,
     #[serde(default)] icon: Option<String>,
     #[serde(default)] tile: Option<String>,
     #[serde(default)] previews: Vec<String>,
@@ -109,7 +111,7 @@ async fn discover(k:&str)->Result<Source,String>{
     let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,inspections:Default::default()};
     source.default_branch=Some(meta.default_branch.clone());
     if r.status()==StatusCode::NOT_FOUND{
-        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,icon:None,tile:None,previews:vec![]});
+        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,long_description:None,preferred_artwork:None,icon:None,tile:None,previews:vec![]});
     }else{
         if !r.status().is_success(){return Err(status_error(r.status()))}
         let m=parse_manifest(&body(r).await?)?;
@@ -296,7 +298,7 @@ struct Asset { name:String, size:u64, #[serde(default)] digest:Option<String>, #
 fn classify(source:&Source,releases:Vec<Release>)->Discovery {
     let mut warnings=Vec::new();
     for p in &source.packages {
-        for (label,missing) in [("icon",p.icon.as_deref().unwrap_or("").trim().is_empty()),("tile",p.tile.as_deref().unwrap_or("").trim().is_empty()),("preview",p.previews.iter().all(|x|x.trim().is_empty()))] {
+        for (label,missing) in [("icon",p.icon.as_deref().unwrap_or("").trim().is_empty()),("tile",p.tile.as_deref().unwrap_or("").trim().is_empty())] {
             if missing { warnings.push(format!("{}: missing {label}; generated artwork used",p.name)); }
         }
     }
@@ -348,7 +350,7 @@ mod discovery_tests {
     use super::*;
     #[test]fn diagnostics(){
         let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A"}]}"#).unwrap().remove(0);
-        let d=classify(&s,vec![]);assert_eq!(d.status,"no_releases");assert_eq!(d.warnings.len(),3);
+        let d=classify(&s,vec![]);assert_eq!(d.status,"no_releases");assert_eq!(d.warnings.len(),2);
         let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"unknown.zip".into(),size:10,digest:None,browser_download_url:None}]};
         assert_eq!(classify(&s,vec![r]).status,"format_unknown");
     }
@@ -704,7 +706,7 @@ fn discover_packages_from_inspections(source:&mut Source){
         for p in &cache.result.preferred{
             if !Relation::Text(p.id.clone()).validate()||p.id.chars().any(char::is_whitespace){continue}
             let Some(c)=cache.result.assets.iter().find(|a|a.asset==p.asset).and_then(|a|a.candidates.iter().find(|c|c.path==p.path&&c.sha256==p.sha256))else{continue};
-            found.entry(c.id.clone()).or_insert_with(||Package{id:c.id.clone(),name:c.name.clone(),author:if c.authors.is_empty(){None}else{Some(c.authors.join(", "))},fork_by:template.as_ref().and_then(|p|p.fork_by.clone()),upstream_repository:template.as_ref().and_then(|p|p.upstream_repository.clone()),internal_id:Some(c.id.clone()),requires:vec![],conflicts:vec![],replaces:vec![],description:template.as_ref().and_then(|p|p.description.clone()),icon:None,tile:None,previews:vec![]});
+            found.entry(c.id.clone()).or_insert_with(||Package{id:c.id.clone(),name:c.name.clone(),author:if c.authors.is_empty(){None}else{Some(c.authors.join(", "))},fork_by:template.as_ref().and_then(|p|p.fork_by.clone()),upstream_repository:template.as_ref().and_then(|p|p.upstream_repository.clone()),internal_id:Some(c.id.clone()),requires:vec![],conflicts:vec![],replaces:vec![],description:template.as_ref().and_then(|p|p.description.clone()),long_description:None,preferred_artwork:None,icon:None,tile:None,previews:vec![]});
         }
     }
     if !found.is_empty(){
