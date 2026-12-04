@@ -1,0 +1,10 @@
+"use strict";
+const assert=require("node:assert/strict");
+const S=require("../ui/source-input.js");
+assert.deepEqual(S.classify(" https://github.com/Nyx-Asteria/Comfort "),{kind:"repository",url:"https://github.com/Nyx-Asteria/Comfort"});
+assert.equal(S.classify("https://github.com/a/b.git").kind,"repository");
+assert.equal(S.classify("https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/community-manifests/Repositories/a/b/Spark-Manifest.json").kind,"manifest");
+assert.deepEqual(S.classify("https://github.com/a/b/blob/main/Spark-Manifest.json"),{kind:"manifest",url:"https://raw.githubusercontent.com/a/b/main/Spark-Manifest.json"});
+assert.equal(S.classify("https://example.org/manifests.json?version=1").kind,"manifest");
+for(const url of ["http://github.com/a/b","https://github.com/a/b/releases","https://github.com/a/b/tree/main","https://x@github.com/a/b","https://github.com/a/b?x=1","file:///foo.json","https://example.org/","https://github.com/a/b\nhttps://github.com/c/d"])assert.throws(()=>S.classify(url),url);
+console.log("Unified source URL classification checks passed");

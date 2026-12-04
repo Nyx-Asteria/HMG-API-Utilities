@@ -212,7 +212,7 @@ function drawSources(){
   const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);const inspectBtn=el("button","Inspect local ZIP");inspectBtn.disabled=sourceBusy;inspectBtn.onclick=inspectArchive;buttons.append(inspectBtn);
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
- $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;for(const id of ["import-file","import-url","export-all"])$(id).disabled=sourceBusy||!sourceReady||(id==="export-all"&&!sources.length);drawCatalog();
+ $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;drawCatalog();
 }
 async function sourceAction(command,params){
  if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
@@ -230,7 +230,28 @@ async function pasteURL(field,button,message){
  finally{button.disabled=false;}
 }
 $("paste-source").onclick=()=>pasteURL($("source-url"),$("paste-source"),$("source-status"));
-$("source-form").addEventListener("submit",e=>{e.preventDefault();sourceAction("add_source",{url:$("source-url").value});});
+$("source-form").addEventListener("submit",async e=>{
+ e.preventDefault();
+ if(sourceBusy||selectionBusy||!sourceReady)return;
+ const field=$("source-url"),status=$("source-status");
+ let target;
+ try{target=SparkSourceInput.classify(field.value);}catch(e){status.textContent=e.message;return;}
+ if(target.kind==="repository"){await sourceAction("add_source",{url:target.url});return;}
+ sourceBusy=true;drawSources();status.textContent="Checking manifest…";
+ try{
+  const data=await invoke("fetch_manifest_url",{url:target.url});
+  const incoming=await invoke("preview_manifest",{data});
+  const added=incoming.filter(s=>!sources.some(x=>x.key===s.key));
+  if(!added.length){status.textContent="All repositories in this manifest are already configured.";return;}
+  const accepted=await reviewImport(incoming);
+  if(!accepted){status.textContent="Add canceled";return;}
+  sources=await invoke("import_manifest",{data});await syncLibrary();
+  // Preserve existing import trust policy: import never implicitly enables a source.
+  // Metadata discovery is deliberately separate from enabling or downloading packages.
+  field.value="";status.textContent=added.length+" "+(added.length===1?"repository":"repositories")+" added disabled. Enable and refresh to use.";
+ }catch(e){status.textContent=String(e);}
+ finally{sourceBusy=false;drawSources();}
+});
 $("refresh-all").onclick=async()=>{if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
 (async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
 
@@ -289,17 +310,19 @@ async function openBuilder(key){
  actions.append(close,save);if(key){const apply=el("button","Apply locally");apply.onclick=async()=>{apply.disabled=true;try{sources=await invoke("apply_manifest_metadata",{key,data:editor.value});await syncLibrary();drawSources();msg.textContent="Local metadata applied; Package Hub updated.";}catch(e){msg.textContent=String(e);}finally{apply.disabled=false;}};actions.append(apply);}d.append(actions);d.showModal();
  }catch(e){$("source-status").textContent=String(e);}
 }
-async function reviewImport(data){
- const incoming=await invoke("preview_manifest",{data});const d=makeDialog("Review manifest import");
- d.append(el("p","New sources will be disabled. Existing sources are not overwritten."));
- for(const s of incoming)d.append(el("p",s.key+" · "+s.packages.length+" packages"+(sources.some(x=>x.key===s.key)?" · Already configured; skip":"")));
- const msg=el("p"),actions=el("div"),cancel=el("button","Cancel"),add=el("button","Import");actions.className="actions";
- cancel.onclick=()=>d.close();add.onclick=async()=>{add.disabled=true;try{sources=await invoke("import_manifest",{data});await syncLibrary();drawSources();d.close();$("source-status").textContent="Manifest imported; enable desired sources.";}catch(e){msg.textContent=String(e);add.disabled=false;}};
- actions.append(cancel,add);d.append(msg,actions);d.showModal();
+function reviewImport(incoming){
+ return new Promise(resolve=>{
+  const d=el("dialog");d.className="spark-confirm source-import-review";
+  d.append(el("h2","Add manifest sources"),el("p","Review the original package publishers. New sources are added disabled; existing sources are unchanged."));
+  const list=el("div");list.className="manifest-import-list";
+  for(const s of incoming){const row=el("p",s.key+" · "+s.packages.length+" "+(s.packages.length===1?"package":"packages")+(sources.some(x=>x.key===s.key)?" · Already added":""));list.append(row);}
+  const actions=el("div");actions.className="actions confirm-actions";
+  const cancel=el("button","Cancel"),add=el("button","Add sources");add.className="primary-action";
+  cancel.onclick=()=>d.close("cancel");add.onclick=()=>d.close("accept");actions.append(cancel,add);
+  d.append(list,actions);document.body.append(d);
+  d.addEventListener("close",()=>{const accepted=d.returnValue==="accept";d.remove();resolve(accepted);},{once:true});d.showModal();
+ });
 }
-$("export-all").onclick=()=>openBuilder(null);
-$("import-file").onclick=async()=>{try{const data=await invoke("open_manifest_file");if(data)await reviewImport(data);}catch(e){$("source-status").textContent=String(e);}};
-$("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el("input"),msg=el("p"),b=el("button","Review"),cancel=el("button","Cancel");input.type="url";input.autocomplete="off";input.spellcheck=false;input.placeholder="https://…/Spark-Manifest.json";input.setAttribute("aria-label","Manifest URL");cancel.onclick=()=>d.close();b.onclick=async()=>{b.disabled=true;try{const data=await invoke("fetch_manifest_url",{url:input.value});d.close();await reviewImport(data);}catch(e){if(d.isConnected)msg.textContent=String(e);else $("source-status").textContent=String(e);b.disabled=false;}};const paste=el("button","Paste");paste.onclick=()=>pasteURL(input,paste,msg);const row=el("div");row.className="url-entry";row.append(input,paste);d.append(row,msg,b,cancel);d.showModal();};
 
 function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_preference;}
 function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
