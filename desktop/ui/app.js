@@ -123,7 +123,7 @@ function drawSources(){
   for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}]]){
    const b=el("button",label);b.disabled=sourceBusy;b.onclick=()=>sourceAction(command,params);buttons.append(b);
   }
-  const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);
+  const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);const inspectBtn=el("button","Inspect local ZIP");inspectBtn.disabled=sourceBusy;inspectBtn.onclick=inspectArchive;buttons.append(inspectBtn);
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
  $("add-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;for(const id of ["import-file","import-url","export-all"])$(id).disabled=sourceBusy||!sourceReady||(id==="export-all"&&!sources.length);drawCatalog();
@@ -232,3 +232,10 @@ function openPackageDetails(s,p){
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
+
+async function inspectArchive(){
+ try{const result=await invoke("inspect_local_archive");if(!result)return;const d=makeDialog("Read-only ZIP inspection");d.append(el("p","Detected structure: "+result.format));
+ for(const p of result.candidates){d.append(el("h3",p.name+" · "+p.version),el("p","Package: "+p.id),el("p","Member: "+p.path),el("p","Declared requirement: "+p.hmgapi),el("p","Bytes: "+p.bytes.toLocaleString()),el("p","SHA-256: "+p.sha256));}
+ for(const w of result.warnings)d.append(el("p","⚠ "+w));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();
+ }catch(e){$("source-status").textContent="Archive inspection failed: "+String(e);}
+}
