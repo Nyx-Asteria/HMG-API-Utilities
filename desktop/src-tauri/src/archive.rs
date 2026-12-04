@@ -86,6 +86,18 @@ pub(crate) fn inspect_selected(bytes:&[u8],declared:Option<&[String]>)->Result<I
     let format=match candidates.len(){0=>"unrecognized",1=>"wrapper candidate",_=>"bundle candidate"};
     Ok(Inspection{format:format.into(),candidates,warnings})
 }
+// Extract one exact, already-reviewed member without repackaging the signed ZIP.
+pub(crate) fn exact_package_bytes(bytes:&[u8],member:Option<&str>)->Result<(Vec<u8>,Candidate),String>{
+    if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds 64 MiB inspection limit".into())}
+    let package=if let Some(name)=member{
+        let mut z=ZipArchive::new(Cursor::new(bytes)).map_err(|e|e.to_string())?;
+        let files=inventory(&mut z)?;
+        if !safe_path(name)||!files.iter().any(|x|x==name){return Err("Reviewed archive member missing or unsafe".into())}
+        read_member(&mut z,name,MAX_ARCHIVE)?
+    }else{bytes.to_vec()};
+    let candidate=standalone(&package,"(archive root)")?.ok_or("Reviewed package no longer has root mod.json")?;
+    Ok((package,candidate))
+}
 #[tauri::command]
 pub async fn inspect_local_archive()->Result<Option<Inspection>,String>{
     tauri::async_runtime::spawn_blocking(||{
@@ -109,6 +121,15 @@ mod tests{
   assert_eq!(i.candidates[0].sha256,format!("{:x}",Sha256::digest(&p)));
   assert!(inspect_selected(&w,Some(&["missing.zip".into()])).is_err());
   assert!(inspect_selected(&w,Some(&[])).is_err());
+ }
+ #[test]fn exact_extraction(){
+  let p=package();let w=zip(&[("custom/example.zip",&p),("other.zip",b"unrelated")]);
+  let (bytes,c)=exact_package_bytes(&w,Some("custom/example.zip")).unwrap();
+  assert_eq!(bytes,p);assert_eq!(c.id,"example");
+  assert_eq!(exact_package_bytes(&p,None).unwrap().0,p);
+  assert!(exact_package_bytes(&w,Some("other.zip")).is_err());
+  assert!(exact_package_bytes(&w,Some("../example.zip")).is_err());
+  assert!(exact_package_bytes(&w,None).is_err());
  }
  #[test]fn legacy_wrapper(){let p=package();let w=zip(&[("hmg-api/app/updates/example.zip",&p)]);assert_eq!(inspect(&w).unwrap().candidates[0].sha256,format!("{:x}",Sha256::digest(&p)));}
  #[test]fn rejects_unsafe(){assert!(!safe_path("../x"));assert!(!safe_path("a\\x"));assert!(inspect(&zip(&[("../x",b"x")])).is_err());}

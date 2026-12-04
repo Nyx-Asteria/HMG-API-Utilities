@@ -294,7 +294,7 @@ struct Discovery { status:String, message:String, releases:Vec<Release>, warning
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Release { tag_name:String, #[serde(default)] name:Option<String>, #[serde(default)] body:Option<String>, #[serde(default)] published_at:Option<String>, prerelease:bool, draft:bool, assets:Vec<Asset> }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct Asset { name:String, size:u64, #[serde(default)] digest:Option<String>, #[serde(default)] browser_download_url:Option<String> }
+pub(crate) struct Asset { name:String, pub(crate) size:u64, #[serde(default)] digest:Option<String>, #[serde(default)] browser_download_url:Option<String> }
 fn classify(source:&Source,releases:Vec<Release>)->Discovery {
     let mut warnings=Vec::new();
     for p in &source.packages {
@@ -652,26 +652,35 @@ fn validate_declared_identities(s:&Source,scope:Option<&[AssetMapping]>,result:&
         }
     }
 }
-async fn inspect_assets(k:&str,tag:&str,assets:&[Asset],scope:Option<&[AssetMapping]>)->Result<ReleaseInspection,String>{
-    use sha2::{Sha256,Digest};
-    const MAX:u64=64*1024*1024;
-    let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
+pub(crate) const MAX_RELEASE_ASSET:u64=64*1024*1024;
+pub(crate) fn release_asset_client()->Result<Client,String>{
+    Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
         let u=attempt.url();
         if attempt.previous().len()<4&&u.scheme()=="https"&&matches!(u.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))&&u.port().is_none()&&u.username().is_empty()&&u.password().is_none(){attempt.follow()}else{attempt.stop()}
-    })).build().map_err(|e|e.to_string())?;
+    })).build().map_err(|e|e.to_string())
+}
+pub(crate) async fn download_release_asset(c:&Client,k:&str,tag:&str,a:&Asset)->Result<(Vec<u8>,String,bool),String>{
+    use sha2::{Sha256,Digest};
+    if a.size==0||a.size>MAX_RELEASE_ASSET{return Err("Asset outside download size limit".into())}
+            let url=validate_asset_url(k,tag,a)?;
+            let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
+            if !r.status().is_success(){return Err(format!("Asset HTTP {}",r.status()))}
+            let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX_RELEASE_ASSET as usize||b.len()+chunk.len()>a.size as usize{return Err("Asset exceeds declared size or download limit".into())}b.extend_from_slice(&chunk);}
+            if b.len() as u64!=a.size{return Err("Asset size mismatch".into())}
+            let digest=format!("{:x}",Sha256::digest(&b));
+            let verified=if let Some(expected)=&a.digest{if expected.to_ascii_lowercase()!=format!("sha256:{digest}"){return Err("Publisher asset digest mismatch or unsupported digest".into())}true}else{false};
+    Ok((b,digest,verified))
+}
+async fn inspect_assets(k:&str,tag:&str,assets:&[Asset],scope:Option<&[AssetMapping]>)->Result<ReleaseInspection,String>{
+    const MAX:u64=MAX_RELEASE_ASSET;
+    let c=release_asset_client()?;
     let mut inspected=Vec::new();let mut warnings=Vec::new();let mut count=0;let mut budget=0u64;
     for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")&&scope.is_none_or(|m|m.iter().any(|x|x.asset==a.name))){
         let declared=scope.map(|m|m.iter().filter(|x|x.asset==a.name).filter_map(|x|x.member.clone()).collect::<Vec<_>>());
         if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
         count+=1;budget=budget.saturating_add(a.size);
         let result:Result<InspectedAsset,String>=async{
-            let url=validate_asset_url(k,tag,a)?;
-            let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
-            if !r.status().is_success(){return Err(format!("Asset HTTP {}",r.status()))}
-            let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX as usize||b.len()+chunk.len()>a.size as usize{return Err("Asset exceeds declared size or inspection limit".into())}b.extend_from_slice(&chunk);}
-            if b.len() as u64!=a.size{return Err("Asset size mismatch".into())}
-            let digest=format!("{:x}",Sha256::digest(&b));
-            let verified=if let Some(expected)=&a.digest{if expected.to_ascii_lowercase()!=format!("sha256:{digest}"){return Err("Publisher asset digest mismatch or unsupported digest".into())}true}else{false};
+            let (b,digest,verified)=download_release_asset(&c,k,tag,a).await?;
             let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect_selected(&b,declared.as_deref())).await.map_err(|e|e.to_string())??;
             Ok(InspectedAsset{asset:a.name.clone(),tag:tag.to_owned(),asset_sha256:digest,publisher_digest_verified:verified,format:inspection.format,candidates:inspection.candidates,warnings:inspection.warnings})
         }.await;
@@ -735,8 +744,9 @@ async fn auto_inspect_latest(source:&mut Source){
 pub struct PlanRequest{pub repository:String,pub package_id:String,pub tag:String}
 #[derive(Debug,Serialize)]
 pub(crate) struct ResolvedTransfer{
-    repository:String,tag:String,asset:String,asset_sha256:String,member:Option<String>,
-    id:String,version:String,sha256:String,
+    pub(crate) repository:String,pub(crate) tag:String,pub(crate) asset:String,pub(crate) asset_sha256:String,pub(crate) member:Option<String>,
+    pub(crate) id:String,pub(crate) version:String,pub(crate) sha256:String,
+    #[serde(skip)] pub(crate) asset_metadata:Asset,
     bundle:Option<crate::dependency_review::BundleKey>,
     #[serde(skip)] pub(crate) requires:Vec<Relation>,
     #[serde(skip)] pub(crate) conflicts:Vec<Relation>,
@@ -814,7 +824,8 @@ fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)-
         let bundle=if declared_bundle&&member.is_some()&&distinct.len()>1{
             Some(crate::dependency_review::BundleKey{repository:k.clone(),tag:r.tag_name.clone(),asset:a.asset.clone(),asset_sha256:a.asset_sha256.clone()})
         }else{None};
-        let origin=ResolvedTransfer{repository:k.clone(),tag:r.tag_name.clone(),asset:a.asset.clone(),asset_sha256:a.asset_sha256.clone(),member,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bundle,
+        let metadata=r.assets.iter().find(|x|x.name==a.asset).ok_or("Inspected asset no longer published")?.clone();
+        let origin=ResolvedTransfer{repository:k.clone(),tag:r.tag_name.clone(),asset:a.asset.clone(),asset_sha256:a.asset_sha256.clone(),member,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),asset_metadata:metadata,bundle,
             requires:p.requires.iter().chain(&c.requires).cloned().collect(),conflicts:p.conflicts.iter().chain(&c.conflicts).cloned().collect(),hmgapi:c.hmgapi.clone()};
         alternatives.push((Incoming{filename,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bytes:c.bytes as u64,intent:if preferred.as_deref()==Some(r.tag_name.as_str()){Intent::AddPreferred}else{Intent::AddHistorical},supersedes:None},origin));
     }

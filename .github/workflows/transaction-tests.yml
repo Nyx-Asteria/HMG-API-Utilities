@@ -1,0 +1,24 @@
+name: Transaction state tests
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'desktop/src-tauri/src/transaction.rs'
+      - '.github/workflows/transaction-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  state:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test isolated transaction state
+        run: rustc --edition=2021 --test desktop/src-tauri/src/transaction.rs -o transaction-tests.exe
+      - name: Run fixtures
+        run: ./transaction-tests.exe
