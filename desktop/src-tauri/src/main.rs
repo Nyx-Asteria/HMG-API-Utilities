@@ -1,0 +1,77 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Write, path::PathBuf, sync::Mutex};
+use tauri::Manager;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+struct Settings { schema_version: u32, theme: String, display_mode: String, release_preference: String }
+impl Default for Settings {
+    fn default() -> Self { Self { schema_version: 1, theme: "kia".into(), display_mode: "icons".into(), release_preference: "stable".into() } }
+}
+impl Settings {
+    fn validate(&self) -> Result<(), String> {
+        if self.schema_version != 1 || !["kia","hyundai_light","hyundai_dark","genesis"].contains(&self.theme.as_str())
+            || !["icons","previews","list"].contains(&self.display_mode.as_str())
+            || !["stable","prerelease","commit"].contains(&self.release_preference.as_str()) {
+            return Err("Unsupported settings values or schema".into());
+        }
+        Ok(())
+    }
+}
+struct Store(Mutex<PathBuf>);
+fn read_settings(path: &std::path::Path) -> Result<Settings, String> {
+    match fs::read(path) {
+        Ok(bytes) => { let s: Settings = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?; s.validate()?; Ok(s) },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(e.to_string())
+    }
+}
+fn write_settings(path: &std::path::Path, settings: &Settings) -> Result<(), String> {
+    settings.validate()?;
+    // Never overwrite unreadable or unsupported existing state.
+    read_settings(path)?;
+    let dir = path.parent().ok_or("Missing settings parent")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    file.write_all(&bytes).and_then(|_| file.as_file().sync_all()).map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[tauri::command]
+fn load_settings(store: tauri::State<'_, Store>) -> Result<Settings, String> {
+    read_settings(&store.0.lock().map_err(|e| e.to_string())?)
+}
+#[tauri::command]
+fn save_settings(store: tauri::State<'_, Store>, settings: Settings) -> Result<(), String> {
+    write_settings(&store.0.lock().map_err(|e| e.to_string())?, &settings)
+}
+fn main() {
+    tauri::Builder::default().setup(|app| {
+        let path = app.path().app_config_dir()?.join("settings.json");
+        app.manage(Store(Mutex::new(path)));
+        Ok(())
+    }).invoke_handler(tauri::generate_handler![load_settings, save_settings])
+      .run(tauri::generate_context!()).expect("SPARK startup failed");
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn round_trip() {
+        let dir = tempfile::tempdir().unwrap(); let p = dir.path().join("settings.json");
+        assert_eq!(read_settings(&p).unwrap(), Settings::default());
+        let mut s = Settings::default(); s.theme = "genesis".into();
+        write_settings(&p, &s).unwrap(); assert_eq!(read_settings(&p).unwrap(), s);
+        s.theme = "kia".into(); write_settings(&p, &s).unwrap(); assert_eq!(read_settings(&p).unwrap(), s);
+    }
+    #[test] fn corrupt_state_preserved() {
+        let dir = tempfile::tempdir().unwrap(); let p = dir.path().join("settings.json");
+        fs::write(&p, b"invalid").unwrap();
+        assert!(write_settings(&p, &Settings::default()).is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"invalid");
+    }
+    #[test] fn invalid_settings_rejected() {
+        let mut s = Settings::default(); s.schema_version = 99; assert!(s.validate().is_err());
+    }
+}
