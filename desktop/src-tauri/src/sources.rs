@@ -14,6 +14,7 @@ struct Package {
     #[serde(default, skip_serializing_if="Option::is_none")] internal_id: Option<String>,
     #[serde(default, skip_serializing_if="Vec::is_empty")] requires: Vec<Relation>,
     #[serde(default, skip_serializing_if="Vec::is_empty")] conflicts: Vec<Relation>,
+    #[serde(default, skip_serializing_if="Vec::is_empty")] replaces: Vec<String>,
     #[serde(default)] description: Option<String>,
     #[serde(default)] icon: Option<String>,
     #[serde(default)] tile: Option<String>,
@@ -71,6 +72,7 @@ fn parse_manifest(bytes:&[u8])->Result<Manifest,String>{
     let mut ids=HashSet::new();
     for p in &m.packages {
         if p.requires.len()>256||p.conflicts.len()>256||!p.requires.iter().chain(&p.conflicts).all(Relation::validate){return Err(format!("Invalid dependency or conflict declaration for {}",p.id))}
+        if p.replaces.len()>256||p.replaces.iter().any(|id|!Relation::Text(id.clone()).validate()||id.chars().any(char::is_whitespace)){return Err("Invalid replacement identity".into())}
         if let Some(id)=&p.internal_id{if !Relation::Text(id.clone()).validate()||id.chars().any(char::is_whitespace){return Err("Invalid internal package identity".into())}}
         if let Some(url)=&p.upstream_repository{key(url)?;}
         if p.id.is_empty() || p.id.len()>128 || !p.id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)) || p.name.trim().is_empty() || !ids.insert(p.id.to_ascii_lowercase()) {return Err("Invalid or duplicate package identifier/name".into())}
@@ -105,7 +107,7 @@ async fn discover(k:&str)->Result<Source,String>{
     let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None};
     source.default_branch=Some(meta.default_branch.clone());
     if r.status()==StatusCode::NOT_FOUND{
-        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],description:meta.description,icon:None,tile:None,previews:vec![]});
+        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,icon:None,tile:None,previews:vec![]});
     }else{
         if !r.status().is_success(){return Err(status_error(r.status()))}
         let m=parse_manifest(&body(r).await?)?;

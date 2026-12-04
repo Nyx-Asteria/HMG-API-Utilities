@@ -1,0 +1,16 @@
+"use strict";
+const assert=require("node:assert/strict");
+const P=require("../ui/provenance.js");
+const a={repository:"a/b"},b={repository:"c/d"};
+assert.equal(P.scope(a,b,{}),true);
+assert.equal(P.scope(a,b,{repository:"https://github.com/A/B"}),false);
+assert.equal(P.scope(a,b,{repository:"https://github.com/C/D.git"}),true);
+assert.equal(P.scope(a,{}, {repository:"https://github.com/C/D"}),null);
+assert.equal(P.scope(a,a,{bundled:true}),null);
+assert.equal(P.scope(a,b,{bundled:true}),false);
+assert.equal(P.scope({...a,verifiedBundle:"hash1"},{...a,verifiedBundle:"hash1"},{bundled:true}),true);
+assert.equal(P.scope({...a,verifiedBundle:"hash1"},{...a,verifiedBundle:"hash2"},{bundled:true}),false);
+assert.equal(P.scope({...a,verifiedBundle:"hash1"},{...a,verifiedStandalone:true},{bundled:true}),false);
+assert.equal(P.scope({...a,verifiedBundle:"hash1"},{...a,verifiedBundle:"hash1"},{bundled:true,repository:"https://github.com/a/b"}),true);
+assert.equal(P.scope({...a,verifiedBundle:"hash1"},{...a,verifiedBundle:"hash1"},{bundled:true,repository:"https://github.com/c/d"}),false);
+console.log("Provenance checks passed");

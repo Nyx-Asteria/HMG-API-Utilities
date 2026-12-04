@@ -16,6 +16,8 @@ jobs:
           node --check desktop/ui/app.js
           node --check desktop/ui/versions.js
           node desktop/tests/versions.test.js
+          node --check desktop/ui/provenance.js
+          node desktop/tests/provenance.test.js
       - name: Rust tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
       - name: Build portable executable

@@ -242,26 +242,32 @@ async function inspectArchive(){
 
 function attribution(p){const lines=[];if(p.forkBy)lines.push(el("p","Fork by: "+p.forkBy));lines.push(el("p","Author: "+(p.author||"Unknown")));if(p.upstreamRepository)lines.push(el("p","Upstream: "+p.upstreamRepository));return lines;}
 function relationParts(r){if(typeof r==="string"){const m=r.trim().match(/^(\S+)(?:\s+(.+))?$/);return {id:m?.[1]||"",version:m?.[2]||""};}return r||{};}
-function relationDetails(p){const out=[];for(const [key,label] of [["requires","Requires"],["conflicts","Conflicts"]]){for(const raw of p[key]||[]){const r=relationParts(raw);out.push(el("p",label+": "+r.id+(r.version?" "+r.version:"")+(r.reason?" — "+r.reason:"")));}}return out;}
+function relationDetails(p){const out=[];for(const [key,label] of [["requires","Requires"],["conflicts","Conflicts"]]){for(const raw of p[key]||[]){const r=relationParts(raw);out.push(el("p",label+": "+r.id+(r.version?" "+r.version:"")+(r.repository?" · From "+r.repository:"")+(r.bundled?" · Same bundle required":"")+(r.reason?" — "+r.reason:"")));}}for(const id of p.replaces||[])out.push(el("p","Replaces: "+id+" (informational; not a dependency alias)"));return out;}
 function selectionWarnings(s,p){
  const out=[],all=sources.filter(x=>x.enabled).flatMap(x=>x.packages.map(q=>({s:x,p:q}))),k=s.key+"/"+p.id,chosen=all.filter(x=>selected.has(x.s.key+"/"+x.p.id)),identity=x=>x.p.internalId||x.p.id;
  const same=all.filter(x=>x.s.key+"/"+x.p.id!==k&&identity(x).toLowerCase()===(p.internalId||p.id).toLowerCase());
  if(same.length)out.push("Potential package ID collision: "+same.map(x=>x.s.key).join(", "));
  if(!selected.has(k))return out;
  function evaluate(x,range){return SparkVersions.satisfies(preferredRelease(x.s,x.p)?.tag_name,range);}
+ function scoped(owner,target,r){return SparkProvenance.scope({repository:owner.s.key},{repository:target.s.key},r);}
+ function describe(r){return r.id+(r.version?" "+r.version:"")+(r.repository?" from "+r.repository:"")+(r.bundled?" in the same bundle":"");}
  for(const raw of p.requires||[]){
   const r=relationParts(raw),matches=chosen.filter(x=>identity(x)===r.id);
   if(!matches.length){out.push("Required package not selected: "+r.id+(r.version?" "+r.version:"")+" (USB not checked)");continue;}
-  const outcomes=matches.map(x=>evaluate(x,r.version));
-  if(r.version){if(outcomes.includes(true))out.push("Requirement provisionally met by release tag: "+r.id+" "+r.version+" (mod.json not verified)");else if(outcomes.includes(null))out.push("Requirement version unresolved: "+r.id+" "+r.version);else out.push("Selected release tags do not meet requirement: "+r.id+" "+r.version+" (provisional)");}
+  const eligible=matches.filter(x=>scoped({s,p},x,r)!==false);
+  if(!eligible.length){out.push("Selected dependency has wrong provenance: "+describe(r));continue;}
+  const outcomes=eligible.map(x=>{const v=evaluate(x,r.version),scope=scoped({s,p},x,r);return v===false?false:scope===null?null:v;});
+  if(outcomes.includes(true))out.push("Requirement provisionally met: "+describe(r)+" (mod.json not verified)");
+  else if(outcomes.includes(null))out.push("Requirement unresolved: "+describe(r)+" (bundle or version not verified)");
+  else out.push("Selected release tags do not meet requirement: "+describe(r)+" (provisional)");
  }
- function conflict(owner,other,raw){const r=relationParts(raw);if(r.id!==identity(other))return;const result=evaluate(other,r.version);if(result===false)return;out.push((result===null?"Possible version-specific conflict: ":"Declared conflict: ")+owner.p.name+" / "+other.p.name+(r.version?" ("+r.version+"; release tag provisional)":""));}
+ function conflict(owner,other,raw){const r=relationParts(raw);if(r.id!==identity(other))return;const scope=scoped(owner,other,r),version=evaluate(other,r.version);if(scope===false||version===false)return;const result=scope===null||version===null?null:true;out.push((result===null?"Possible version-specific conflict: ":"Declared conflict: ")+owner.p.name+" / "+other.p.name+(r.version?" ("+r.version+"; release tag provisional)":""));}
  for(const other of chosen){if(other.s.key+"/"+other.p.id===k)continue;for(const raw of p.conflicts||[])conflict({s,p},other,raw);for(const raw of other.p.conflicts||[])conflict(other,{s,p},raw);}
  // Only selected, uniquely identified dependencies create graph edges.
  const byId=new Map();for(const x of chosen){const id=identity(x);if(!byId.has(id))byId.set(id,[]);byId.get(id).push(x);}
  const visiting=new Set(),visited=new Set(),trail=[];
  function walk(x){const id=x.s.key+"/"+x.p.id;if(visiting.has(id)){const i=trail.findIndex(t=>t.key===id);return [...trail.slice(i).map(t=>t.name),x.p.name];}if(visited.has(id))return null;visiting.add(id);trail.push({key:id,name:x.p.name});
-  for(const raw of x.p.requires||[]){const r=relationParts(raw),targets=byId.get(r.id)||[];if(targets.length===1){const cycle=walk(targets[0]);if(cycle)return cycle;}}
+  for(const raw of x.p.requires||[]){const r=relationParts(raw),targets=(byId.get(r.id)||[]).filter(t=>scoped(x,t,r)===true&&evaluate(t,r.version)!==false);if(targets.length===1){const cycle=walk(targets[0]);if(cycle)return cycle;}}
   trail.pop();visiting.delete(id);visited.add(id);return null;
  }
  const cycle=walk({s,p});if(cycle)out.push("Declared dependency cycle: "+cycle.join(" → "));
