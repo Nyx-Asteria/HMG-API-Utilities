@@ -236,7 +236,7 @@ mod import_tests{
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Discovery { status:String, message:String, releases:Vec<Release>, warnings:Vec<String> }
+struct Discovery { status:String, message:String, releases:Vec<Release>, warnings:Vec<String>, #[serde(default)] mappings:Vec<AssetMapping> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Release { tag_name:String, #[serde(default)] name:Option<String>, #[serde(default)] body:Option<String>, #[serde(default)] published_at:Option<String>, prerelease:bool, draft:bool, assets:Vec<Asset> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -249,11 +249,14 @@ fn classify(source:&Source,releases:Vec<Release>)->Discovery {
         }
     }
     let releases:Vec<_>=releases.into_iter().filter(|r|!r.draft).collect();
+    let (mappings,issues)=map_assets(source,&releases);
     let (status,message)=if releases.is_empty(){("no_releases","No published releases found.".into())}
     else if releases.iter().all(|r|r.assets.is_empty()){("no_assets","Published releases contain no downloadable assets.".into())}
     else if source.distribution.is_empty(){("format_unknown","Packages not found in a verified expected format. Edit the manifest to specify package format and asset mappings. Icon, tile and preview are optional.".into())}
-    else{("mapping_pending","Distribution mappings supplied; package format and archive contents still require validation.".into())};
-    Discovery{status:status.into(),message,releases,warnings}
+    else if !issues.is_empty(){("mapping_error",issues.join("; "))}
+    else if mappings.is_empty(){("mapping_error","No release assets match the declared package mappings. Edit the manifest.".into())}
+    else{("mapping_pending","Release assets matched declared mappings; archive contents still require validation.".into())};
+    Discovery{status:status.into(),message,releases,warnings,mappings}
 }
 fn inspect_releases_cached(fresh:&Source,existing:&Source)->Discovery {
     match &fresh.discovery {
@@ -401,3 +404,67 @@ pub(crate) fn artwork_branch(store:&SourceStore,k:&str)->Result<Option<String>,S
 }
 
 pub(crate) fn repository_manifest_json(store:&SourceStore,k:&str)->Result<String,String>{let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;serde_json::to_string_pretty(&manifest_for(s)).map_err(|e|e.to_string())}
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct AssetMapping{tag:String,asset:String,package:String,format:String,member:Option<String>}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct Rule{asset_pattern:String,format:String,packages:Vec<String>,#[serde(default)] members:Vec<Member>}
+#[derive(Deserialize)]
+struct Member{package:String,path:String}
+fn safe_member(p:&str)->bool{
+    !p.is_empty()&&p.len()<=512&&p.split('/').all(|s|!s.is_empty()&&s!="."&&s!=".."&&!s.ends_with('.')&&!s.ends_with(' ')&&!s.chars().any(|c|c.is_control()||"\\:<>\"|?*".contains(c)))
+}
+fn valid_pattern(p:&str)->bool{
+    !p.is_empty()&&p.len()<=256&&!p.chars().any(|c|c.is_control()||"/\\:<>\"|".contains(c))
+}
+// Bounded wildcard matching; '*' matches zero or more characters, '?' one.
+fn glob(pattern:&str,name:&str)->bool{
+    if name.len()>1024{return false}
+    let n:Vec<char>=name.chars().collect();let mut row=vec![false;n.len()+1];row[0]=true;
+    for c in pattern.chars(){let mut next=vec![false;n.len()+1];if c=='*'{next[0]=row[0];}
+        for i in 1..=n.len(){next[i]=if c=='*'{row[i]||next[i-1]}else{row[i-1]&&(c=='?'||c==n[i-1])};}row=next;}
+    row[n.len()]
+}
+fn map_assets(s:&Source,releases:&[Release])->(Vec<AssetMapping>,Vec<String>){
+    let mut issues=Vec::new();let mut rules=Vec::new();let mut mappings=Vec::new();
+    if s.distribution.len()>256{return (mappings,vec!["Too many distribution rules".into()])}
+    for (i,raw) in s.distribution.iter().enumerate(){
+        let rule:Rule=match serde_json::from_value(raw.clone()){Ok(r)=>r,Err(e)=>{issues.push(format!("Distribution rule {}: {e}",i+1));continue}};
+        let ids:HashSet<_>=rule.packages.iter().collect();
+        if !valid_pattern(&rule.asset_pattern)||!["standalone","wrapper","bundle"].contains(&rule.format.as_str())||ids.is_empty()||ids.len()!=rule.packages.len()||rule.packages.iter().any(|id|!s.packages.iter().any(|p|&p.id==id)){
+            issues.push(format!("Distribution rule {}: invalid pattern, format or package reference",i+1));continue;
+        }
+        let member_ids:HashSet<_>=rule.members.iter().map(|m|&m.package).collect();
+        let member_paths:HashSet<_>=rule.members.iter().map(|m|m.path.to_ascii_lowercase()).collect();
+        let valid=if rule.format=="standalone"{rule.packages.len()==1&&rule.members.is_empty()}else{
+            member_ids==ids&&rule.members.len()==ids.len()&&member_paths.len()==ids.len()&&rule.members.iter().all(|m|safe_member(&m.path))
+        };
+        if !valid{issues.push(format!("Distribution rule {}: invalid or missing archive member paths",i+1));continue;}
+        rules.push(rule);
+    }
+    for release in releases{
+        for asset in &release.assets{
+            let matches:Vec<_>=rules.iter().filter(|r|glob(&r.asset_pattern,&asset.name)).collect();
+            if matches.len()>1{issues.push(format!("{} / {}: ambiguous overlapping distribution rules",release.tag_name,asset.name));continue;}
+            if let Some(r)=matches.first(){
+                for package in &r.packages{
+                    mappings.push(AssetMapping{tag:release.tag_name.clone(),asset:asset.name.clone(),package:package.clone(),format:r.format.clone(),member:r.members.iter().find(|m|&m.package==package).map(|m|m.path.clone())});
+                }
+            }
+        }
+    }
+    if !rules.is_empty(){for p in &s.packages{if !mappings.iter().any(|m|m.package==p.id){issues.push(format!("{}: no matching published assets",p.name));}}}
+    (mappings,issues)
+}
+#[cfg(test)]
+mod mapping_tests{
+ use super::*;
+ #[test]fn wildcard(){assert!(glob("a-*.zip","a-1.zip"));assert!(!glob("a-*.zip","b-1.zip"));assert!(glob("a?.zip","a1.zip"));}
+ #[test]fn paths(){for p in ["../a.zip","a/../b.zip","C:/a.zip","/a.zip","a\\b.zip","a//b.zip"]{assert!(!safe_member(p));}assert!(safe_member("nested/a.zip"));}
+ #[test]fn declared_bundle(){
+  let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A"},{"id":"b","name":"B"}],"distribution":[{"assetPattern":"suite-*.zip","format":"bundle","packages":["a","b"],"members":[{"package":"a","path":"a.zip"},{"package":"b","path":"b.zip"}]}]}"#).unwrap().remove(0);
+  let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"suite-1.zip".into(),size:10,digest:None}]};
+  let (m,e)=map_assets(&s,&[r]);assert!(e.is_empty());assert_eq!(m.len(),2);
+ }
+}
