@@ -31,6 +31,12 @@ for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","di
 let sources=[], sourceBusy=false, sourceReady=false;
 const selected=new Set();
 function el(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;}
+function artwork(p,kind){
+ const box=el("div");box.className="artwork art-"+kind;
+ if(kind==="icon"){box.append(el("span",Array.from((p.name||"").trim())[0]?.toUpperCase()||"?"));}
+ else {const heading=el("strong",p.name||"Unnamed package");box.append(heading);if(kind==="preview"){const letter=artwork(p,"icon");box.prepend(letter);box.append(el("span",p.description||"No description provided."));}}
+ return box;
+}
 function drawCatalog(){
  const root=$("catalog");root.replaceChildren();
  const collection=$("collections").getAttribute("aria-pressed")==="true";
@@ -42,8 +48,11 @@ function drawCatalog(){
   const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
   card.className="package-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
   check.onchange=()=>check.checked?selected.add(k):selected.delete(k);
-  title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p","Release discovery not implemented yet."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
-  card.append(check,title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));root.append(card);
+  title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p","Release discovery not implemented yet."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
+  const visuals=el("div");visuals.className="package-art";
+ for(const kind of ["icon","tile","preview"])visuals.append(artwork(p,kind));
+ const info=el("div");info.className="package-info";info.append(title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));
+ card.append(check,visuals,info);root.append(card);
  }
 }
 function drawSources(){
