@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, io::Write, path::{Path,PathBuf}, sync::Mutex, time::Duration};
 use reqwest::{Client, StatusCode, Url};
+use crate::relations::Relation;
 
 pub struct SourceStore(pub Mutex<PathBuf>);
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -8,6 +9,11 @@ pub struct SourceStore(pub Mutex<PathBuf>);
 struct Package {
     id: String, name: String,
     #[serde(default)] author: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")] fork_by: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")] upstream_repository: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")] internal_id: Option<String>,
+    #[serde(default, skip_serializing_if="Vec::is_empty")] requires: Vec<Relation>,
+    #[serde(default, skip_serializing_if="Vec::is_empty")] conflicts: Vec<Relation>,
     #[serde(default)] description: Option<String>,
     #[serde(default)] icon: Option<String>,
     #[serde(default)] tile: Option<String>,
@@ -64,6 +70,9 @@ fn parse_manifest(bytes:&[u8])->Result<Manifest,String>{
     if m.schema_version!=1 || m.packages.is_empty() || m.packages.len()>256 {return Err("Unsupported manifest schema or package count".into())}
     let mut ids=HashSet::new();
     for p in &m.packages {
+        if p.requires.len()>256||p.conflicts.len()>256||!p.requires.iter().chain(&p.conflicts).all(Relation::validate){return Err(format!("Invalid dependency or conflict declaration for {}",p.id))}
+        if let Some(id)=&p.internal_id{if !Relation::Text(id.clone()).validate()||id.chars().any(char::is_whitespace){return Err("Invalid internal package identity".into())}}
+        if let Some(url)=&p.upstream_repository{key(url)?;}
         if p.id.is_empty() || p.id.len()>128 || !p.id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)) || p.name.trim().is_empty() || !ids.insert(p.id.to_ascii_lowercase()) {return Err("Invalid or duplicate package identifier/name".into())}
     }
     Ok(m)
@@ -81,7 +90,9 @@ fn status_error(s:StatusCode)->String{
     match s.as_u16(){404=>"Repository unavailable or private".into(),403|429=>"GitHub access denied or API rate limited".into(),_=>format!("GitHub returned HTTP {s}")}
 }
 #[derive(Deserialize)]
-struct Repo { full_name:String, name:String, description:Option<String>, owner:Owner, default_branch:String }
+struct Repo { full_name:String, name:String, description:Option<String>, owner:Owner, default_branch:String, #[serde(default)] fork:bool, #[serde(default)] parent:Option<ParentRepo> }
+#[derive(Deserialize)]
+struct ParentRepo{full_name:String}
 #[derive(Deserialize)]
 struct Owner { login:String }
 async fn discover(k:&str)->Result<Source,String>{
@@ -94,13 +105,13 @@ async fn discover(k:&str)->Result<Source,String>{
     let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None};
     source.default_branch=Some(meta.default_branch.clone());
     if r.status()==StatusCode::NOT_FOUND{
-        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:Some(meta.owner.login),description:meta.description,icon:None,tile:None,previews:vec![]});
+        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],description:meta.description,icon:None,tile:None,previews:vec![]});
     }else{
         if !r.status().is_success(){return Err(status_error(r.status()))}
         let m=parse_manifest(&body(r).await?)?;
         if let Some(url)=&m.repository {if key(url)?!=k{return Err("Publisher manifest repository mismatch".into())}}
         source.publisher_manifest=true; source.distribution=m.distribution;
-        source.packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone().or_else(||Some(meta.owner.login.clone()));}if p.description.is_none(){p.description=meta.description.clone();}p}).collect();
+        source.packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone();}if p.description.is_none(){p.description=meta.description.clone();}p}).collect();
     }
     source.discovery=Some(inspect_releases(&c,k,&source).await);
     Ok(source)
@@ -164,8 +175,8 @@ fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
         let k=key(m.repository.as_deref().ok_or("Imported manifest requires a repository URL")?)?;
         if !seen.insert(k.clone()){return Err("Duplicate repository in manifest".into())}
         let (owner,name)=k.split_once('/').ok_or("Invalid repository")?;
-        let name=name.to_owned();let owner=owner.to_owned();
-        let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone().or_else(||Some(owner.clone()))}p}).collect();
+        let name=name.to_owned();let _owner=owner.to_owned();
+        let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone()}p}).collect();
         out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None});
     }
     Ok(out)
