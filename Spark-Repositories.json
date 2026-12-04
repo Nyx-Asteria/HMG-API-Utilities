@@ -180,6 +180,45 @@
           ]
         }
       ]
+    },
+    {
+      "schemaVersion": 1,
+      "repository": "https://github.com/lemoyneiv/hmgapi-bounce",
+      "packages": [
+        {
+          "id": "hmgapi-bounce",
+          "internalId": "hmgapi-bounce",
+          "name": "Bounce Connection",
+          "author": "lemoyneiv",
+          "description": "Refresh your wireless connections without restarting your head unit!",
+          "longDescription": "Perform an on-demand soft reset of Wi-Fi, Bluetooth and wireless CarPlay or Android Auto on supported Gen5W head units, without rebooting the infotainment system.\n\n- Trigger a reset from the home screen or assigned custom star button.\n- Reconnect wireless projection after a connection problem.\n- Optional standby-resume watchdog.\n\nPublished version 0.1.3 declares HMG-API >=1.1.0. No other mod dependencies are declared.",
+          "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/hmgapi-bounce/artwork/icon.png",
+          "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/hmgapi-bounce/artwork/tile.png",
+          "previews": []
+        }
+      ],
+      "distribution": [
+        {
+          "assetPattern": "hmgapi-bounce-v0.1.3.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-bounce"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-bounce-v0.1.3-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-bounce"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-bounce",
+              "path": "HMGAPI/updates/hmgapi-bounce-v0.1.3.zip"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
