@@ -1,8 +1,13 @@
 name: Windows foundation
 on:
   push:
-  pull_request:
+    tags:
+      - 'v*'
+      - '[0-9]*'
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -11,6 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: windows-x64
+          cache-on-failure: true
       - name: Frontend syntax
         run: |
           node --check desktop/ui/app.js
