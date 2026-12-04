@@ -3,7 +3,7 @@
 
 [![License: FIZZY 1.0](https://img.shields.io/badge/license-FIZZY%201.0-8254b5)](https://github.com/Nyx-Asteria/FIZZY-License)
 
-Windows desktop companion for HMG-API plugins, repositories, removable media and diagnostics.
+Windows desktop companion for HMG-API packages, repositories, removable media and diagnostics.
 
 **Development preview:** foundation only; no package downloads or USB writes yet.
 
