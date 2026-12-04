@@ -1,0 +1,24 @@
+name: Windows foundation
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Frontend syntax
+        run: node --check desktop/ui/app.js
+      - name: Rust tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Build portable executable
+        run: cargo build --release --manifest-path desktop/src-tauri/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SPARK-windows-x64-preview
+          path: desktop/src-tauri/target/release/SPARK.exe
+          if-no-files-found: error
