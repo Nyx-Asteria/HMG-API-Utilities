@@ -9,12 +9,12 @@ Example (illustrative names and layouts, not verified installer conventions):
   "schemaVersion": 1,
   "author": "Example",
   "packages": [
-    {"id":"plugin-a","name":"Plugin A","icon":"assets/a.png","tile":"assets/a-tile.png","previews":["assets/a-preview.png"]},
-    {"id":"plugin-b","name":"Plugin B"}
+    {"id":"package-a","name":"Package A","icon":"assets/a.png","tile":"assets/a-tile.png","previews":["assets/a-preview.png"]},
+    {"id":"package-b","name":"Package B"}
   ],
   "distribution": [
-    {"assetPattern":"a-*.zip","format":"standalone","packages":["plugin-a"]},
-    {"assetPattern":"suite-*.zip","format":"bundle","packages":["plugin-a","plugin-b"],"members":[{"package":"plugin-a","path":"example/a.zip"},{"package":"plugin-b","path":"example/b.zip"}]}
+    {"assetPattern":"a-*.zip","format":"standalone","packages":["package-a"]},
+    {"assetPattern":"suite-*.zip","format":"bundle","packages":["package-a","package-b"],"members":[{"package":"package-a","path":"example/a.zip"},{"package":"package-b","path":"example/b.zip"}]}
   ]
 }
 ```
@@ -23,3 +23,6 @@ Initial parser validates schema version, nonempty package list, unique case-inse
 
 ## Current milestone
 Direct public GitHub URL add, automatic root manifest discovery, source cache, enable/disable/remove/refresh, refresh all, duplicate prevention and stale-cache warnings. Catalog renders multiple entries with independent selection/details and display sizing. No releases, download operations, media access or aggregate manifest imports yet. GitHub redirects intentionally rejected; renamed repositories need current URL. API rate limit and private repositories are reported. Default branch metadata only. CI and native testing pending for this change.
+
+## Manifest builder and export (approved scope)
+Repositories will expose individual and aggregate manifest export to a user-selected JSON file. Individual export uses the publisher manifest shape with source URL, package metadata and known distribution mappings. Aggregate export preserves source ordering, repository URLs and package metadata, with a separate versioned envelope; enabled/disabled source state may be retained for personal sharing but must not silently enable imported sources. No secrets, local paths, cache errors or USB lock state in shareable exports. Generated metadata is editable before export; unverified distribution rules must remain unspecified. Import/export round trips, multiple packages, optional metadata and ordering require tests. Builder is integrated into Repositories, not a separate sidebar page. Exact aggregate format and editable fields remain to be implemented. All application-facing terminology is package, including Package Hub. Distinguish catalog package identity from physical installable artifact and stored build.

@@ -22,8 +22,8 @@ async function change(key,value){
 }
 document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.page)));
 $("open-repos").addEventListener("click",()=>navigate("repos"));
-function hubTab(collections){$("plugins").setAttribute("aria-pressed",String(!collections));$("collections").setAttribute("aria-pressed",String(collections));$("plugin-empty").hidden=collections;$("collection-empty").hidden=!collections; drawCatalog();}
-$("plugins").addEventListener("click",()=>hubTab(false));
+function hubTab(collections){$("packages").setAttribute("aria-pressed",String(!collections));$("collections").setAttribute("aria-pressed",String(collections));$("package-empty").hidden=collections;$("collection-empty").hidden=!collections; drawCatalog();}
+$("packages").addEventListener("click",()=>hubTab(false));
 $("collections").addEventListener("click",()=>hubTab(true));
 for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","display_mode"],["release","release_preference"]]) $(id).addEventListener("change",e=>change(key,e.target.value));
 (async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready · no repositories configured";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();})();
@@ -35,12 +35,12 @@ function drawCatalog(){
  const root=$("catalog");root.replaceChildren();
  const collection=$("collections").getAttribute("aria-pressed")==="true";
  root.hidden=collection;
- const plugins=sources.filter(s=>s.enabled).flatMap(s=>s.plugins.map(p=>({s,p})));
- $("plugin-empty").hidden=collection||plugins.length>0;
+ const packages=sources.filter(s=>s.enabled).flatMap(s=>s.packages.map(p=>({s,p})));
+ $("package-empty").hidden=collection||packages.length>0;
  if(collection)return;
- for(const {s,p} of plugins){
+ for(const {s,p} of packages){
   const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
-  card.className="plugin-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
+  card.className="package-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
   check.onchange=()=>check.checked?selected.add(k):selected.delete(k);
   title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p","Release discovery not implemented yet."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
   card.append(check,title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));root.append(card);
@@ -51,7 +51,7 @@ function drawSources(){
  if(!sources.length)root.append(el("p","No sources configured."));
  for(const s of sources){
   const row=el("article");row.className="source-card";
-  row.append(el("h2",s.name),el("p",s.key+" · "+s.plugins.length+" plugins · "+(s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
+  row.append(el("h2",s.name),el("p",s.key+" · "+s.packages.length+" packages · "+(s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
   if(s.warning)row.append(el("p",s.warning));
   const buttons=el("div");buttons.className="actions";
   for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}],["Remove","change_source",{key:s.key,action:"remove"}]]){

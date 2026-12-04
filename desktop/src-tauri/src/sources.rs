@@ -5,7 +5,7 @@ use reqwest::{Client, StatusCode, Url};
 pub struct SourceStore(pub Mutex<PathBuf>);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all="camelCase")]
-struct Plugin {
+struct Package {
     id: String, name: String,
     #[serde(default)] author: Option<String>,
     #[serde(default)] description: Option<String>,
@@ -18,13 +18,14 @@ struct Plugin {
 struct Manifest {
     schema_version: u32,
     #[serde(default)] author: Option<String>,
-    packages: Vec<Plugin>,
+    packages: Vec<Package>,
     #[serde(default)] distribution: Vec<serde_json::Value>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Source {
     key: String, name: String, enabled: bool, publisher_manifest: bool,
-    plugins: Vec<Plugin>, distribution: Vec<serde_json::Value>,
+    #[serde(alias="plugins")]
+    packages: Vec<Package>, distribution: Vec<serde_json::Value>,
     warning: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -84,14 +85,14 @@ async fn discover(k:&str)->Result<Source,String>{
     let meta:Repo=serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid repository metadata: {e}"))?;
     if meta.full_name.to_ascii_lowercase()!=k{return Err("Repository identity changed; add its current URL".into())}
     let r=c.get(format!("https://api.github.com/repos/{k}/contents/Spark-Manifest.json")).header("Accept","application/vnd.github.raw+json").send().await.map_err(|e|format!("Network failure: {e}"))?;
-    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,plugins:vec![],distribution:vec![],warning:None};
+    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None};
     if r.status()==StatusCode::NOT_FOUND{
-        source.plugins.push(Plugin{id:meta.name.to_ascii_lowercase(),name:meta.name,author:Some(meta.owner.login),description:meta.description,icon:None,tile:None,previews:vec![]});
+        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:Some(meta.owner.login),description:meta.description,icon:None,tile:None,previews:vec![]});
     }else{
         if !r.status().is_success(){return Err(status_error(r.status()))}
         let m=parse_manifest(&body(r).await?)?;
         source.publisher_manifest=true; source.distribution=m.distribution;
-        source.plugins=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone().or_else(||Some(meta.owner.login.clone()));}if p.description.is_none(){p.description=meta.description.clone();}p}).collect();
+        source.packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone().or_else(||Some(meta.owner.login.clone()));}if p.description.is_none(){p.description=meta.description.clone();}p}).collect();
     }
     Ok(source)
 }
