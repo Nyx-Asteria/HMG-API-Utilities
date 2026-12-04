@@ -17,7 +17,7 @@ pub struct Build{
  pub filename:String,pub id:String,pub version:String,pub sha256:String,pub locked:bool,
  #[serde(default)]pub provenance:Option<Provenance>,
 }
-#[derive(Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Manifest{pub schema_version:u32,pub builds:Vec<Build>}
 #[derive(Debug,Serialize)]
@@ -39,9 +39,22 @@ fn validate(m:&Manifest)->Result<(),String>{
   }
  }Ok(())
 }
-fn parse(bytes:&[u8])->Result<Manifest,String>{
+pub(crate) fn parse(bytes:&[u8])->Result<Manifest,String>{
  if bytes.len() as u64>MAX_BYTES{return Err("Inventory exceeds 1 MiB".into())}
  let m:Manifest=serde_json::from_slice(bytes).map_err(|e|format!("Invalid inventory: {e}"))?;validate(&m)?;Ok(m)
+}
+// Build the next inventory in memory. Existing records, including unknown
+// or unmatched claims, remain unchanged; never promote their lock state.
+pub(crate) fn append_verified(prior:Option<&[u8]>,additions:&[Build])->Result<Vec<u8>,String>{
+ let mut next=match prior{Some(bytes)=>parse(bytes)?,None=>Manifest{schema_version:1,builds:vec![]}};
+ for build in additions{
+  if next.builds.iter().any(|b|b.filename.eq_ignore_ascii_case(&build.filename)){return Err("Inventory record already exists; preserve it for review".into())}
+  next.builds.push(build.clone());
+ }
+ validate(&next)?;
+ let bytes=serde_json::to_vec_pretty(&next).map_err(|e|e.to_string())?;
+ if bytes.len() as u64>MAX_BYTES{return Err("Next inventory exceeds 1 MiB".into())}
+ Ok(bytes)
 }
 fn status(status:&str,message:impl Into<String>,manifest:Option<Manifest>)->MetadataStatus{MetadataStatus{status:status.into(),message:message.into(),manifest}}
 pub fn read(root:&Path)->MetadataStatus{
@@ -75,5 +88,18 @@ mod tests{
  #[test]fn corrupt_metadata_preserved(){let d=tempfile::tempdir().unwrap();let p=d.path().join(FILENAME);fs::write(&p,b"invalid").unwrap();assert_eq!(read(d.path()).status,"invalid");assert_eq!(fs::read(p).unwrap(),b"invalid");}
  #[test]fn duplicate_case_rejected(){let mut m=fixture();let mut b=m.builds[0].clone();b.filename="EXAMPLE.ZIP".into();m.builds.push(b);assert!(validate(&m).is_err());}
  #[test]fn traversal_rejected(){let mut m=fixture();m.builds[0].filename="../example.zip".into();assert!(validate(&m).is_err());}
+ #[test]fn append_preserves_prior(){
+  let prior=serde_json::to_vec(&fixture()).unwrap();let mut new=fixture().builds.remove(0);
+  new.filename="other.zip".into();new.id="other".into();new.locked=false;
+  let bytes=append_verified(Some(&prior),&[new]).unwrap();let m=parse(&bytes).unwrap();
+  assert_eq!(m.builds.len(),2);assert!(m.builds[0].locked);assert!(!m.builds[1].locked);
+  assert_eq!(serde_json::to_value(&m.builds[0]).unwrap(),serde_json::to_value(&fixture().builds[0]).unwrap());
+ }
+ #[test]fn append_refuses_collision_or_corruption(){
+  let m=fixture();let prior=serde_json::to_vec(&m).unwrap();
+  assert!(append_verified(Some(&prior),&m.builds).is_err());
+  assert!(append_verified(Some(b"invalid"),&m.builds).is_err());
+  assert!(append_verified(None,&m.builds).is_ok());
+ }
  #[test]fn roundtrip(){let m=fixture();assert!(parse(&serde_json::to_vec(&m).unwrap()).is_ok());}
 }
