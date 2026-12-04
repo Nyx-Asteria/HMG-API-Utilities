@@ -191,7 +191,7 @@ function mappedReleases(s,p){return orderedReleases(s).filter(r=>s.inspections?.
 function inspectedVersion(s,p){const r=preferredRelease(s,p);if(!r)return null;const candidates=inspectedCandidates(s,p,r.tag_name);const versions=[...new Set(candidates.map(x=>x.candidate.version))];return versions.length===1?versions[0]:null;}
 function preferredRelease(s,p){
  const preference=effectivePreference(s,p);
- if(preference==="commit")return s.commit_resolution?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.commit_resolution.tag)||null:null;
+ if(preference==="commit")return s.package_commit_resolutions?.[p.id]?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.package_commit_resolutions[p.id].tag)||null:null;
  return mappedReleases(s,p).find(r=>preference==="stable"?!r.prerelease:r.prerelease)||null;
 }
 function openPackageDetails(s,p){
@@ -203,7 +203,7 @@ function openPackageDetails(s,p){
  preference.value=s.preferences?.[p.id]||"inherit";prefLabel.append(preference);verLabel.append(versions);
  let current=s;
  const resolve=el("button","Resolve Latest by Commit");
- async function resolveCommit(){resolve.disabled=true;preference.disabled=true;msg.textContent="Resolving published tags and commit ancestry…";try{sources=await invoke("resolve_latest_by_commit",{key:s.key});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent=current.commit_resolution?.message||"No resolution result";}catch(e){msg.textContent=String(e);}finally{resolve.disabled=false;preference.disabled=false;}}
+ async function resolveCommit(){resolve.disabled=true;preference.disabled=true;msg.textContent="Resolving published tags and commit ancestry…";try{sources=await invoke("resolve_latest_by_commit",{key:s.key,packageId:p.id});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent=current.package_commit_resolutions?.[p.id]?.message||"No resolution result";}catch(e){msg.textContent=String(e);}finally{resolve.disabled=false;preference.disabled=false;}}
  resolve.onclick=resolveCommit;
  function populate(){
   resolve.hidden=effectivePreference(current,p)!=="commit";
@@ -230,12 +230,12 @@ function openPackageDetails(s,p){
  }
  preference.onchange=async()=>{
   const previous=current.preferences?.[p.id]||"inherit";preference.disabled=true;
-  try{sources=await invoke("set_package_preference",{key:s.key,packageId:p.id,preference:preference.value});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent="Preference saved";if(effectivePreference(current,p)==="commit"&&!current.commit_resolution)await resolveCommit();}
+  try{sources=await invoke("set_package_preference",{key:s.key,packageId:p.id,preference:preference.value});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent="Preference saved";if(effectivePreference(current,p)==="commit"&&!current.package_commit_resolutions?.[p.id])await resolveCommit();}
   catch(e){preference.value=previous;msg.textContent=String(e);}
   finally{preference.disabled=false;}
  };
  const close=el("button","Close");close.onclick=()=>d.close();
- d.append(artwork(p,"preview",s.key),el("p",p.description||"No description supplied"),...attribution(p),el("p","Source: "+s.key),...relationDetails(p),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.commit_resolution)resolveCommit();else msg.textContent=current.commit_resolution.message;}
+ d.append(artwork(p,"preview",s.key),el("p",p.description||"No description supplied"),...attribution(p),el("p","Source: "+s.key),...relationDetails(p),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.package_commit_resolutions?.[p.id])resolveCommit();else msg.textContent=current.package_commit_resolutions?.[p.id].message;}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
