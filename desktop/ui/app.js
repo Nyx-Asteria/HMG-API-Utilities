@@ -529,11 +529,20 @@ function installResult(title,message,details=[]){
   const actions=el("div");actions.className="actions confirm-actions";const ok=el("button","Close");ok.className="primary-action";ok.onclick=()=>d.close();actions.append(ok);d.append(actions);document.body.append(d);d.addEventListener("close",()=>{d.remove();resolve();},{once:true});d.showModal();
  });
 }
+function showInstallProgress(phase,completed=null,total=null){
+ const root=$("install-progress"),bar=$("install-progress-bar");
+ root.hidden=false;$("install-phase").textContent=phase;
+ const known=Number.isInteger(completed)&&Number.isInteger(total)&&total>0;
+ if(known){bar.max=total;bar.value=Math.min(completed,total);$("install-progress-count").textContent=completed+" / "+total;}
+ else{bar.removeAttribute("value");bar.max=1;$("install-progress-count").textContent="";}
+}
+function hideInstallProgress(){$("install-progress").hidden=true;}
 async function prepareInstall(items){
  if(selectionBusy||sourceBusy||!items.length||items.length>64)return;
  selectionBusy=true;updateSelectionToolbar();
  const report=text=>{$("status").textContent=text;};
  const requests=[],inspected=new Set();
+ showInstallProgress("Resolving selected releases",0,items.length);
  try{
   for(const item of items){
    let source=sources.find(x=>x.key===item.repository&&x.enabled),pkg=source?.packages.find(p=>p.id===item.packageId);
@@ -550,11 +559,13 @@ async function prepareInstall(items){
     if(!tag){report("Installation canceled");return;}
    }
    requests.push({repository:source.key,packageId:pkg.id,tag});
+   showInstallProgress("Resolving selected releases",requests.length,items.length);
   }
+  let checked=0;showInstallProgress("Checking release archives",checked,requests.length);
   for(const request of requests){
    const source=sources.find(x=>x.key===request.repository),pkg=source?.packages.find(p=>p.id===request.packageId);
    if(!source||!pkg)throw Error("Selected package changed.");
-   if(SparkSelection.uniqueCandidate(inspectedCandidates(source,pkg,request.tag)))continue;
+   if(SparkSelection.uniqueCandidate(inspectedCandidates(source,pkg,request.tag))){showInstallProgress("Checking release archives",++checked,requests.length);continue;}
    const key=JSON.stringify([request.repository,request.tag]);
    if(!inspected.has(key)){
     inspected.add(key);report("Checking "+pkg.name+" · "+request.tag+"…");
@@ -563,25 +574,28 @@ async function prepareInstall(items){
    const current=sources.find(x=>x.key===request.repository);
    if(!current||!SparkSelection.uniqueCandidate(inspectedCandidates(current,pkg,request.tag))){
     const warnings=current?.inspections?.[request.tag]?.result?.warnings||[];
-    await installResult("Package needs attention",pkg.name+" "+request.tag+" could not be resolved to one verified inspected artifact. No files were written.",warnings);report("Installation blocked");return;
+    hideInstallProgress();await installResult("Package needs attention",pkg.name+" "+request.tag+" could not be resolved to one verified inspected artifact. No files were written.",warnings);report("Installation blocked");return;
    }
+   showInstallProgress("Checking release archives",++checked,requests.length);
   }
-  report("Checking USB destination…");
+  showInstallProgress("Checking USB destination");report("Checking USB destination…");
   const volumes=await invoke("list_usb_volumes");
-  if(!volumes.length){await installResult("Connect a USB drive","Connect a mounted exFAT USB drive and try again.");report("No eligible USB drive");return;}
+  if(!volumes.length){hideInstallProgress();await installResult("Connect a USB drive","Connect a mounted exFAT USB drive and try again.");report("No eligible USB drive");return;}
   let v=volumes.find(x=>x.id===usbDestination?.id&&x.root===usbDestination?.root);
   if(!v){v=await chooseModal("Choose USB destination","Select the drive for the selected packages.",volumes.map(x=>({label:(x.label||"USB")+" · "+x.root,value:x})));}
   if(!v){report("Installation canceled");return;}
   usbDestination={id:v.id,root:v.root};
+  showInstallProgress("Checking dependencies, downloading and rehearsing installation");
   report("Checking dependencies and verifying package bytes…");
   const plan=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests,verifyBytes:true});
   const technical=[...(plan.blockers||[]),...(plan.steps||[]).map(x=>x.id+" "+x.version+" · "+x.action),...(plan.staged||[]).map(x=>x.id+" "+x.version+" · Exact bytes verified locally · SHA-256 "+x.sha256+(x.publisher_digest_verified?" · Publisher asset digest matched":" · No publisher asset digest supplied"))];
   if(plan.prepared)technical.push("Prepared exact add-only transaction · "+plan.prepared.package_count+" packages · Inventory SHA-256 "+plan.prepared.inventory_sha256+(plan.prepared.local_rehearsal_verified?" · Local publication rehearsal passed":""));
   // Current native preview deliberately never executes a transfer.
+  hideInstallProgress();
   await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". "+(plan.staged?.length?plan.staged.length+" package ZIPs verified in temporary local storage. ":"")+(plan.prepared?.local_rehearsal_verified?"Local installation rehearsal passed. ":"")+"No packages were copied to USB.",technical);
   report("Preparation complete · No USB files written");
- }catch(e){report("Installation blocked");await installResult("Installation could not continue",String(e)+" No USB files were written.");}
- finally{selectionBusy=false;drawSources();}
+ }catch(e){hideInstallProgress();report("Installation blocked");await installResult("Installation could not continue",String(e)+" No USB files were written.");}
+ finally{hideInstallProgress();selectionBusy=false;drawSources();}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
