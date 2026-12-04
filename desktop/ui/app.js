@@ -6,7 +6,7 @@ let busy = false, ready = false;
 function render(){
   document.documentElement.dataset.theme=state.theme;
   $("theme").value=state.theme; $("view").value=state.display_mode;
-  $("hub-view").value=state.display_mode; $("release").value=state.release_preference;
+  $("hub-view").value=state.display_mode; $("catalog").dataset.mode=state.display_mode; $("release").value=state.release_preference;
   for(const id of ["theme","view","hub-view","release"]) $(id).disabled=busy||!ready;
 }
 function navigate(page){
@@ -22,8 +22,50 @@ async function change(key,value){
 }
 document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.page)));
 $("open-repos").addEventListener("click",()=>navigate("repos"));
-function hubTab(collections){$("plugins").setAttribute("aria-pressed",String(!collections));$("collections").setAttribute("aria-pressed",String(collections));$("plugin-empty").hidden=collections;$("collection-empty").hidden=!collections;}
+function hubTab(collections){$("plugins").setAttribute("aria-pressed",String(!collections));$("collections").setAttribute("aria-pressed",String(collections));$("plugin-empty").hidden=collections;$("collection-empty").hidden=!collections; drawCatalog();}
 $("plugins").addEventListener("click",()=>hubTab(false));
 $("collections").addEventListener("click",()=>hubTab(true));
 for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","display_mode"],["release","release_preference"]]) $(id).addEventListener("change",e=>change(key,e.target.value));
 (async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready · no repositories configured";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();})();
+
+let sources=[], sourceBusy=false, sourceReady=false;
+const selected=new Set();
+function el(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;}
+function drawCatalog(){
+ const root=$("catalog");root.replaceChildren();
+ const collection=$("collections").getAttribute("aria-pressed")==="true";
+ root.hidden=collection;
+ const plugins=sources.filter(s=>s.enabled).flatMap(s=>s.plugins.map(p=>({s,p})));
+ $("plugin-empty").hidden=collection||plugins.length>0;
+ if(collection)return;
+ for(const {s,p} of plugins){
+  const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
+  card.className="plugin-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
+  check.onchange=()=>check.checked?selected.add(k):selected.delete(k);
+  title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p","Release discovery not implemented yet."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
+  card.append(check,title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));root.append(card);
+ }
+}
+function drawSources(){
+ const root=$("source-list");root.replaceChildren();
+ if(!sources.length)root.append(el("p","No sources configured."));
+ for(const s of sources){
+  const row=el("article");row.className="source-card";
+  row.append(el("h2",s.name),el("p",s.key+" · "+s.plugins.length+" plugins · "+(s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
+  if(s.warning)row.append(el("p",s.warning));
+  const buttons=el("div");buttons.className="actions";
+  for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}],["Remove","change_source",{key:s.key,action:"remove"}]]){
+   const b=el("button",label);b.disabled=sourceBusy;b.onclick=()=>sourceAction(command,params);buttons.append(b);
+  }row.append(buttons);root.append(row);
+ }
+ $("add-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;drawCatalog();
+}
+async function sourceAction(command,params){
+ if(sourceBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
+ try{sources=await invoke(command,params);$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
+ catch(e){$("source-status").textContent=String(e);}
+ finally{sourceBusy=false;drawSources();}
+}
+$("source-form").addEventListener("submit",e=>{e.preventDefault();sourceAction("add_source",{url:$("source-url").value});});
+$("refresh-all").onclick=async()=>{if(sourceBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
+(async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();

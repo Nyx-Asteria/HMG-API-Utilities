@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::PathBuf, sync::Mutex};
 use tauri::Manager;
+mod sources;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -50,9 +51,10 @@ fn save_settings(store: tauri::State<'_, Store>, settings: Settings) -> Result<(
 fn main() {
     tauri::Builder::default().setup(|app| {
         let path = app.path().app_config_dir()?.join("settings.json");
+        app.manage(sources::SourceStore(Mutex::new(path.with_file_name("sources.json"))));
         app.manage(Store(Mutex::new(path)));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![load_settings, save_settings])
+    }).invoke_handler(tauri::generate_handler![load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source])
       .run(tauri::generate_context!()).expect("SPARK startup failed");
 }
 #[cfg(test)]
