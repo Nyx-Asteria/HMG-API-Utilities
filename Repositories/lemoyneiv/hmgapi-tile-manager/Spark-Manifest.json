@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/lemoyneiv/hmgapi-tile-manager",
+  "packages": [
+    {
+      "id": "hmgapi-tile-manager",
+      "internalId": "hmgapi-tile-manager",
+      "name": "Home Screen Tile Manager",
+      "author": "lemoyneiv",
+      "description": "Hide apps and mod shortcuts you don't wanna see!",
+      "longDescription": "Customize the Gen5W home screen and menu editor without modifying system files.\n\n- Hide factory apps and mod shortcuts, then restore them to their saved positions.\n- Keep intentional empty spaces or collapse gaps on demand.\n- Open the native Edit Home Icons screen to rearrange tiles.\n- Preserve layouts for individual driver profiles.\n\nRequires HMG-API 1.0.0 or newer and mapped launcher/menu-editor hooks.",
+      "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/hmgapi-tile-manager/artwork/icon.png",
+      "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/hmgapi-tile-manager/artwork/tile.png",
+      "previews": []
+    }
+  ],
+  "distribution": [
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.0.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-tile-manager"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-tile-manager"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-tile-manager",
+          "path": "HMGAPI/updates/hmgapi-tile-manager-v1.0.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.1.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-tile-manager"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.1-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-tile-manager"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-tile-manager",
+          "path": "HMGAPI/updates/hmgapi-tile-manager-v1.0.1.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.2.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-tile-manager"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.2-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-tile-manager"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-tile-manager",
+          "path": "HMGAPI/updates/hmgapi-tile-manager-v1.0.2.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.3.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-tile-manager"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.3-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-tile-manager"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-tile-manager",
+          "path": "HMGAPI/updates/hmgapi-tile-manager-v1.0.3.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.4.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-tile-manager"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.4-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-tile-manager"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-tile-manager",
+          "path": "HMGAPI/updates/hmgapi-tile-manager-v1.0.4.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.5.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-tile-manager"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.5-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-tile-manager"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-tile-manager",
+          "path": "HMGAPI/updates/hmgapi-tile-manager-v1.0.5.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.6.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-tile-manager"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.6-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-tile-manager"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-tile-manager",
+          "path": "HMGAPI/updates/hmgapi-tile-manager-v1.0.6.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.7.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-tile-manager"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-tile-manager-v1.0.7-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-tile-manager"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-tile-manager",
+          "path": "HMGAPI/updates/hmgapi-tile-manager-v1.0.7.zip"
+        }
+      ]
+    }
+  ]
+}

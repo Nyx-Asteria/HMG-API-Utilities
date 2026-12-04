@@ -1,0 +1,41 @@
+name: Temporary community artwork render
+on:
+  push:
+    branches: [Custom-Manifests]
+    paths: [.github/workflows/community-artwork-temporary.yml]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install artwork dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-lato
+          python -m pip install Pillow numpy
+      - name: Render approved PNGs
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          import numpy as np, base64
+          S=4; size=256*S
+          im=Image.new('RGBA',(size,size))
+          colors=[((86,225,207),(40,184,180)),((79,210,210),(58,149,188)),((68,180,211),(113,126,218)),((122,151,229),(164,153,238))]
+          for i,(c0,c1) in enumerate(colors):
+           x=(21+(i%2)*113)*S; y=(21+(i//2)*113)*S; w=101*S
+           m=Image.new('L',(w,w)); d=ImageDraw.Draw(m); d.rounded_rectangle((0,0,w-1,w-1),radius=24*S,fill=255)
+           Y,X=np.mgrid[0:w,0:w]; t=((X+Y)/(2*(w-1)))[...,None]; rgb=np.uint8(np.array(c0)*(1-t)+np.array(c1)*t); z=Image.fromarray(rgb,'RGB').convert('RGBA'); z.putalpha(m); im.alpha_composite(z,(x,y))
+          alpha=im.getchannel('A'); d=ImageDraw.Draw(alpha); pts=[(156*S,183*S),(179*S,205*S),(216*S,160*S)]; width=12*S; d.line(pts,fill=0,width=width,joint='curve')
+          for x,y in pts:d.ellipse((x-width//2,y-width//2,x+width//2,y+width//2),fill=0)
+          im.putalpha(alpha); icon=im.resize((256,256),Image.Resampling.LANCZOS); icon.save('/tmp/icon.png',optimize=True)
+          w,h=600*S,200*S; Y,X=np.mgrid[0:h,0:w]; t=(.58*X/(w-1)+.42*Y/(h-1))[...,None]; bg=np.uint8(np.array([15,39,48])*(1-t)+np.array([35,39,65])*t); tile=Image.fromarray(bg,'RGB').convert('RGBA'); d=ImageDraw.Draw(tile)
+          for o in (0,32,64): d.ellipse(((460+o)*S,-100*S,(750+o)*S,190*S),outline=(43,57,75,255),width=2*S)
+          mark=im.resize((155*S,155*S),Image.Resampling.LANCZOS); tile.alpha_composite(mark,(24*S,22*S)); d=ImageDraw.Draw(tile)
+          fonts='/usr/share/fonts/truetype/lato/'; regular=ImageFont.truetype(fonts+'Lato-Regular.ttf',38*S); bold=ImageFont.truetype(fonts+'Lato-Bold.ttf',51*S)
+          d.text((204*S,32*S),'Home Screen',font=regular,fill='#a3efdf'); d.text((203*S,76*S),'Tile Manager',font=bold,fill='#eef9ff'); tile.resize((600,200),Image.Resampling.LANCZOS).convert('RGB').save('/tmp/tile.png',optimize=True)
+          for name in ('icon','tile'):
+           data=base64.b64encode(open('/tmp/'+name+'.png','rb').read()).decode()
+           for i in range(0,len(data),1000): print('SPARKPNG_'+name+'_'+str(i//1000)+':'+data[i:i+1000])
+           print('SPARKPNG_'+name+'_END:'+str(len(data)))
+          PY
