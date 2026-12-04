@@ -5,6 +5,7 @@ use tauri::Manager;
 mod sources;
 mod artwork;
 mod archive;
+mod relations;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]

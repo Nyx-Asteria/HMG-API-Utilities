@@ -2,6 +2,7 @@ use serde::{Deserialize,Serialize};
 use std::{collections::HashSet,io::{Cursor,Read},fs::File};
 use sha2::{Digest,Sha256};
 use zip::ZipArchive;
+use crate::relations::Relation;
 
 const MAX_ARCHIVE:u64=64*1024*1024;
 const MAX_TOTAL:u64=256*1024*1024;
@@ -9,9 +10,9 @@ const MAX_ENTRIES:usize=4096;
 const MAX_METADATA:u64=128*1024;
 const MAX_MEMBERS:usize=32;
 #[derive(Deserialize)]
-struct Metadata{id:String,name:String,version:String,hmgapi:String}
+struct Metadata{id:String,name:String,version:String,hmgapi:String,#[serde(default)] authors:Vec<String>,#[serde(default)] requires:Vec<Relation>,#[serde(default)] conflicts:Vec<Relation>}
 #[derive(Debug,Serialize)]
-struct Candidate{path:String,id:String,name:String,version:String,hmgapi:String,sha256:String,bytes:usize}
+struct Candidate{path:String,id:String,name:String,version:String,hmgapi:String,sha256:String,bytes:usize,authors:Vec<String>,requires:Vec<Relation>,conflicts:Vec<Relation>}
 #[derive(Debug,Serialize)]
 pub struct Inspection{format:String,candidates:Vec<Candidate>,warnings:Vec<String>}
 fn safe_path(path:&str)->bool{
@@ -44,9 +45,10 @@ fn standalone(bytes:&[u8],path:&str)->Result<Option<Candidate>,String>{
     if !files.iter().any(|n|n=="mod.json"){return Ok(None)}
     let meta:Metadata=serde_json::from_slice(&read_member(&mut z,"mod.json",MAX_METADATA)?).map_err(|e|format!("Invalid mod.json: {e}"))?;
     if meta.id.trim().is_empty()||meta.name.trim().is_empty()||meta.version.trim().is_empty()||meta.hmgapi.trim().is_empty(){return Err("Incomplete mod.json identity".into())}
+    if meta.requires.len()>256||meta.conflicts.len()>256||!meta.requires.iter().chain(&meta.conflicts).all(Relation::validate){return Err("Invalid mod.json dependency or conflict declaration".into())}
     // Read all members for decompression/CRC validation, with bounded total size.
     for f in files{let _=read_member(&mut z,&f,MAX_TOTAL)?;}
-    Ok(Some(Candidate{path:path.into(),id:meta.id,name:meta.name,version:meta.version,hmgapi:meta.hmgapi,sha256:format!("{:x}",Sha256::digest(bytes)),bytes:bytes.len()}))
+    Ok(Some(Candidate{path:path.into(),id:meta.id,name:meta.name,version:meta.version,hmgapi:meta.hmgapi,sha256:format!("{:x}",Sha256::digest(bytes)),bytes:bytes.len(),authors:meta.authors,requires:meta.requires,conflicts:meta.conflicts}))
 }
 fn wrapper_path(name:&str)->bool{
     let p:Vec<_>=name.split('/').collect();

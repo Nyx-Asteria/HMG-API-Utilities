@@ -77,11 +77,11 @@ function drawCatalog(){
  for(const {s,p} of packages){
   const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
   card.className="package-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
-  check.onchange=()=>check.checked?selected.add(k):selected.delete(k);
+  check.onchange=()=>{if(check.checked)selected.add(k);else selected.delete(k);drawCatalog();};
   title.onclick=()=>openPackageDetails(s,p);
   const visuals=el("div");visuals.className="package-art";
  for(const kind of ["icon","tile","preview"])visuals.append(artwork(p,kind,s.key));
- const info=el("div");info.className="package-info";info.append(title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));const preferred=preferredRelease(s,p);info.append(el("p",preferred?preferred.tag_name:(effectivePreference(s,p)==="commit"?(s.commit_resolution?.message||"Commit resolution pending"):"No preferred release found")));
+ const info=el("div");info.className="package-info";info.append(title,...attribution(p),el("p",s.warning||p.description||""));for(const warning of selectionWarnings(s,p))info.append(el("p","⚠ "+warning));const preferred=preferredRelease(s,p);info.append(el("p",preferred?preferred.tag_name:(effectivePreference(s,p)==="commit"?(s.commit_resolution?.message||"Commit resolution pending"):"No preferred release found")));
  card.append(check,visuals,info);root.append(card);
  }
 }
@@ -156,7 +156,7 @@ async function openBuilder(key){
   for(const p of model.packages){
    const panel=el("div");panel.className="builder-package";const previews=el("div");previews.className="builder-art";
    let artTimer;function draw(){previews.replaceChildren(...["icon","tile","preview"].map(k=>artwork(p,k,key)));sync();}function delayedDraw(){sync();clearTimeout(artTimer);artTimer=setTimeout(()=>{if(panel.isConnected)draw();},500);}
-   panel.append(el("h3",p.id),labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean);delayedDraw();}),previews);
+   panel.append(el("h3",p.id),labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean);delayedDraw();}),previews);
    fields.append(panel);draw();
   }
  }
@@ -228,14 +228,48 @@ function openPackageDetails(s,p){
   finally{preference.disabled=false;}
  };
  const close=el("button","Close");close.onclick=()=>d.close();
- d.append(artwork(p,"preview",s.key),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.commit_resolution)resolveCommit();else msg.textContent=current.commit_resolution.message;}
+ d.append(artwork(p,"preview",s.key),el("p",p.description||"No description supplied"),...attribution(p),el("p","Source: "+s.key),...relationDetails(p),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.commit_resolution)resolveCommit();else msg.textContent=current.commit_resolution.message;}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
 
 async function inspectArchive(){
  try{const result=await invoke("inspect_local_archive");if(!result)return;const d=makeDialog("Read-only ZIP inspection");d.append(el("p","Detected structure: "+result.format));
- for(const p of result.candidates){d.append(el("h3",p.name+" · "+p.version),el("p","Package: "+p.id),el("p","Member: "+p.path),el("p","Declared requirement: "+p.hmgapi),el("p","Bytes: "+p.bytes.toLocaleString()),el("p","SHA-256: "+p.sha256));}
+ for(const p of result.candidates){d.append(el("h3",p.name+" · "+p.version),el("p","Package: "+p.id),el("p","Member: "+p.path),el("p","Declared requirement: "+p.hmgapi),el("p","Bytes: "+p.bytes.toLocaleString()),el("p","SHA-256: "+p.sha256),el("p","Authors: "+(p.authors||[]).join(", ")),...relationDetails(p));}
  for(const w of result.warnings)d.append(el("p","⚠ "+w));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();
  }catch(e){$("source-status").textContent="Archive inspection failed: "+String(e);}
+}
+
+function attribution(p){const lines=[];if(p.forkBy)lines.push(el("p","Fork by: "+p.forkBy));lines.push(el("p","Author: "+(p.author||"Unknown")));if(p.upstreamRepository)lines.push(el("p","Upstream: "+p.upstreamRepository));return lines;}
+function relationParts(r){if(typeof r==="string"){const m=r.trim().match(/^(\S+)(?:\s+(.+))?$/);return {id:m?.[1]||"",version:m?.[2]||""};}return r||{};}
+function relationDetails(p){const out=[];for(const [key,label] of [["requires","Requires"],["conflicts","Conflicts"]]){for(const raw of p[key]||[]){const r=relationParts(raw);out.push(el("p",label+": "+r.id+(r.version?" "+r.version:"")+(r.repository?" · From "+r.repository:"")+(r.bundled?" · Same bundle required":"")+(r.reason?" — "+r.reason:"")));}}for(const id of p.replaces||[])out.push(el("p","Replaces: "+id+" (informational; not a dependency alias)"));return out;}
+function selectionWarnings(s,p){
+ const out=[],all=sources.filter(x=>x.enabled).flatMap(x=>x.packages.map(q=>({s:x,p:q}))),k=s.key+"/"+p.id,chosen=all.filter(x=>selected.has(x.s.key+"/"+x.p.id)),identity=x=>x.p.internalId||x.p.id;
+ const same=all.filter(x=>x.s.key+"/"+x.p.id!==k&&identity(x).toLowerCase()===(p.internalId||p.id).toLowerCase());
+ if(same.length)out.push("Potential package ID collision: "+same.map(x=>x.s.key).join(", "));
+ if(!selected.has(k))return out;
+ function evaluate(x,range){return SparkVersions.satisfies(preferredRelease(x.s,x.p)?.tag_name,range);}
+ function scoped(owner,target,r){return SparkProvenance.scope({repository:owner.s.key},{repository:target.s.key},r);}
+ function describe(r){return r.id+(r.version?" "+r.version:"")+(r.repository?" from "+r.repository:"")+(r.bundled?" in the same bundle":"");}
+ for(const raw of p.requires||[]){
+  const r=relationParts(raw),matches=chosen.filter(x=>identity(x)===r.id);
+  if(!matches.length){out.push("Required package not selected: "+r.id+(r.version?" "+r.version:"")+" (USB not checked)");continue;}
+  const eligible=matches.filter(x=>scoped({s,p},x,r)!==false);
+  if(!eligible.length){out.push("Selected dependency has wrong provenance: "+describe(r));continue;}
+  const outcomes=eligible.map(x=>{const v=evaluate(x,r.version),scope=scoped({s,p},x,r);return v===false?false:scope===null?null:v;});
+  if(outcomes.includes(true))out.push("Requirement provisionally met: "+describe(r)+" (mod.json not verified)");
+  else if(outcomes.includes(null))out.push("Requirement unresolved: "+describe(r)+" (bundle or version not verified)");
+  else out.push("Selected release tags do not meet requirement: "+describe(r)+" (provisional)");
+ }
+ function conflict(owner,other,raw){const r=relationParts(raw);if(r.id!==identity(other))return;const scope=scoped(owner,other,r),version=evaluate(other,r.version);if(scope===false||version===false)return;const result=scope===null||version===null?null:true;out.push((result===null?"Possible version-specific conflict: ":"Declared conflict: ")+owner.p.name+" / "+other.p.name+(r.version?" ("+r.version+"; release tag provisional)":""));}
+ for(const other of chosen){if(other.s.key+"/"+other.p.id===k)continue;for(const raw of p.conflicts||[])conflict({s,p},other,raw);for(const raw of other.p.conflicts||[])conflict(other,{s,p},raw);}
+ // Only selected, uniquely identified dependencies create graph edges.
+ const byId=new Map();for(const x of chosen){const id=identity(x);if(!byId.has(id))byId.set(id,[]);byId.get(id).push(x);}
+ const visiting=new Set(),visited=new Set(),trail=[];
+ function walk(x){const id=x.s.key+"/"+x.p.id;if(visiting.has(id)){const i=trail.findIndex(t=>t.key===id);return [...trail.slice(i).map(t=>t.name),x.p.name];}if(visited.has(id))return null;visiting.add(id);trail.push({key:id,name:x.p.name});
+  for(const raw of x.p.requires||[]){const r=relationParts(raw),targets=(byId.get(r.id)||[]).filter(t=>scoped(x,t,r)===true&&evaluate(t,r.version)!==false);if(targets.length===1){const cycle=walk(targets[0]);if(cycle)return cycle;}}
+  trail.pop();visiting.delete(id);visited.add(id);return null;
+ }
+ const cycle=walk({s,p});if(cycle)out.push("Declared dependency cycle: "+cycle.join(" → "));
+ return [...new Set(out)];
 }
