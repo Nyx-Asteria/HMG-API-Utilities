@@ -731,11 +731,26 @@ async fn auto_inspect_latest(source:&mut Source){
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct PlanRequest{pub repository:String,pub package_id:String,pub tag:String}
-pub(crate) fn transfer_candidate(store:&SourceStore,request:&PlanRequest,global_preference:&str)->Result<crate::transfer_plan::Incoming,String>{
-    use crate::transfer_plan::{Incoming,Intent};
-    let k=key(&format!("https://github.com/{}",request.repository))?;
+#[derive(Debug,Serialize)]
+pub(crate) struct ResolvedTransfer{
+    repository:String,tag:String,asset:String,asset_sha256:String,member:Option<String>,
+    id:String,version:String,sha256:String
+}
+pub(crate) fn transfer_candidates(store:&SourceStore,requests:&[PlanRequest],global_preference:&str)->Result<(Vec<crate::transfer_plan::Incoming>,Vec<ResolvedTransfer>),String>{
     let guard=store.0.lock().map_err(|e|e.to_string())?;
     let state=read(&guard)?;
+    let mut incoming=Vec::new();let mut resolved=Vec::new();let mut seen=HashSet::new();
+    for request in requests{
+        let key=key(&format!("https://github.com/{}",request.repository))?;
+        if !seen.insert((key,request.package_id.clone())){return Err("Duplicate package selection".into())}
+        let (i,p)=transfer_candidate(&state,request,global_preference).map_err(|e|format!("{}/{} @ {}: {e}",request.repository,request.package_id,request.tag))?;
+        incoming.push(i);resolved.push(p);
+    }
+    Ok((incoming,resolved))
+}
+fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)->Result<(crate::transfer_plan::Incoming,ResolvedTransfer),String>{
+    use crate::transfer_plan::{Incoming,Intent};
+    let k=key(&format!("https://github.com/{}",request.repository))?;
     let s=state.sources.iter().find(|s|s.key==k&&s.enabled).ok_or("Unknown or disabled source")?;
     let p=s.packages.iter().find(|p|p.id==request.package_id).ok_or("Unknown package")?;
     let d=s.discovery.as_ref().ok_or("No release discovery")?;
@@ -771,5 +786,6 @@ pub(crate) fn transfer_candidate(store:&SourceStore,request:&PlanRequest,global_
         eligible.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
         eligible.first().map(|r|r.tag_name.clone())
     };
-    Ok(Incoming{filename,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bytes:c.bytes as u64,intent:if preferred.as_deref()==Some(r.tag_name.as_str()){Intent::AddPreferred}else{Intent::AddHistorical},supersedes:None})
+    let origin=ResolvedTransfer{repository:k,tag:r.tag_name.clone(),asset:a.asset.clone(),asset_sha256:a.asset_sha256.clone(),member:if c.path=="(archive root)"{None}else{Some(c.path.clone())},id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone()};
+    Ok((Incoming{filename,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bytes:c.bytes as u64,intent:if preferred.as_deref()==Some(r.tag_name.as_str()){Intent::AddPreferred}else{Intent::AddHistorical},supersedes:None},origin))
 }

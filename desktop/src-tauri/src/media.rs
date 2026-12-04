@@ -132,12 +132,17 @@ mod tests{
  #[test]fn usb_only(){let list:BlockList=serde_json::from_str(r#"{"blockdevices":[{"name":"sdb","type":"disk","tran":"usb","children":[{"name":"sdb1","type":"part","fstype":"exfat","uuid":"ABCD","mountpoints":["/media/usb"],"fssize":1000,"fsavail":500}]},{"name":"sda","type":"disk","tran":"sata","fstype":"exfat","uuid":"NO","mountpoints":["/mnt/internal"],"fssize":1000,"fsavail":500}]}"#).unwrap();assert_eq!(linux_volumes(list).len(),1);}
 }
 
+#[derive(Debug,Serialize)]
+pub(crate) struct TransferPreview{
+ #[serde(flatten)] plan:crate::transfer_plan::Plan,
+ resolved:Vec<crate::sources::ResolvedTransfer>,
+}
 #[tauri::command]
-pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>)->Result<crate::transfer_plan::Plan,String>{
+pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>)->Result<TransferPreview,String>{
  use crate::transfer_plan::{Existing,Lock,plan};
  if requests.is_empty()||requests.len()>64{return Err("Select between 1 and 64 package releases".into())}
  let preference={let p=settings.0.lock().map_err(|e|e.to_string())?;crate::read_settings(&p)?.release_preference};
- let incoming=requests.iter().map(|r|crate::sources::transfer_candidate(&store,r,&preference)).collect::<Result<Vec<_>,_>>()?;
+ let (incoming,resolved)=crate::sources::transfer_candidates(&store,&requests,&preference)?;
  tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
@@ -152,6 +157,6 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   if current.capacity!=volume.capacity{return Err("Volume changed during planning".into())}
   let mut result=plan(&existing,&incoming,current.free,complete,metadata.status!="invalid",false);
   result.blockers.push("Preview only: dependency, signing, coexistence and write-safety gates not yet implemented".into());
-  Ok(result)
+  Ok(TransferPreview{plan:result,resolved})
  }).await.map_err(|e|e.to_string())?
 }

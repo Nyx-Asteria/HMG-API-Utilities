@@ -58,7 +58,8 @@ for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","di
 (async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();queueMicrotask(drawCatalog);})();
 
 let sources=[], sourceBusy=false, sourceReady=false;
-const selected=new Set();
+const selected=new Set(), selectedReleases=new Map();
+let selectionBusy=false;
 function el(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;}
 const artworkRequests=new Map(),artworkErrors=new Map();
 let activeArtwork=0;const artworkQueue=[];
@@ -96,6 +97,15 @@ function updateArtworkIndicators(repository){
   indicator.hidden=!errors.length;indicator.title=errors.join("; ");details.replaceChildren(...errors.map(x=>el("p","⚠ "+x)));
  }
 }
+function updateSelectionToolbar(){
+ const collections=$("collections").getAttribute("aria-pressed")==="true";
+ $("selection-toolbar").hidden=collections||!selected.size;
+ $("selection-count").textContent=selected.size+" selected";
+ $("selection-clear").disabled=selectionBusy;
+ $("selection-review").disabled=selectionBusy||sourceBusy||selected.size>64;
+}
+$("selection-clear").onclick=()=>{selected.clear();selectedReleases.clear();drawCatalog();};
+$("selection-review").onclick=()=>openSelectionReview();
 function drawCatalog(){
  const root=$("catalog");root.replaceChildren();
  const collection=$("collections").getAttribute("aria-pressed")==="true";
@@ -103,7 +113,8 @@ function drawCatalog(){
  root.hidden=collection;root.dataset.mode=mode;
  const packages=sources.filter(s=>s.enabled).flatMap(s=>s.packages.map(p=>({s,p})));
  const eligible=new Set(packages.map(({s,p})=>s.key+"/"+p.id));
- for(const k of selected)if(!eligible.has(k))selected.delete(k);
+ for(const k of selected)if(!eligible.has(k)){selected.delete(k);selectedReleases.delete(k);}
+ updateSelectionToolbar();
  $("source-summary").textContent=sourceReady?sources.filter(s=>s.enabled).length+" enabled / "+sources.length+" sources · "+packages.length+" packages"+(selected.size?" · "+selected.size+" selected":""):"Sources unavailable or loading";
  $("package-empty").hidden=collection||packages.length>0;
  $("package-empty").querySelector("h2").textContent=sources.length?"No packages from enabled sources":"No repositories added";
@@ -114,7 +125,7 @@ function drawCatalog(){
   card.className="package-card";card.dataset.packageKey=k;check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
   card.classList.toggle("is-selected",check.checked);
   check.onclick=e=>e.stopPropagation();
-  check.onchange=()=>{if(check.checked)selected.add(k);else selected.delete(k);card.classList.toggle("is-selected",check.checked);$("source-summary").textContent=sources.filter(s=>s.enabled).length+" enabled / "+sources.length+" sources · "+packages.length+" packages"+(selected.size?" · "+selected.size+" selected":"");};
+  check.onchange=()=>{if(check.checked)selected.add(k);else {selected.delete(k);selectedReleases.delete(k);}card.classList.toggle("is-selected",check.checked);updateSelectionToolbar();$("source-summary").textContent=sources.filter(s=>s.enabled).length+" enabled / "+sources.length+" sources · "+packages.length+" packages"+(selected.size?" · "+selected.size+" selected":"");};
   card.onclick=()=>openPackageDetails(s,p);
   title.type="button";title.className="package-title";title.setAttribute("aria-label","Open "+p.name+" details");
   const visuals=el("div");visuals.className="package-art";visuals.append(artwork(p,mode==="list"?"tile":mode==="previews"?"preview":"icon",s.key));
@@ -170,7 +181,7 @@ function drawSources(){
  $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;for(const id of ["import-file","import-url","export-all"])$(id).disabled=sourceBusy||!sourceReady||(id==="export-all"&&!sources.length);drawCatalog();
 }
 async function sourceAction(command,params){
- if(sourceBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
+ if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
  try{sources=await invoke(command,params);if(command==="refresh_source"){artworkRequests.clear();artworkErrors.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
  catch(e){$("source-status").textContent=String(e);}
  finally{sourceBusy=false;drawSources();}
@@ -186,7 +197,7 @@ async function pasteURL(field,button,message){
 }
 $("paste-source").onclick=()=>pasteURL($("source-url"),$("paste-source"),$("source-status"));
 $("source-form").addEventListener("submit",e=>{e.preventDefault();sourceAction("add_source",{url:$("source-url").value});});
-$("refresh-all").onclick=async()=>{if(sourceBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});artworkRequests.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
+$("refresh-all").onclick=async()=>{if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});artworkRequests.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
 (async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
 
 function makeDialog(title){
@@ -257,7 +268,7 @@ function inspectedCandidates(s,p,tag){
  if(JSON.stringify(expectedScope)!==JSON.stringify(actualScope))return [];
  const mappings=(s.discovery?.mappings||[]).filter(m=>m.package===p.id&&m.tag===tag);
  const id=p.internalId||p.id;
- return (result.assets||[]).flatMap(a=>(a.candidates||[]).filter(c=>c.id===id&&(s.publisher_manifest||s.imported_snapshot?mappings.some(m=>m.asset===a.asset&&(m.member?m.member===c.path:c.path==="(archive root)")):true)).map(c=>({asset:a.asset,candidate:c,assetHash:a.asset_sha256}))).filter(x=>(result.preferred||[]).some(y=>y.id===x.candidate.id&&y.version===x.candidate.version&&y.sha256===x.candidate.sha256));
+ return (result.assets||[]).flatMap(a=>(a.candidates||[]).filter(c=>c.id===id&&(s.publisher_manifest||s.imported_snapshot?mappings.some(m=>m.asset===a.asset&&(m.member?m.member===c.path:c.path==="(archive root)")):true)).map(c=>({asset:a.asset,candidate:c,assetHash:a.asset_sha256,memberCount:(a.candidates||[]).length}))).filter(x=>(result.preferred||[]).some(y=>y.id===x.candidate.id&&y.version===x.candidate.version&&y.sha256===x.candidate.sha256));
 }
 function mappedReleases(s,p){return orderedReleases(s).filter(r=>s.inspections?.[r.tag_name]?inspectedCandidates(s,p,r.tag_name).length>0:(s.discovery?.mappings||[]).some(m=>m.package===p.id&&m.tag===r.tag_name));}
 // History includes declared mappings even if a previous inspection failed.
@@ -276,11 +287,77 @@ function preferredStatus(s,p){
  if(!channel.length)return pref==="stable"?"Prereleases available · Stable only":"Stable releases available · Prerelease only";
  return "Matching releases need inspection or repair";
 }
-function inspectedVersion(s,p){const r=preferredRelease(s,p);if(!r)return null;const candidates=inspectedCandidates(s,p,r.tag_name);const versions=[...new Set(candidates.map(x=>x.candidate.version))];return versions.length===1?versions[0]:null;}
+function inspectedVersion(s,p,tag=chosenRelease(s,p).tag){return tag?SparkSelection.uniqueCandidate(inspectedCandidates(s,p,tag))?.candidate.version||null:null;}
 function preferredRelease(s,p){
  const preference=effectivePreference(s,p);
  if(preference==="commit")return s.package_commit_resolutions?.[p.id]?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.package_commit_resolutions[p.id].tag)||null:null;
  return mappedReleases(s,p).find(r=>preference==="stable"?!r.prerelease:r.prerelease)||null;
+}
+function chosenRelease(s,p){
+ return SparkSelection.choose({history:packageReleaseHistory(s,p),preferred:preferredRelease(s,p),manual:selectedReleases.get(SparkSelection.key(s.key,p.id))});
+}
+function selectionRows(){
+ return sources.filter(s=>s.enabled).flatMap(s=>s.packages.filter(p=>selected.has(SparkSelection.key(s.key,p.id))).map(p=>{
+  const chosen=chosenRelease(s,p),candidate=chosen.tag?SparkSelection.uniqueCandidate(inspectedCandidates(s,p,chosen.tag)):null;
+  const error=["release_error","mapping_error"].includes(s.discovery?.status)?"Refresh or correct repository metadata":chosen.reason||(!candidate?"Inspect an unambiguous release":null);
+  return {s,p,repository:s.key,packageId:p.id,name:p.name,tag:chosen.tag,manual:chosen.manual,candidate,error};
+ }));
+}
+function openSelectionReview(){
+ if(selectionBusy||sourceBusy)return;
+ const d=makeDialog("Review selected packages"),status=el("p"),body=el("div"),actions=el("div");
+ const inspect=el("button","Inspect selected releases"),plan=el("button","Preview USB transfer"),clear=el("button","Clear selection");
+ actions.className="actions selection-review-actions";actions.append(inspect,plan,clear);
+ const notice=el("p","Select a release for each package. Manually chosen non-preferred builds will be protected as historical builds. No files are written to USB.");
+ d.append(notice,body,status,actions);d.showModal();
+ function redraw(){
+  if(!d.isConnected)return;
+  const rows=selectionRows();body.replaceChildren();
+  for(const r of rows){
+   const card=el("article");card.className="selection-row";
+   const art=artwork(r.p,"icon",r.repository),info=el("div");info.className="selection-info";
+   const controls=el("div");controls.className="selection-controls";
+   const title=el("strong",r.name),origin=el("p",r.repository),picker=el("select");
+   picker.setAttribute("aria-label","Release for "+r.name);
+   const preferred=preferredRelease(r.s,r.p);
+   const defaultOpt=el("option",preferred?"Use preferred · "+preferred.tag_name:"Use preferred · unavailable");defaultOpt.value="";picker.append(defaultOpt);
+   for(const release of packageReleaseHistory(r.s,r.p)){const o=el("option",release.tag_name+(release.prerelease?" · Prerelease":" · Stable"));o.value=release.tag_name;picker.append(o);}
+   if(r.manual&&r.tag===null){const o=el("option","Previously selected release unavailable");o.value=selectedReleases.get(SparkSelection.key(r.repository,r.packageId));picker.append(o);}
+   picker.value=r.manual?(selectedReleases.get(SparkSelection.key(r.repository,r.packageId))||""):"";
+   picker.disabled=selectionBusy;
+   picker.onchange=()=>{const k=SparkSelection.key(r.repository,r.packageId);if(picker.value)selectedReleases.set(k,picker.value);else selectedReleases.delete(k);redraw();};
+   const remove=el("button","Remove");remove.disabled=selectionBusy;remove.onclick=()=>{const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);drawCatalog();redraw();};
+   const stateLine=el("p",r.error||("Inspected · "+r.candidate.candidate.version+" · "+r.candidate.asset));stateLine.className="selection-state";
+   info.append(title,origin,picker,stateLine);
+   if(r.candidate){const details=el("details");details.append(el("summary","Exact inspected artifact"),el("p","Member: "+r.candidate.candidate.path),el("p","Package SHA-256: "+r.candidate.candidate.sha256),el("p","Asset SHA-256: "+r.candidate.assetHash));info.append(details);}
+   const warnings=selectionWarnings(r.s,r.p);if(warnings.length){const panel=el("details");panel.append(el("summary","Dependency and conflict review ("+warnings.length+")"),...warnings.map(w=>el("p",w)));info.append(panel);}
+   controls.append(remove);card.append(art,info,controls);body.append(card);
+  }
+  if(!rows.length)body.append(el("p","No packages selected."));
+  const result=SparkSelection.buildRequests(rows);
+  plan.disabled=selectionBusy||sourceBusy||!result.requests.length;
+  inspect.disabled=selectionBusy||sourceBusy||!rows.some(r=>r.tag&&!r.candidate&&!["release_error","mapping_error"].includes(r.s.discovery?.status));
+  clear.disabled=selectionBusy||!rows.length;
+  updateSelectionToolbar();
+ }
+ clear.onclick=()=>{selected.clear();selectedReleases.clear();drawCatalog();redraw();};
+ inspect.onclick=async()=>{
+  if(selectionBusy||sourceBusy)return;
+  const jobs=new Map();for(const r of selectionRows())if(r.tag&&!r.candidate&&!["release_error","mapping_error"].includes(r.s.discovery?.status))jobs.set(JSON.stringify([r.repository,r.tag]),r);
+  selectionBusy=true;redraw();
+  const errors=[];let done=0;
+  try{
+   for(const r of jobs.values()){
+    if(!d.isConnected)break;
+    status.textContent="Inspecting "+(++done)+" / "+jobs.size+" · "+r.name+" · "+r.tag;
+    try{await invoke("inspect_release_assets",{key:r.repository,tag:r.tag});}catch(e){errors.push(r.name+": "+String(e));}
+    try{sources=await invoke("list_sources");drawSources();}catch(e){errors.push(String(e));break;}
+   }
+   status.textContent=errors.length?errors.join(" · "):"Inspection complete. Review any remaining warnings.";
+  }finally{selectionBusy=false;drawCatalog();redraw();}
+ };
+ plan.onclick=()=>{const result=SparkSelection.buildRequests(selectionRows());if(result.blockers.length){status.textContent=result.blockers.join(" · ");redraw();return;}previewUSB(result.requests);};
+ redraw();
 }
 function openPackageDetails(s,p){
  const d=makeDialog(p.name),msg=el("p"),preference=el("select"),versions=el("select"),details=el("div");
@@ -299,7 +376,7 @@ function openPackageDetails(s,p){
   versions.replaceChildren();
   const placeholder=el("option",effectivePreference(current,p)==="commit"?"Choose a release to inspect":"No preferred release — select a release");placeholder.value="";versions.append(placeholder);
   for(const [i,r] of releases.entries()){const o=el("option",r.tag_name+(r.prerelease?" · Prerelease":" · Stable")+(r===preferred||r.tag_name===preferred?.tag_name?" · Preferred":""));o.value=String(i);versions.append(o);}
-  const index=releases.findIndex(r=>r.tag_name===(keepTag||preferred?.tag_name));versions.value=index<0?"":String(index);versions.disabled=!releases.length;
+  const index=releases.findIndex(r=>r.tag_name===(keepTag||chosenRelease(current,p).tag||preferred?.tag_name));versions.value=index<0?"":String(index);versions.disabled=!releases.length;
   function show(){
    details.replaceChildren();
    if(versions.value===""){details.append(el("p",preferredStatus(current,p)),el("p",releases.length?"Choose a published release to review.":"No published package release mapped to this package."));return;}
@@ -312,7 +389,7 @@ function openPackageDetails(s,p){
    details.append(el("h3","Declared package assets"));
    if(!mappings.length)details.append(el("p","No matching distribution mapping for this package and release."));
    for(const m of mappings)details.append(el("p",m.asset+" · "+m.format+(m.member?" · "+m.member:"")));
-   const cached=current.inspections?.[r.tag_name]?.result;if(cached){details.append(el("h3","Saved inspection"),el("p",cached.warnings?.length?"Inspection incomplete or ambiguous":"Inspection metadata available"));for(const x of inspectedCandidates(current,p,r.tag_name))details.append(el("p",x.candidate.id+" · "+x.candidate.version+" · "+x.asset),...relationDetails(x.candidate));for(const w of cached.warnings||[])details.append(el("p","⚠ "+w));}const inspect=el("button",cached?"Reinspect published ZIP assets":"Inspect published ZIP assets");inspect.onclick=()=>inspectPublished(current.key,r.tag_name,inspect,()=>{current=sources.find(x=>x.key===s.key)||current;populate(r.tag_name);});details.append(inspect,el("p","Inspection downloads ZIP bytes into memory only. No USB writes are enabled."));const preview=el("button","Preview USB transfer");preview.disabled=!inspectedCandidates(current,p,r.tag_name).length;preview.onclick=()=>previewUSB([{repository:current.key,packageId:p.id,tag:r.tag_name}]);details.append(preview);
+   const cached=current.inspections?.[r.tag_name]?.result;if(cached){details.append(el("h3","Saved inspection"),el("p",cached.warnings?.length?"Inspection incomplete or ambiguous":"Inspection metadata available"));for(const x of inspectedCandidates(current,p,r.tag_name))details.append(el("p",x.candidate.id+" · "+x.candidate.version+" · "+x.asset),...relationDetails(x.candidate));for(const w of cached.warnings||[])details.append(el("p","⚠ "+w));}const inspect=el("button",cached?"Reinspect published ZIP assets":"Inspect published ZIP assets");inspect.onclick=()=>inspectPublished(current.key,r.tag_name,inspect,()=>{current=sources.find(x=>x.key===s.key)||current;populate(r.tag_name);});details.append(inspect,el("p","Inspection downloads ZIP bytes into memory only. No USB writes are enabled."));const preview=el("button","Preview USB transfer");preview.disabled=["release_error","mapping_error"].includes(current.discovery?.status)||!SparkSelection.uniqueCandidate(inspectedCandidates(current,p,r.tag_name));preview.onclick=()=>previewUSB([{repository:current.key,packageId:p.id,tag:r.tag_name}]);details.append(preview);const selectBuild=el("button","Select this release for USB review");selectBuild.onclick=()=>{const k=SparkSelection.key(current.key,p.id);selected.add(k);selectedReleases.set(k,r.tag_name);drawCatalog();msg.textContent="Selected "+r.tag_name+" for review in Package Hub.";};details.append(selectBuild);
   }
   versions.onchange=show;show();
  }
@@ -345,7 +422,7 @@ function selectionWarnings(s,p){
  const same=all.filter(x=>x.s.key+"/"+x.p.id!==k&&identity(x).toLowerCase()===(p.internalId||p.id).toLowerCase());
  if(same.length)out.push("Potential package ID collision: "+same.map(x=>x.s.key).join(", "));
  if(!selected.has(k))return out;
- function evaluate(x,range){return SparkVersions.satisfies(inspectedVersion(x.s,x.p)||preferredRelease(x.s,x.p)?.tag_name,range);}
+ function evaluate(x,range){const tag=chosenRelease(x.s,x.p).tag;return SparkVersions.satisfies(inspectedVersion(x.s,x.p,tag)||tag,range);}
  function scoped(owner,target,r){return SparkProvenance.scope({repository:owner.s.key},{repository:target.s.key},r);}
  function describe(r){return r.id+(r.version?" "+r.version:"")+(r.repository?" from "+r.repository:"")+(r.bundled?" in the same bundle":"");}
  for(const raw of effectiveRelations(s,p,"requires")){
@@ -381,12 +458,12 @@ async function inspectPublished(key,tag,button,onInspected){
 }
 
 function effectiveRelations(s,p,key){
- const declared=p[key]||[],release=preferredRelease(s,p);
- if(!release)return declared;
- const candidates=inspectedCandidates(s,p,release.tag_name);
- const hashes=[...new Set(candidates.map(x=>x.candidate.sha256))];
- if(hashes.length!==1)return declared;
- const native=candidates[0].candidate[key]||[];
+ const declared=p[key]||[],tag=chosenRelease(s,p).tag;
+ if(!tag)return declared;
+ const candidates=inspectedCandidates(s,p,tag);
+ const exact=SparkSelection.uniqueCandidate(candidates);
+ if(!exact)return declared;
+ const native=exact.candidate[key]||[];
  // Native constraints remain independent of Spark provenance constraints.
  return [...new Map([...declared,...native].map(r=>[JSON.stringify(relationParts(r)),r])).values()];
 }
@@ -464,6 +541,6 @@ usbControls();
 async function previewUSB(requests){
  const d=makeDialog("Preview USB transfer"),status=el("p","Discovering USB drives…"),select=el("select"),run=el("button","Plan transfer"),out=el("div"),close=el("button","Close");run.disabled=true;close.onclick=()=>d.close();d.append(status,select,run,out,close);d.showModal();
  try{const volumes=await invoke("list_usb_volumes");for(const [i,v] of volumes.entries()){const o=el("option",(v.label||"USB")+" · "+v.root);o.value=String(i);select.append(o);}const retained=volumes.findIndex(v=>v.id===usbDestination?.id&&v.root===usbDestination?.root);if(retained>=0)select.value=String(retained);status.textContent=volumes.length?"Select the destination to preview. No writes are performed.":"No eligible exFAT USB drives.";run.disabled=!volumes.length;
- run.onclick=async()=>{run.disabled=true;select.disabled=true;out.replaceChildren();try{const v=volumes[Number(select.value)];const p=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests});out.append(el("p","Required: "+p.required_bytes.toLocaleString()+" bytes · Available: "+p.free_bytes.toLocaleString()+" bytes"));for(const s of p.steps){out.append(el("h3",s.id+" · "+s.version),el("p",s.action+" · "+s.filename+(s.lock_new?" · Lock new build":"")));if(s.reason)out.append(el("p",s.reason));for(const f of s.preserve)out.append(el("p","Preserve: "+f));for(const f of s.retire_after_verified_commit)out.append(el("p","Retire only after verified commit: "+f));}for(const b of p.blockers)out.append(el("p","⚠ "+b));}catch(e){out.append(el("p",String(e)));}finally{run.disabled=false;select.disabled=false;}};
+ run.onclick=async()=>{run.disabled=true;select.disabled=true;out.replaceChildren();try{const v=volumes[Number(select.value)];const p=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests});out.append(el("p","Required: "+p.required_bytes.toLocaleString()+" bytes · Available: "+p.free_bytes.toLocaleString()+" bytes"));for(const s of p.steps){out.append(el("h3",s.id+" · "+s.version),el("p",s.action+" · "+s.filename+(s.lock_new?" · Lock new build":"")));if(s.reason)out.append(el("p",s.reason));for(const f of s.preserve)out.append(el("p","Preserve: "+f));for(const f of s.retire_after_verified_commit)out.append(el("p","Retire only after verified commit: "+f));}for(const b of p.blockers)out.append(el("p","⚠ "+b));const provenance=el("details");provenance.append(el("summary","Resolved source artifacts"));for(const item of p.resolved||[]){provenance.append(el("h3",item.id+" · "+item.version),el("p",item.repository+" · "+item.tag+" · "+item.asset),el("p","Member: "+(item.member||"(archive root)")),el("p","Package SHA-256: "+item.sha256),el("p","Asset SHA-256: "+item.asset_sha256));}out.append(provenance);}catch(e){out.append(el("p",String(e)));}finally{run.disabled=false;select.disabled=false;}};
  }catch(e){status.textContent=String(e);}
 }
