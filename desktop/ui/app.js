@@ -104,7 +104,7 @@ function drawSources(){
   const icons=el("span");icons.className="source-indicators";
   const warnings=s.discovery?.warnings||[];
   if(warnings.length||s.warning)icons.append(diagnosticIcon("warning","Warnings: "+[...warnings,...(s.warning?[s.warning]:[])].join("; ")));
-  if(s.discovery&&["format_unknown","no_releases","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
+  if(s.discovery&&["format_unknown","mapping_error","no_releases","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
   else if(!s.discovery||s.discovery.status==="mapping_pending")icons.append(diagnosticIcon("info",s.discovery?.message||"Discovery pending"));
   const artIndicator=diagnosticIcon("warning","Artwork retrieval warnings");artIndicator.classList.add("artwork-failure-indicator");artIndicator.hidden=true;icons.append(artIndicator);toggle.append(arrow,identity,icons);
   const edit=el("button","Edit"),remove=el("button","Remove");edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.className="source-remove";remove.onclick=()=>{if(window.confirm("Remove "+s.key+" from SPARK?"))sourceAction("change_source",{key:s.key,action:"remove"});};
@@ -117,13 +117,13 @@ function drawSources(){
   const heading=el("h3","Discovery diagnostics");body.append(heading);
   if(s.discovery){
    for(const warning of warnings){const line=el("p");line.append(diagnosticIcon("warning","Artwork warning"),document.createTextNode(" "+warning));body.append(line);}
-   const line=el("p");line.append(diagnosticIcon(["format_unknown","no_releases","no_assets","release_error"].includes(s.discovery.status)?"error":"info","Package discovery"),document.createTextNode(" "+s.discovery.message));body.append(line);
+   const line=el("p");line.append(diagnosticIcon(["format_unknown","mapping_error","no_releases","no_assets","release_error"].includes(s.discovery.status)?"error":"info","Package discovery"),document.createTextNode(" "+s.discovery.message));body.append(line);
   }else body.append(el("p","Release discovery pending — refresh this source."));
   const buttons=el("div");buttons.className="actions";
   for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}]]){
    const b=el("button",label);b.disabled=sourceBusy;b.onclick=()=>sourceAction(command,params);buttons.append(b);
   }
-  const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);
+  const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);const inspectBtn=el("button","Inspect local ZIP");inspectBtn.disabled=sourceBusy;inspectBtn.onclick=inspectArchive;buttons.append(inspectBtn);
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
  $("add-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;for(const id of ["import-file","import-url","export-all"])$(id).disabled=sourceBusy||!sourceReady||(id==="export-all"&&!sources.length);drawCatalog();
@@ -181,10 +181,11 @@ $("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el(
 
 function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_preference;}
 function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
+function mappedReleases(s,p){return orderedReleases(s).filter(r=>(s.discovery?.mappings||[]).some(m=>m.package===p.id&&m.tag===r.tag_name));}
 function preferredRelease(s,p){
  const preference=effectivePreference(s,p);
- if(preference==="commit")return s.commit_resolution?.status==="resolved"?orderedReleases(s).find(r=>r.tag_name===s.commit_resolution.tag)||null:null;
- return orderedReleases(s).find(r=>preference==="stable"?!r.prerelease:r.prerelease)||null;
+ if(preference==="commit")return s.commit_resolution?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.commit_resolution.tag)||null:null;
+ return mappedReleases(s,p).find(r=>preference==="stable"?!r.prerelease:r.prerelease)||null;
 }
 function openPackageDetails(s,p){
  const d=makeDialog(p.name),msg=el("p"),preference=el("select"),versions=el("select"),details=el("div");
@@ -212,7 +213,11 @@ function openPackageDetails(s,p){
    const notes=el("pre",r.body||"No changelog supplied.");notes.className="release-notes";details.append(notes,el("h3","Published assets"));
    if(!r.assets.length)details.append(el("p","No downloadable assets in this release."));
    for(const asset of r.assets){const line=el("p",asset.name+" · "+asset.size.toLocaleString()+" bytes"+(asset.digest?" · Publisher digest available":""));details.append(line);}
-   details.append(el("p","Repository-level release metadata only. Package-specific asset mappings and archive validation are pending; no download is enabled."));
+   const mappings=(current.discovery?.mappings||[]).filter(m=>m.tag===r.tag_name&&m.package===p.id);
+   details.append(el("h3","Declared package assets"));
+   if(!mappings.length)details.append(el("p","No matching distribution mapping for this package and release."));
+   for(const m of mappings)details.append(el("p",m.asset+" · "+m.format+(m.member?" · "+m.member:"")));
+   details.append(el("p","Asset mappings are metadata only; archive validation is pending. No download is enabled."));
   }
   versions.onchange=show;show();
  }
@@ -227,3 +232,10 @@ function openPackageDetails(s,p){
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
+
+async function inspectArchive(){
+ try{const result=await invoke("inspect_local_archive");if(!result)return;const d=makeDialog("Read-only ZIP inspection");d.append(el("p","Detected structure: "+result.format));
+ for(const p of result.candidates){d.append(el("h3",p.name+" · "+p.version),el("p","Package: "+p.id),el("p","Member: "+p.path),el("p","Declared requirement: "+p.hmgapi),el("p","Bytes: "+p.bytes.toLocaleString()),el("p","SHA-256: "+p.sha256));}
+ for(const w of result.warnings)d.append(el("p","⚠ "+w));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();
+ }catch(e){$("source-status").textContent="Archive inspection failed: "+String(e);}
+}
