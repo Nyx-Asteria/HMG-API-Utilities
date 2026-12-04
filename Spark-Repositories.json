@@ -778,6 +778,617 @@
           ]
         }
       ]
+    },
+    {
+      "schemaVersion": 1,
+      "repository": "https://github.com/lemoyneiv/hmgapi-comfort",
+      "packages": [
+        {
+          "id": "hmgapi-comfort",
+          "internalId": "hmgapi-comfort",
+          "name": "HMG-API Comfort & Startup",
+          "author": "lemoyneiv",
+          "description": "Automate seat heating, ventilation, steering wheel heating and startup notice dismissal!",
+          "longDescription": "Configure comfort automation with adjustable temperature thresholds and support for equipped seats, steering wheel and vehicle profiles. Startup notice dismissal is intended for parked startup. Requires HMG-API 1.0.0 or newer. The standalone NEMESIS edition is not mapped; the two documented universal USB wrappers contain the original HMG-API mod.",
+          "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/hmgapi-comfort/artwork/icon.png",
+          "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/hmgapi-comfort/artwork/tile.png",
+          "previews": []
+        }
+      ],
+      "distribution": [
+        {
+          "assetPattern": "hmgapi-comfort-v1.2.1.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-comfort"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.2.1-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.2.1.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.2.0.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-comfort"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.2.0-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.2.0.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.11.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-comfort"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.11-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.1.11.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.10.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-comfort"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.10-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.1.10.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.9.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-comfort"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.9-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.1.9.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.8.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-comfort"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.8-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.1.8.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.7.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-comfort"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.7-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.1.7.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.1.zip",
+          "format": "standalone",
+          "packages": [
+            "hmgapi-comfort"
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.1.1-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.1.1.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.2.0-nemesis-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.2.0.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "hmgapi-comfort-v1.2.1-nemesis-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "hmgapi-comfort"
+          ],
+          "members": [
+            {
+              "package": "hmgapi-comfort",
+              "path": "HMGAPI/updates/hmgapi-comfort-v1.2.1.zip"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "repository": "https://github.com/Open-HMG/projection-tbt",
+      "packages": [
+        {
+          "id": "projection-tbt",
+          "internalId": "projection-tbt",
+          "name": "Projection Turn-by-Turn",
+          "author": "VysseCodes, AwsomeFox, Open-HMG contributors",
+          "description": "Bring wired or wireless CarPlay and Android Auto directions to your instrument cluster and HUD.",
+          "longDescription": "Standalone turn-by-turn guidance for compatible head units, instrument clusters and HUDs. Requires HMG-API >=1.1.0-rc.8 and a matching hook map. This mod is being split from Wireless CarPlay + Android Auto 2.x; update the wireless mod to 3.0.0-beta.1 or newer before using both together. Development beta; no published releases at the time of cataloging. On-car compatibility is not yet established for this standalone release.",
+          "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/projection-tbt/artwork/icon.png",
+          "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/projection-tbt/artwork/tile.png",
+          "previews": [],
+          "conflicts": [
+            {
+              "id": "wireless-carplay-aa",
+              "version": "<3.0.0-beta.1"
+            }
+          ]
+        }
+      ],
+      "distribution": []
+    },
+    {
+      "schemaVersion": 1,
+      "repository": "https://github.com/DeFlight/gen5w-button-mapper",
+      "packages": [
+        {
+          "id": "gen5w-button-mapper",
+          "internalId": "gen5w-button-mapper",
+          "name": "Gen5W Button Mapper",
+          "author": "DeFlight, LLC",
+          "description": "Make your car's buttons do what you want, with customizable press and hold actions!",
+          "longDescription": "Customize supported head-unit and steering-wheel button actions. Some projection-related actions require a compatible wireless projection provider. Requires HMG-API 1.0.0 or newer.",
+          "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/DeFlight/gen5w-button-mapper/artwork/icon.png",
+          "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/DeFlight/gen5w-button-mapper/artwork/tile.png",
+          "previews": []
+        }
+      ],
+      "distribution": [
+        {
+          "assetPattern": "gen5w-button-mapper-v1.3.1.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-button-mapper"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.3.1-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-button-mapper"
+          ],
+          "members": [
+            {
+              "package": "gen5w-button-mapper",
+              "path": "HMGAPI/updates/gen5w-button-mapper-v1.3.1.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.3.0.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-button-mapper"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.3.0-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-button-mapper"
+          ],
+          "members": [
+            {
+              "package": "gen5w-button-mapper",
+              "path": "HMGAPI/updates/gen5w-button-mapper-v1.3.0.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.2.1.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-button-mapper"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.2.1-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-button-mapper"
+          ],
+          "members": [
+            {
+              "package": "gen5w-button-mapper",
+              "path": "HMGAPI/updates/gen5w-button-mapper-v1.2.1.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.2.0.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-button-mapper"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.2.0-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-button-mapper"
+          ],
+          "members": [
+            {
+              "package": "gen5w-button-mapper",
+              "path": "HMGAPI/updates/gen5w-button-mapper-v1.2.0.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.1.0.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-button-mapper"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.1.0-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-button-mapper"
+          ],
+          "members": [
+            {
+              "package": "gen5w-button-mapper",
+              "path": "HMGAPI/updates/gen5w-button-mapper-v1.1.0.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.0.0.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-button-mapper"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-button-mapper-v1.0.0-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-button-mapper"
+          ],
+          "members": [
+            {
+              "package": "gen5w-button-mapper",
+              "path": "HMGAPI/updates/gen5w-button-mapper-v1.0.0.zip"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "repository": "https://github.com/DeFlight/gen5w-light-studio",
+      "packages": [
+        {
+          "id": "gen5w-light-studio",
+          "internalId": "gen5w-light-studio",
+          "name": "Gen5W Light Studio",
+          "author": "DeFlight, LLC",
+          "description": "Personalize your cabin's ambient lighting with colors, animations and automatic holiday themes!",
+          "longDescription": "Choose from the factory 64-color ambient lighting palette, set animations and holiday themes, and control separate zones where equipped. Tested on Ioniq 6; EV6 support reported. Other vehicles and firmware may differ. Requires HMG-API 1.0.0 or newer.",
+          "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/DeFlight/gen5w-light-studio/artwork/icon.png",
+          "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/DeFlight/gen5w-light-studio/artwork/tile.png",
+          "previews": []
+        }
+      ],
+      "distribution": [
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.8.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-light-studio"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.8-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-light-studio"
+          ],
+          "members": [
+            {
+              "package": "gen5w-light-studio",
+              "path": "HMGAPI/updates/gen5w-light-studio-v1.0.8.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.7.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-light-studio"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.7-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-light-studio"
+          ],
+          "members": [
+            {
+              "package": "gen5w-light-studio",
+              "path": "HMGAPI/updates/gen5w-light-studio-v1.0.7.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.3.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-light-studio"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.3-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-light-studio"
+          ],
+          "members": [
+            {
+              "package": "gen5w-light-studio",
+              "path": "HMGAPI/updates/gen5w-light-studio-v1.0.3.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.2.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-light-studio"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.2-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-light-studio"
+          ],
+          "members": [
+            {
+              "package": "gen5w-light-studio",
+              "path": "HMGAPI/updates/gen5w-light-studio-v1.0.2.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.1.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-light-studio"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.1-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-light-studio"
+          ],
+          "members": [
+            {
+              "package": "gen5w-light-studio",
+              "path": "HMGAPI/updates/gen5w-light-studio-v1.0.1.zip"
+            }
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.0.zip",
+          "format": "standalone",
+          "packages": [
+            "gen5w-light-studio"
+          ]
+        },
+        {
+          "assetPattern": "gen5w-light-studio-v1.0.0-hmgapi-usb.zip",
+          "format": "wrapper",
+          "packages": [
+            "gen5w-light-studio"
+          ],
+          "members": [
+            {
+              "package": "gen5w-light-studio",
+              "path": "HMGAPI/updates/gen5w-light-studio-v1.0.0.zip"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "repository": "https://github.com/Open-HMG/HMG-API",
+      "packages": [
+        {
+          "id": "hmgapi",
+          "name": "HMG-API",
+          "author": "Open-HMG",
+          "description": "The essential modding framework for Hyundai, Kia and Genesis Gen5W head units.",
+          "longDescription": "**HMG-API is an open-source modding framework for Hyundai, Kia and Genesis Gen5W infotainment systems.**\n\nDeveloped and maintained by the Open-HMG community, HMG-API provides a unified platform for extending the capabilities of your vehicle's infotainment system.\n\n### Features\n\n- Integrated mod management, installation and updates.\n- Runtime hooks into factory infotainment software.\n- Shared APIs for vehicle information, controls and phone projection.\n- Individual mod settings and logging.\n- Custom launcher applications and configurable button actions.\n- Vehicle compatibility reporting.\n- Restoration of modifications when mods are removed.\n\n### Extensibility\n\nHMG-API provides the foundation for community-developed applications, including wireless phone projection, turn-by-turn navigation, cabin comfort automation, ambient lighting customization and interface personalization.\n\nAvailable functionality depends on your vehicle, firmware, installed mods and hook-map support.\n\n### Open-source development\n\nHMG-API is free, community-maintained software licensed under AGPL-3.0.\n\n[Official repository](https://github.com/Open-HMG/HMG-API) · [Documentation](https://github.com/Open-HMG/HMG-API/wiki) · [Support the developers](https://github.com/Open-HMG/HMG-API/wiki/Support)\n\n**Installation:** Framework installation and self-updates use distinct installer formats. SPARK currently catalogs this framework without ordinary mod distribution mappings. Use the official installation guide and publisher releases.",
+          "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/HMG-API/artwork/icon.png",
+          "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/HMG-API/artwork/tile.png",
+          "previews": []
+        }
+      ],
+      "distribution": []
+    },
+    {
+      "schemaVersion": 1,
+      "repository": "https://github.com/Open-HMG/hmgapi-wireless-cp-aa",
+      "packages": [
+        {
+          "id": "wireless-carplay-aa",
+          "internalId": "wireless-carplay-aa",
+          "name": "Wireless CarPlay + Android Auto",
+          "author": "VysseCodes",
+          "description": "Cut the cable! Enable wireless CarPlay and Android Auto on your compatible head unit.",
+          "longDescription": "Use your head unit's Wi-Fi hotspot for wireless CarPlay and Android Auto. Published 2.x releases also include experimental turn-by-turn guidance on compatible clusters and HUDs. Turn-by-turn is being separated into its own mod; it conflicts with wireless versions earlier than 3.0.0-beta.1. Version 2.2.0 requires HMG-API >=1.1.0; earlier release candidates have their own minimum versions. Requires compatible Wi-Fi hardware and a matching enabled hook map.",
+          "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/hmgapi-wireless-cp-aa/artwork/icon.png",
+          "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/hmgapi-wireless-cp-aa/artwork/tile.png",
+          "previews": []
+        }
+      ],
+      "distribution": [
+        {
+          "assetPattern": "wireless-carplay-aa-2.2.0.zip",
+          "format": "standalone",
+          "packages": [
+            "wireless-carplay-aa"
+          ]
+        },
+        {
+          "assetPattern": "wireless-carplay-aa-2.2.0-rc.9.zip",
+          "format": "standalone",
+          "packages": [
+            "wireless-carplay-aa"
+          ]
+        },
+        {
+          "assetPattern": "wireless-carplay-aa-2.2.0-rc.8.zip",
+          "format": "standalone",
+          "packages": [
+            "wireless-carplay-aa"
+          ]
+        },
+        {
+          "assetPattern": "wireless-carplay-aa-2.2.0-rc.7.zip",
+          "format": "standalone",
+          "packages": [
+            "wireless-carplay-aa"
+          ]
+        },
+        {
+          "assetPattern": "wireless-carplay-aa-2.2.0-rc.6.zip",
+          "format": "standalone",
+          "packages": [
+            "wireless-carplay-aa"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "repository": "https://github.com/Open-HMG/hmgapi-adb",
+      "packages": [
+        {
+          "id": "adb",
+          "internalId": "adb",
+          "name": "ADB",
+          "author": "VysseCodes",
+          "description": "Easily manage ADB over USB and Wi-Fi without interfering with wireless phone projection.",
+          "longDescription": "Toggle ADB over USB and the car's hotspot independently. Replaces the Engineering Mode ADB TCP switch that can interfere with wireless projection. USB device mode disables normal USB host functions, including wired projection and USB drives. Wi-Fi ADB on supported head units is unauthenticated; anyone on the hotspot can connect while enabled. Enable only as needed and turn it off afterward. Requires HMG-API >=1.0.0 on compatible TCC803x head units. The NEMESIS-only adb.tcp conflict is not an HMG-API mod dependency.",
+          "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/hmgapi-adb/artwork/icon.png",
+          "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/hmgapi-adb/artwork/tile.png",
+          "previews": []
+        }
+      ],
+      "distribution": [
+        {
+          "assetPattern": "adb-1.0.1.zip",
+          "format": "standalone",
+          "packages": [
+            "adb"
+          ]
+        },
+        {
+          "assetPattern": "adb-1.0.1-rc.1.zip",
+          "format": "standalone",
+          "packages": [
+            "adb"
+          ]
+        }
+      ]
     }
   ]
 }

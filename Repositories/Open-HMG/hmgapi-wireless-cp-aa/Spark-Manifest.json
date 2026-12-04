@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/Open-HMG/hmgapi-wireless-cp-aa",
+  "packages": [
+    {
+      "id": "wireless-carplay-aa",
+      "internalId": "wireless-carplay-aa",
+      "name": "Wireless CarPlay + Android Auto",
+      "author": "VysseCodes",
+      "description": "Cut the cable! Enable wireless CarPlay and Android Auto on your compatible head unit.",
+      "longDescription": "Use your head unit's Wi-Fi hotspot for wireless CarPlay and Android Auto. Published 2.x releases also include experimental turn-by-turn guidance on compatible clusters and HUDs. Turn-by-turn is being separated into its own mod; it conflicts with wireless versions earlier than 3.0.0-beta.1. Version 2.2.0 requires HMG-API >=1.1.0; earlier release candidates have their own minimum versions. Requires compatible Wi-Fi hardware and a matching enabled hook map.",
+      "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/hmgapi-wireless-cp-aa/artwork/icon.png",
+      "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/hmgapi-wireless-cp-aa/artwork/tile.png",
+      "previews": []
+    }
+  ],
+  "distribution": [
+    {
+      "assetPattern": "wireless-carplay-aa-2.2.0.zip",
+      "format": "standalone",
+      "packages": [
+        "wireless-carplay-aa"
+      ]
+    },
+    {
+      "assetPattern": "wireless-carplay-aa-2.2.0-rc.9.zip",
+      "format": "standalone",
+      "packages": [
+        "wireless-carplay-aa"
+      ]
+    },
+    {
+      "assetPattern": "wireless-carplay-aa-2.2.0-rc.8.zip",
+      "format": "standalone",
+      "packages": [
+        "wireless-carplay-aa"
+      ]
+    },
+    {
+      "assetPattern": "wireless-carplay-aa-2.2.0-rc.7.zip",
+      "format": "standalone",
+      "packages": [
+        "wireless-carplay-aa"
+      ]
+    },
+    {
+      "assetPattern": "wireless-carplay-aa-2.2.0-rc.6.zip",
+      "format": "standalone",
+      "packages": [
+        "wireless-carplay-aa"
+      ]
+    }
+  ]
+}

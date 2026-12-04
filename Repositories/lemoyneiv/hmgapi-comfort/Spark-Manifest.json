@@ -1,0 +1,205 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/lemoyneiv/hmgapi-comfort",
+  "packages": [
+    {
+      "id": "hmgapi-comfort",
+      "internalId": "hmgapi-comfort",
+      "name": "HMG-API Comfort & Startup",
+      "author": "lemoyneiv",
+      "description": "Automate seat heating, ventilation, steering wheel heating and startup notice dismissal!",
+      "longDescription": "Configure comfort automation with adjustable temperature thresholds and support for equipped seats, steering wheel and vehicle profiles. Startup notice dismissal is intended for parked startup. Requires HMG-API 1.0.0 or newer. The standalone NEMESIS edition is not mapped; the two documented universal USB wrappers contain the original HMG-API mod.",
+      "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/hmgapi-comfort/artwork/icon.png",
+      "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/hmgapi-comfort/artwork/tile.png",
+      "previews": []
+    }
+  ],
+  "distribution": [
+    {
+      "assetPattern": "hmgapi-comfort-v1.2.1.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-comfort"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.2.1-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.2.1.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.2.0.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-comfort"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.2.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.2.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.11.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-comfort"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.11-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.1.11.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.10.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-comfort"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.10-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.1.10.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.9.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-comfort"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.9-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.1.9.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.8.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-comfort"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.8-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.1.8.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.7.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-comfort"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.7-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.1.7.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.1.zip",
+      "format": "standalone",
+      "packages": [
+        "hmgapi-comfort"
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.1.1-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.1.1.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.2.0-nemesis-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.2.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "hmgapi-comfort-v1.2.1-nemesis-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "hmgapi-comfort"
+      ],
+      "members": [
+        {
+          "package": "hmgapi-comfort",
+          "path": "HMGAPI/updates/hmgapi-comfort-v1.2.1.zip"
+        }
+      ]
+    }
+  ]
+}

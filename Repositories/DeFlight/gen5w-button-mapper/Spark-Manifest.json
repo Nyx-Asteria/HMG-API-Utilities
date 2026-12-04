@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/DeFlight/gen5w-button-mapper",
+  "packages": [
+    {
+      "id": "gen5w-button-mapper",
+      "internalId": "gen5w-button-mapper",
+      "name": "Gen5W Button Mapper",
+      "author": "DeFlight, LLC",
+      "description": "Make your car's buttons do what you want, with customizable press and hold actions!",
+      "longDescription": "Customize supported head-unit and steering-wheel button actions. Some projection-related actions require a compatible wireless projection provider. Requires HMG-API 1.0.0 or newer.",
+      "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/DeFlight/gen5w-button-mapper/artwork/icon.png",
+      "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/DeFlight/gen5w-button-mapper/artwork/tile.png",
+      "previews": []
+    }
+  ],
+  "distribution": [
+    {
+      "assetPattern": "gen5w-button-mapper-v1.3.1.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-button-mapper"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.3.1-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-button-mapper"
+      ],
+      "members": [
+        {
+          "package": "gen5w-button-mapper",
+          "path": "HMGAPI/updates/gen5w-button-mapper-v1.3.1.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.3.0.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-button-mapper"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.3.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-button-mapper"
+      ],
+      "members": [
+        {
+          "package": "gen5w-button-mapper",
+          "path": "HMGAPI/updates/gen5w-button-mapper-v1.3.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.2.1.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-button-mapper"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.2.1-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-button-mapper"
+      ],
+      "members": [
+        {
+          "package": "gen5w-button-mapper",
+          "path": "HMGAPI/updates/gen5w-button-mapper-v1.2.1.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.2.0.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-button-mapper"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.2.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-button-mapper"
+      ],
+      "members": [
+        {
+          "package": "gen5w-button-mapper",
+          "path": "HMGAPI/updates/gen5w-button-mapper-v1.2.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.1.0.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-button-mapper"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.1.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-button-mapper"
+      ],
+      "members": [
+        {
+          "package": "gen5w-button-mapper",
+          "path": "HMGAPI/updates/gen5w-button-mapper-v1.1.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.0.0.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-button-mapper"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-button-mapper-v1.0.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-button-mapper"
+      ],
+      "members": [
+        {
+          "package": "gen5w-button-mapper",
+          "path": "HMGAPI/updates/gen5w-button-mapper-v1.0.0.zip"
+        }
+      ]
+    }
+  ]
+}

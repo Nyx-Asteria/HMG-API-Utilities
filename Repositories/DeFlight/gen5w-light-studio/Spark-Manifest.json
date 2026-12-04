@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/DeFlight/gen5w-light-studio",
+  "packages": [
+    {
+      "id": "gen5w-light-studio",
+      "internalId": "gen5w-light-studio",
+      "name": "Gen5W Light Studio",
+      "author": "DeFlight, LLC",
+      "description": "Personalize your cabin's ambient lighting with colors, animations and automatic holiday themes!",
+      "longDescription": "Choose from the factory 64-color ambient lighting palette, set animations and holiday themes, and control separate zones where equipped. Tested on Ioniq 6; EV6 support reported. Other vehicles and firmware may differ. Requires HMG-API 1.0.0 or newer.",
+      "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/DeFlight/gen5w-light-studio/artwork/icon.png",
+      "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/DeFlight/gen5w-light-studio/artwork/tile.png",
+      "previews": []
+    }
+  ],
+  "distribution": [
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.8.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-light-studio"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.8-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-light-studio"
+      ],
+      "members": [
+        {
+          "package": "gen5w-light-studio",
+          "path": "HMGAPI/updates/gen5w-light-studio-v1.0.8.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.7.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-light-studio"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.7-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-light-studio"
+      ],
+      "members": [
+        {
+          "package": "gen5w-light-studio",
+          "path": "HMGAPI/updates/gen5w-light-studio-v1.0.7.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.3.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-light-studio"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.3-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-light-studio"
+      ],
+      "members": [
+        {
+          "package": "gen5w-light-studio",
+          "path": "HMGAPI/updates/gen5w-light-studio-v1.0.3.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.2.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-light-studio"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.2-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-light-studio"
+      ],
+      "members": [
+        {
+          "package": "gen5w-light-studio",
+          "path": "HMGAPI/updates/gen5w-light-studio-v1.0.2.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.1.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-light-studio"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.1-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-light-studio"
+      ],
+      "members": [
+        {
+          "package": "gen5w-light-studio",
+          "path": "HMGAPI/updates/gen5w-light-studio-v1.0.1.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.0.zip",
+      "format": "standalone",
+      "packages": [
+        "gen5w-light-studio"
+      ]
+    },
+    {
+      "assetPattern": "gen5w-light-studio-v1.0.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "gen5w-light-studio"
+      ],
+      "members": [
+        {
+          "package": "gen5w-light-studio",
+          "path": "HMGAPI/updates/gen5w-light-studio-v1.0.0.zip"
+        }
+      ]
+    }
+  ]
+}

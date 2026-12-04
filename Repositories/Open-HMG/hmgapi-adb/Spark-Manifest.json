@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/Open-HMG/hmgapi-adb",
+  "packages": [
+    {
+      "id": "adb",
+      "internalId": "adb",
+      "name": "ADB",
+      "author": "VysseCodes",
+      "description": "Easily manage ADB over USB and Wi-Fi without interfering with wireless phone projection.",
+      "longDescription": "Toggle ADB over USB and the car's hotspot independently. Replaces the Engineering Mode ADB TCP switch that can interfere with wireless projection. USB device mode disables normal USB host functions, including wired projection and USB drives. Wi-Fi ADB on supported head units is unauthenticated; anyone on the hotspot can connect while enabled. Enable only as needed and turn it off afterward. Requires HMG-API >=1.0.0 on compatible TCC803x head units. The NEMESIS-only adb.tcp conflict is not an HMG-API mod dependency.",
+      "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/hmgapi-adb/artwork/icon.png",
+      "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/hmgapi-adb/artwork/tile.png",
+      "previews": []
+    }
+  ],
+  "distribution": [
+    {
+      "assetPattern": "adb-1.0.1.zip",
+      "format": "standalone",
+      "packages": [
+        "adb"
+      ]
+    },
+    {
+      "assetPattern": "adb-1.0.1-rc.1.zip",
+      "format": "standalone",
+      "packages": [
+        "adb"
+      ]
+    }
+  ]
+}

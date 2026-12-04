@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/Open-HMG/projection-tbt",
+  "packages": [
+    {
+      "id": "projection-tbt",
+      "internalId": "projection-tbt",
+      "name": "Projection Turn-by-Turn",
+      "author": "VysseCodes, AwsomeFox, Open-HMG contributors",
+      "description": "Bring wired or wireless CarPlay and Android Auto directions to your instrument cluster and HUD.",
+      "longDescription": "Standalone turn-by-turn guidance for compatible head units, instrument clusters and HUDs. Requires HMG-API >=1.1.0-rc.8 and a matching hook map. This mod is being split from Wireless CarPlay + Android Auto 2.x; update the wireless mod to 3.0.0-beta.1 or newer before using both together. Development beta; no published releases at the time of cataloging. On-car compatibility is not yet established for this standalone release.",
+      "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/projection-tbt/artwork/icon.png",
+      "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/projection-tbt/artwork/tile.png",
+      "previews": [],
+      "conflicts": [
+        {
+          "id": "wireless-carplay-aa",
+          "version": "<3.0.0-beta.1"
+        }
+      ]
+    }
+  ],
+  "distribution": []
+}
