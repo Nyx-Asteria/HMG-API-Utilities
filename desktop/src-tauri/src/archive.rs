@@ -55,11 +55,26 @@ fn wrapper_path(name:&str)->bool{
     (p.len()==3&&p[0].eq_ignore_ascii_case("HMGAPI")&&p[1].eq_ignore_ascii_case("updates")&&p[2].to_ascii_lowercase().ends_with(".zip")) || (p.len()==4&&p[0].eq_ignore_ascii_case("hmg-api")&&p[1].eq_ignore_ascii_case("app")&&p[2].eq_ignore_ascii_case("updates")&&p[3].to_ascii_lowercase().ends_with(".zip"))
 }
 pub(crate) fn inspect(bytes:&[u8])->Result<Inspection,String>{
+    inspect_selected(bytes,None)
+}
+pub(crate) fn inspect_selected(bytes:&[u8],declared:Option<&[String]>)->Result<Inspection,String>{
     if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds 64 MiB inspection limit".into())}
-    if let Some(c)=standalone(bytes,"(archive root)")?{return Ok(Inspection{format:"standalone candidate".into(),candidates:vec![c],warnings:vec!["Structural recognition only; publisher signature and compatibility not verified.".into()]})}
+    if declared.is_none_or(|p|p.is_empty()){
+        if let Some(c)=standalone(bytes,"(archive root)")?{return Ok(Inspection{format:"standalone candidate".into(),candidates:vec![c],warnings:vec!["Structural recognition only; publisher signature and compatibility not verified.".into()]})}
+        if declared.is_some(){return Err("Declared standalone archive has no root mod.json".into())}
+    }
     let mut z=ZipArchive::new(Cursor::new(bytes)).map_err(|e|e.to_string())?;
     let files=inventory(&mut z)?;
-    let paths:Vec<_>=files.iter().filter(|n|wrapper_path(n)).collect();
+    let paths:Vec<&String>=match declared{
+        Some(paths)=>{
+            let mut seen=HashSet::new();
+            for p in paths{
+                if !safe_path(p)||!files.contains(p)||!seen.insert(p.to_ascii_lowercase()){return Err(format!("Missing, duplicate or unsafe declared archive member: {p}"))}
+            }
+            paths.iter().collect()
+        },
+        None=>files.iter().filter(|n|wrapper_path(n)).collect()
+    };
     if paths.len()>MAX_MEMBERS{return Err("Too many nested candidate packages".into())}
     let mut candidates=Vec::new();let mut warnings=vec!["Structural recognition only; publisher signature and compatibility not verified.".into()];
     let mut ids=HashSet::new();
@@ -87,6 +102,14 @@ mod tests{
  fn package()->Vec<u8>{zip(&[("mod.json",br#"{"id":"example","name":"Example","version":"1.0","hmgapi":">=1.0"}"#)])}
  #[test]fn standalone_recognition(){assert_eq!(inspect(&package()).unwrap().candidates[0].id,"example");}
  #[test]fn nested_preserves_digest(){let p=package();let w=zip(&[("HMGAPI/updates/example.zip",&p)]);let i=inspect(&w).unwrap();assert_eq!(i.candidates[0].sha256,format!("{:x}",Sha256::digest(&p)));}
+ #[test]fn declared_member(){
+  let p=package();let w=zip(&[("custom/example.zip",&p),("unrelated.zip",b"not a zip")]);
+  assert!(inspect(&w).unwrap().candidates.is_empty());
+  let i=inspect_selected(&w,Some(&["custom/example.zip".into()])).unwrap();
+  assert_eq!(i.candidates[0].sha256,format!("{:x}",Sha256::digest(&p)));
+  assert!(inspect_selected(&w,Some(&["missing.zip".into()])).is_err());
+  assert!(inspect_selected(&w,Some(&[])).is_err());
+ }
  #[test]fn legacy_wrapper(){let p=package();let w=zip(&[("hmg-api/app/updates/example.zip",&p)]);assert_eq!(inspect(&w).unwrap().candidates[0].sha256,format!("{:x}",Sha256::digest(&p)));}
  #[test]fn rejects_unsafe(){assert!(!safe_path("../x"));assert!(!safe_path("a\\x"));assert!(inspect(&zip(&[("../x",b"x")])).is_err());}
  #[test]fn unknown_zip(){assert!(inspect(&zip(&[("README.txt",b"hi")])).unwrap().candidates.is_empty());}

@@ -121,7 +121,7 @@ function drawCatalog(){
   const info=el("div");info.className="package-info";info.append(title);
   if(mode==="list"){const description=el("p",p.description||"No description supplied.");description.className="package-description";info.append(description);}
   if(mode!=="icons"){
-   const preferred=preferredRelease(s,p);const status=el("p",preferred?preferred.tag_name:(effectivePreference(s,p)==="commit"?"Commit resolution pending":packageReleaseHistory(s,p).length?"No preferred release":"No published package release"));status.className="package-version";info.append(status);
+   const status=el("p",preferredStatus(s,p));status.className="package-version";info.append(status);
   }
   card.append(visuals,info,check);root.append(card);
  }
@@ -249,7 +249,12 @@ $("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el(
 function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_preference;}
 function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
 function inspectedCandidates(s,p,tag){
- const result=s.inspections?.[tag]?.result;if(!result||result.warnings?.length)return [];
+ const cache=s.inspections?.[tag],result=cache?.result;if(!result||result.warnings?.length)return [];
+ const release=(s.discovery?.releases||[]).find(r=>r.tag_name===tag);
+ if(!release||JSON.stringify(cache.assets)!==JSON.stringify(release.assets))return [];
+ const expectedScope=s.publisher_manifest||s.imported_snapshot?(s.discovery?.mappings||[]).filter(m=>m.tag===tag).sort((a,b)=>a.asset.localeCompare(b.asset)||a.package.localeCompare(b.package)||(a.member||"").localeCompare(b.member||"")):null;
+ const actualScope=cache.scope?[...cache.scope].sort((a,b)=>a.asset.localeCompare(b.asset)||a.package.localeCompare(b.package)||(a.member||"").localeCompare(b.member||"")):null;
+ if(JSON.stringify(expectedScope)!==JSON.stringify(actualScope))return [];
  const mappings=(s.discovery?.mappings||[]).filter(m=>m.package===p.id&&m.tag===tag);
  const id=p.internalId||p.id;
  return (result.assets||[]).flatMap(a=>(a.candidates||[]).filter(c=>c.id===id&&(s.publisher_manifest||s.imported_snapshot?mappings.some(m=>m.asset===a.asset&&(m.member?m.member===c.path:c.path==="(archive root)")):true)).map(c=>({asset:a.asset,candidate:c,assetHash:a.asset_sha256}))).filter(x=>(result.preferred||[]).some(y=>y.id===x.candidate.id&&y.version===x.candidate.version&&y.sha256===x.candidate.sha256));
@@ -261,6 +266,15 @@ function packageReleaseHistory(s,p){
   const mapped=(s.discovery?.mappings||[]).some(m=>m.package===p.id&&m.tag===r.tag_name);
   return mapped||(!(s.publisher_manifest||s.imported_snapshot)&&inspectedCandidates(s,p,r.tag_name).length>0);
  });
+}
+function preferredStatus(s,p){
+ const pref=effectivePreference(s,p),history=packageReleaseHistory(s,p),chosen=preferredRelease(s,p);
+ if(chosen)return chosen.tag_name+(chosen.prerelease?" · Prerelease":"")+(inspectedCandidates(s,p,chosen.tag_name).length?"":" · Not inspected");
+ if(!history.length)return "No published package release";
+ if(pref==="commit")return s.package_commit_resolutions?.[p.id]?.message||"Commit resolution pending";
+ const channel=history.filter(r=>r.prerelease===(pref==="prerelease"));
+ if(!channel.length)return pref==="stable"?"Prereleases available · Stable only":"Stable releases available · Prerelease only";
+ return "Matching releases need inspection or repair";
 }
 function inspectedVersion(s,p){const r=preferredRelease(s,p);if(!r)return null;const candidates=inspectedCandidates(s,p,r.tag_name);const versions=[...new Set(candidates.map(x=>x.candidate.version))];return versions.length===1?versions[0]:null;}
 function preferredRelease(s,p){
@@ -288,7 +302,7 @@ function openPackageDetails(s,p){
   const index=releases.findIndex(r=>r.tag_name===(keepTag||preferred?.tag_name));versions.value=index<0?"":String(index);versions.disabled=!releases.length;
   function show(){
    details.replaceChildren();
-   if(versions.value===""){details.append(el("p",releases.length?"Choose a published release to review.":"No published package release mapped to this package."));return;}
+   if(versions.value===""){details.append(el("p",preferredStatus(current,p)),el("p",releases.length?"Choose a published release to review.":"No published package release mapped to this package."));return;}
    const r=releases[Number(versions.value)];if(!r)return;
    details.append(el("h3",r.name||r.tag_name),el("p",(r.published_at||"Publication date unavailable")+(r.prerelease?" · Prerelease":" · Stable")),el("h3","Changelog"));
    const notes=SparkMarkdown.render(document,r.body);details.append(notes,el("h3","Published assets"));
