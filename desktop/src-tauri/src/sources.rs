@@ -117,6 +117,7 @@ async fn discover(k:&str)->Result<Source,String>{
         source.packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone();}if p.description.is_none(){p.description=meta.description.clone();}p}).collect();
     }
     source.discovery=Some(inspect_releases(&c,k,&source).await);
+    auto_inspect_unmanifested(&mut source).await;
     Ok(source)
 }
 #[tauri::command]
@@ -514,41 +515,16 @@ fn validate_asset_url(k:&str,tag:&str,asset:&Asset)->Result<Url,String>{
 }
 #[tauri::command]
 pub async fn inspect_release_assets(store:tauri::State<'_,SourceStore>,key:String,tag:String)->Result<ReleaseInspection,String>{
-    use sha2::{Sha256,Digest};
-    const MAX:u64=64*1024*1024;
     let k=self::key(&format!("https://github.com/{key}"))?;
     let assets={let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;let r=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag&&!r.draft)).ok_or("Unknown published release")?;r.assets.clone()};
-    let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
-        let u=attempt.url();
-        if attempt.previous().len()<4&&u.scheme()=="https"&&matches!(u.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))&&u.port().is_none()&&u.username().is_empty()&&u.password().is_none(){attempt.follow()}else{attempt.stop()}
-    })).build().map_err(|e|e.to_string())?;
-    let mut inspected=Vec::new();let mut warnings=Vec::new();let mut count=0;let mut budget=0u64;
-    for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")){
-        if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
-        count+=1;budget=budget.saturating_add(a.size);
-        let result:Result<InspectedAsset,String>=async{
-            let url=validate_asset_url(&k,&tag,a)?;
-            let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
-            if !r.status().is_success(){return Err(format!("Asset HTTP {}",r.status()))}
-            let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX as usize||b.len()+chunk.len()>a.size as usize{return Err("Asset exceeds declared size or inspection limit".into())}b.extend_from_slice(&chunk);}
-            if b.len() as u64!=a.size{return Err("Asset size mismatch".into())}
-            let digest=format!("{:x}",Sha256::digest(&b));
-            let verified=if let Some(expected)=&a.digest{if expected.to_ascii_lowercase()!=format!("sha256:{digest}"){return Err("Publisher asset digest mismatch or unsupported digest".into())}true}else{false};
-            let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect(&b)).await.map_err(|e|e.to_string())??;
-            Ok(InspectedAsset{asset:a.name.clone(),tag:tag.clone(),asset_sha256:digest,publisher_digest_verified:verified,format:inspection.format,candidates:inspection.candidates,warnings:inspection.warnings})
-        }.await;
-        match result{Ok(a)=>inspected.push(a),Err(e)=>warnings.push(format!("{}: {e}",a.name))}
-    }
-    if count==0{warnings.push("No eligible ZIP assets found".into());}
-    let (preferred,issues)=preferred_candidates(&inspected);warnings.extend(issues);
-    if !warnings.is_empty(){warnings.push("Inspection incomplete or ambiguous; do not treat preferred candidates as an approved transfer plan.".into());}
-    let result=ReleaseInspection{assets:inspected,preferred,warnings};
+    let result=inspect_assets(&k,&tag,&assets).await?;
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let s=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository removed during inspection")?;
     let current=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag)).ok_or("Release removed during inspection")?;
     if current.assets!=assets{return Err("Release assets changed during inspection; retry after refresh".into())}
     s.inspections.insert(tag.clone(),CachedInspection{assets,result:result.clone()});
     while s.inspections.len()>30{let victim=s.inspections.keys().find(|x|*x!=&tag).cloned();if let Some(v)=victim{s.inspections.remove(&v);}else{break}}
+    discover_packages_from_inspections(s);
     save(&p,&state)?;Ok(result)
 }
 #[cfg(test)]
@@ -559,3 +535,68 @@ mod release_inspection_tests{
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct CachedInspection{assets:Vec<Asset>,result:ReleaseInspection}
+
+async fn inspect_assets(k:&str,tag:&str,assets:&[Asset])->Result<ReleaseInspection,String>{
+    use sha2::{Sha256,Digest};
+    const MAX:u64=64*1024*1024;
+    let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
+        let u=attempt.url();
+        if attempt.previous().len()<4&&u.scheme()=="https"&&matches!(u.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))&&u.port().is_none()&&u.username().is_empty()&&u.password().is_none(){attempt.follow()}else{attempt.stop()}
+    })).build().map_err(|e|e.to_string())?;
+    let mut inspected=Vec::new();let mut warnings=Vec::new();let mut count=0;let mut budget=0u64;
+    for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")){
+        if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
+        count+=1;budget=budget.saturating_add(a.size);
+        let result:Result<InspectedAsset,String>=async{
+            let url=validate_asset_url(k,tag,a)?;
+            let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
+            if !r.status().is_success(){return Err(format!("Asset HTTP {}",r.status()))}
+            let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX as usize||b.len()+chunk.len()>a.size as usize{return Err("Asset exceeds declared size or inspection limit".into())}b.extend_from_slice(&chunk);}
+            if b.len() as u64!=a.size{return Err("Asset size mismatch".into())}
+            let digest=format!("{:x}",Sha256::digest(&b));
+            let verified=if let Some(expected)=&a.digest{if expected.to_ascii_lowercase()!=format!("sha256:{digest}"){return Err("Publisher asset digest mismatch or unsupported digest".into())}true}else{false};
+            let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect(&b)).await.map_err(|e|e.to_string())??;
+            Ok(InspectedAsset{asset:a.name.clone(),tag:tag.to_owned(),asset_sha256:digest,publisher_digest_verified:verified,format:inspection.format,candidates:inspection.candidates,warnings:inspection.warnings})
+        }.await;
+        match result{Ok(a)=>inspected.push(a),Err(e)=>warnings.push(format!("{}: {e}",a.name))}
+    }
+    if count==0{warnings.push("No eligible ZIP assets found".into());}
+    let (preferred,issues)=preferred_candidates(&inspected);warnings.extend(issues);
+    if !warnings.is_empty(){warnings.push("Inspection incomplete or ambiguous; do not treat preferred candidates as an approved transfer plan.".into());}
+    Ok(ReleaseInspection{assets:inspected,preferred,warnings})
+}
+
+fn discover_packages_from_inspections(source:&mut Source){
+    if source.publisher_manifest||source.imported_snapshot{return}
+    let template=source.packages.first().cloned();
+    let mut found=std::collections::BTreeMap::<String,Package>::new();
+    let mut releases=source.discovery.as_ref().map(|d|d.releases.clone()).unwrap_or_default();
+    releases.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
+    for r in &releases{
+        let Some(cache)=source.inspections.get(&r.tag_name)else{continue};
+        if !cache.result.warnings.is_empty(){continue}
+        for p in &cache.result.preferred{
+            if !Relation::Text(p.id.clone()).validate()||p.id.chars().any(char::is_whitespace){continue}
+            let Some(c)=cache.result.assets.iter().find(|a|a.asset==p.asset).and_then(|a|a.candidates.iter().find(|c|c.path==p.path&&c.sha256==p.sha256))else{continue};
+            found.entry(c.id.clone()).or_insert_with(||Package{id:c.id.clone(),name:c.name.clone(),author:if c.authors.is_empty(){None}else{Some(c.authors.join(", "))},fork_by:template.as_ref().and_then(|p|p.fork_by.clone()),upstream_repository:template.as_ref().and_then(|p|p.upstream_repository.clone()),internal_id:Some(c.id.clone()),requires:vec![],conflicts:vec![],replaces:vec![],description:template.as_ref().and_then(|p|p.description.clone()),icon:None,tile:None,previews:vec![]});
+        }
+    }
+    if !found.is_empty(){
+        source.packages=found.into_values().take(256).collect();
+        if let Some(d)=&mut source.discovery{d.status="inspection_discovered".into();d.message="Packages recognized from published ZIP contents; older releases may need inspection. Signatures not verified.".into();}
+    }
+}
+async fn auto_inspect_unmanifested(source:&mut Source){
+    if source.publisher_manifest||source.imported_snapshot{return}
+    let mut releases=source.discovery.as_ref().map(|d|d.releases.clone()).unwrap_or_default();
+    releases.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
+    // One published release per channel, bounded by existing per-release budgets.
+    for prerelease in [false,true]{
+        let Some(r)=releases.iter().find(|r|r.prerelease==prerelease&&r.assets.iter().any(|a|a.name.to_ascii_lowercase().ends_with(".zip")))else{continue};
+        match inspect_assets(&source.key,&r.tag_name,&r.assets).await{
+            Ok(result)=>{source.inspections.insert(r.tag_name.clone(),CachedInspection{assets:r.assets.clone(),result});},
+            Err(e)=>{if let Some(d)=&mut source.discovery{d.warnings.push(format!("Automatic inspection {}: {e}",r.tag_name));}}
+        }
+    }
+    discover_packages_from_inspections(source);
+}
