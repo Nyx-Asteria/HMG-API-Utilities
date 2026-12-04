@@ -1,12 +1,13 @@
 //! Read-only media discovery. No mounting, formatting or writes.
 use serde::{Deserialize,Serialize};
+use crate::usb_inventory;
 use std::{path::{Path,PathBuf},fs,io::Read,process::Command};
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 pub struct Volume{pub id:String,pub root:String,pub label:String,pub filesystem:String,pub capacity:u64,pub free:u64}
 #[derive(Debug,Serialize)]
-pub struct Inventory{volume:Volume,entries:Vec<Entry>,warnings:Vec<String>}
+pub struct Inventory{volume:Volume,entries:Vec<Entry>,warnings:Vec<String>,metadata:usb_inventory::MetadataStatus}
 #[derive(Debug,Serialize)]
-struct Entry{filename:String,bytes:u64,package:Option<crate::archive::Candidate>,warning:Option<String>}
+struct Entry{filename:String,bytes:u64,package:Option<crate::archive::Candidate>,warning:Option<String>,association:Option<usb_inventory::Association>}
 fn output(mut cmd:Command)->Result<Vec<u8>,String>{
  let r=cmd.output().map_err(|e|format!("Media discovery unavailable: {e}"))?;
  if !r.status.success(){return Err(format!("Media discovery failed: {}",String::from_utf8_lossy(&r.stderr).chars().take(500).collect::<String>()))}
@@ -88,7 +89,7 @@ fn scan(root:&Path)->Result<(Vec<Entry>,Vec<String>),String>{
   if rows.len()>=512{warnings.push("Inventory limited to 512 entries".into());break}
   let item=item.map_err(|e|e.to_string())?;let filename=item.file_name().to_string_lossy().into_owned();
   let kind=item.file_type().map_err(|e|e.to_string())?;
-  let mut row=Entry{filename,bytes:0,package:None,warning:None};
+  let mut row=Entry{filename,bytes:0,package:None,warning:None,association:None};
   if !kind.is_file()||kind.is_symlink(){row.warning=Some("Not a regular file; untouched".into());rows.push(row);continue}
   row.bytes=item.metadata().map_err(|e|e.to_string())?.len();
   if !row.filename.to_ascii_lowercase().ends_with(".zip"){row.warning=Some("Unrecognized file; untouched".into());rows.push(row);continue}
@@ -113,10 +114,13 @@ pub async fn list_usb_volumes()->Result<Vec<Volume>,String>{
 pub async fn inspect_usb_volume(id:String,root:String)->Result<Inventory,String>{
  tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
-  let (entries,warnings)=scan(Path::new(&volume.root))?;
+  let root_path=Path::new(&volume.root);
+  let metadata=usb_inventory::read(root_path);
+  let (mut entries,warnings)=scan(root_path)?;
+  for e in &mut entries{e.association=Some(usb_inventory::associate(&metadata,&e.filename,e.package.as_ref()));}
   let current=select_volume(&id,&root)?;
   if current.capacity!=volume.capacity{return Err("Volume changed during scan".into())}
-  Ok(Inventory{volume:current,entries,warnings})
+  Ok(Inventory{volume:current,entries,warnings,metadata})
  }).await.map_err(|e|e.to_string())?
 }
 #[cfg(test)]

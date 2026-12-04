@@ -7,6 +7,7 @@ mod artwork;
 mod archive;
 mod relations;
 mod media;
+mod usb_inventory;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
