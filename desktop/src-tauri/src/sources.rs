@@ -39,6 +39,7 @@ pub struct Source {
     #[serde(default)] discovery: Option<Discovery>,
     #[serde(default)] preferences: std::collections::BTreeMap<String,String>,
     #[serde(default)] commit_resolution: Option<CommitResolution>,
+    #[serde(default)] package_commit_resolutions: std::collections::BTreeMap<String,CommitResolution>,
     #[serde(default)] default_branch: Option<String>,
     #[serde(default)] inspections: std::collections::BTreeMap<String,CachedInspection>,
 }
@@ -105,7 +106,7 @@ async fn discover(k:&str)->Result<Source,String>{
     let meta:Repo=serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid repository metadata: {e}"))?;
     if meta.full_name.to_ascii_lowercase()!=k{return Err("Repository identity changed; add its current URL".into())}
     let r=c.get(format!("https://api.github.com/repos/{k}/contents/Spark-Manifest.json")).header("Accept","application/vnd.github.raw+json").send().await.map_err(|e|format!("Network failure: {e}"))?;
-    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None,inspections:Default::default()};
+    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,inspections:Default::default()};
     source.default_branch=Some(meta.default_branch.clone());
     if r.status()==StatusCode::NOT_FOUND{
         source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,icon:None,tile:None,previews:vec![]});
@@ -117,6 +118,7 @@ async fn discover(k:&str)->Result<Source,String>{
         source.packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone();}if p.description.is_none(){p.description=meta.description.clone();}p}).collect();
     }
     source.discovery=Some(inspect_releases(&c,k,&source).await);
+    auto_inspect_unmanifested(&mut source).await;
     Ok(source)
 }
 #[tauri::command]
@@ -139,7 +141,7 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Resu
     let result=discover(&k).await;
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let existing=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository no longer configured")?;
-    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.default_branch=s.default_branch.clone();existing.discovery=Some(inspect_releases_cached(&s,existing));existing.inspections.clear();existing.commit_resolution=None;existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;s.preferences=existing.preferences.clone();s.preferences.retain(|id,_|s.packages.iter().any(|p|&p.id==id));if let Some(d)=&s.discovery{if d.status=="release_error"{if let Some(old)=&existing.discovery{let mut cached=d.clone();cached.releases=old.releases.clone();cached.message=format!("{} — showing cached releases",cached.message);s.discovery=Some(cached);}}}*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
+    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.default_branch=s.default_branch.clone();existing.discovery=Some(inspect_releases_cached(&s,existing));existing.inspections.clear();existing.commit_resolution=None;existing.package_commit_resolutions.clear();existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;s.preferences=existing.preferences.clone();s.preferences.retain(|id,_|s.packages.iter().any(|p|&p.id==id));if let Some(d)=&s.discovery{if d.status=="release_error"{if let Some(old)=&existing.discovery{let mut cached=d.clone();cached.releases=old.releases.clone();cached.message=format!("{} — showing cached releases",cached.message);s.discovery=Some(cached);}}}*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
     save(&p,&state)?;Ok(state.sources)
 }
 #[tauri::command]
@@ -180,7 +182,7 @@ fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
         let (owner,name)=k.split_once('/').ok_or("Invalid repository")?;
         let name=name.to_owned();let _owner=owner.to_owned();
         let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone()}p}).collect();
-        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None,inspections:Default::default()});
+        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,inspections:Default::default()});
     }
     Ok(out)
 }
@@ -342,7 +344,7 @@ fn collapse_same_commit(mut candidates:Vec<Candidate>)->Vec<Candidate>{
     candidates.sort_by(|a,b|a.prerelease.cmp(&b.prerelease).then_with(||b.published.cmp(&a.published)).then_with(||a.tag.cmp(&b.tag)));
     let mut seen=HashSet::new();candidates.retain(|c|seen.insert(c.sha.clone()));candidates
 }
-async fn resolve_commits(k:&str)->Result<CommitResolution,String>{
+async fn resolve_commits(k:&str,allowed:&HashSet<String>,known:&HashSet<String>)->Result<CommitResolution,String>{
     let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
     // Do not claim a complete result if the bounded history is exceeded.
     let mut releases=Vec::new();
@@ -353,7 +355,10 @@ async fn resolve_commits(k:&str)->Result<CommitResolution,String>{
         if done{break}
         if page==4{return Err("Release history exceeds the initial 100-entry resolution limit".into())}
     }
-    if releases.is_empty(){return Ok(CommitResolution{status:"empty".into(),message:"No published releases".into(),tag:None,candidates:vec![]})}
+    // Compare only releases associated with this package; unknown history is not silently excluded.
+    if releases.iter().any(|r|!known.contains(&r.tag_name)&&!r.assets.is_empty()){return Err("Published history extends beyond classified releases; inspect or refresh before resolving".into())}
+    releases.retain(|r|allowed.contains(&r.tag_name));
+    if releases.is_empty(){return Ok(CommitResolution{status:"empty".into(),message:"No eligible published releases for this package".into(),tag:None,candidates:vec![]})}
     if releases.len()>30{return Err("More than 30 published candidates; resolution deferred to avoid exhausting the API quota".into())}
     let mut candidates=Vec::new();
     for r in releases{
@@ -386,18 +391,40 @@ async fn resolve_commits(k:&str)->Result<CommitResolution,String>{
     if maxima.len()==1{Ok(CommitResolution{status:"resolved".into(),message:"Latest by Commit resolved using published tag ancestry".into(),tag:tags.first().cloned(),candidates:tags})}
     else{Ok(CommitResolution{status:"diverged".into(),message:format!("Published histories diverge: {}. Select a release manually.",tags.join(", ")),tag:None,candidates:tags})}
 }
+// A tag can be eligible, ineligible, or unknown. Unknown ZIP-bearing releases
+// prevent an authoritative ancestry answer rather than silently choosing an older build.
+fn package_release_scope(s:&Source,package_id:&str)->Result<(HashSet<String>,HashSet<String>),String>{
+    let p=s.packages.iter().find(|p|p.id==package_id).ok_or("Unknown package")?;
+    let d=s.discovery.as_ref().ok_or("Release discovery unavailable")?;
+    if d.status=="release_error"||d.status=="mapping_error"{return Err("Refresh or repair release mappings before commit resolution".into())}
+    let id=p.internal_id.as_deref().unwrap_or(&p.id);
+    let mut allowed=HashSet::new();let mut known=HashSet::new();let mut unknown=Vec::new();
+    for r in &d.releases{
+        let mappings:Vec<_>=d.mappings.iter().filter(|m|m.tag==r.tag_name&&m.package==p.id).collect();
+        if let Some(cache)=s.inspections.get(&r.tag_name){
+            if !cache.result.warnings.is_empty(){unknown.push(r.tag_name.clone());continue}
+            let matched=cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)&&(!(s.publisher_manifest||s.imported_snapshot)||mappings.iter().any(|m|m.asset==a.asset&&m.member.as_deref().unwrap_or("(archive root)")==c.path))));
+            if matched{allowed.insert(r.tag_name.clone());}
+            known.insert(r.tag_name.clone());
+        }else if s.publisher_manifest||s.imported_snapshot{
+            if !mappings.is_empty(){allowed.insert(r.tag_name.clone());}
+            known.insert(r.tag_name.clone());
+        }else if r.assets.iter().any(|a|a.name.to_ascii_lowercase().ends_with(".zip")){unknown.push(r.tag_name.clone());}
+        else{known.insert(r.tag_name.clone());}
+    }
+    if !unknown.is_empty(){return Err(format!("Package membership unresolved for: {}. Inspect these releases before resolving by commit.",unknown.join(", ")))}
+    Ok((allowed,known))
+}
 #[tauri::command]
-pub async fn resolve_latest_by_commit(store:tauri::State<'_,SourceStore>,key:String)->Result<Vec<Source>,String>{
+pub async fn resolve_latest_by_commit(store:tauri::State<'_,SourceStore>,key:String,package_id:String)->Result<Vec<Source>,String>{
     let k=self::key(&format!("https://github.com/{key}"))?;
-    {let p=store.0.lock().map_err(|e|e.to_string())?;if !read(&p)?.sources.iter().any(|s|s.key==k){return Err("Unknown repository".into())}}
-    let resolution=match resolve_commits(&k).await{Ok(r)=>r,Err(e)=>CommitResolution{status:"error".into(),message:format!("Commit resolution failed: {e}"),tag:None,candidates:vec![]}};
+    let snapshot={let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;package_release_scope(s,&package_id)};
+    let resolution=match &snapshot{Ok((allowed,known))=>resolve_commits(&k,allowed,known).await,Err(e)=>Err(e.clone())};
+    let resolution=match resolution{Ok(r)=>r,Err(e)=>CommitResolution{status:"error".into(),message:format!("Commit resolution failed: {e}"),tag:None,candidates:vec![]}};
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let s=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository no longer configured")?;
-    // A resolved tag outside the cached release browser cannot be selected safely.
-    let resolution=if resolution.tag.as_ref().is_some_and(|t|!s.discovery.as_ref().is_some_and(|d|d.releases.iter().any(|r|&r.tag_name==t))){
-        CommitResolution{status:"error".into(),message:"Resolved release is outside cached history; refresh repository before selecting".into(),tag:None,candidates:resolution.candidates}
-    }else{resolution};
-    s.commit_resolution=Some(resolution);save(&p,&state)?;Ok(state.sources)
+    if package_release_scope(s,&package_id)!=snapshot{return Err("Package eligibility changed during resolution; retry".into())}
+    s.package_commit_resolutions.insert(package_id,resolution);save(&p,&state)?;Ok(state.sources)
 }
 #[cfg(test)]
 mod commit_tests{
@@ -514,41 +541,17 @@ fn validate_asset_url(k:&str,tag:&str,asset:&Asset)->Result<Url,String>{
 }
 #[tauri::command]
 pub async fn inspect_release_assets(store:tauri::State<'_,SourceStore>,key:String,tag:String)->Result<ReleaseInspection,String>{
-    use sha2::{Sha256,Digest};
-    const MAX:u64=64*1024*1024;
     let k=self::key(&format!("https://github.com/{key}"))?;
     let assets={let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;let r=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag&&!r.draft)).ok_or("Unknown published release")?;r.assets.clone()};
-    let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
-        let u=attempt.url();
-        if attempt.previous().len()<4&&u.scheme()=="https"&&matches!(u.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))&&u.port().is_none()&&u.username().is_empty()&&u.password().is_none(){attempt.follow()}else{attempt.stop()}
-    })).build().map_err(|e|e.to_string())?;
-    let mut inspected=Vec::new();let mut warnings=Vec::new();let mut count=0;let mut budget=0u64;
-    for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")){
-        if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
-        count+=1;budget=budget.saturating_add(a.size);
-        let result:Result<InspectedAsset,String>=async{
-            let url=validate_asset_url(&k,&tag,a)?;
-            let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
-            if !r.status().is_success(){return Err(format!("Asset HTTP {}",r.status()))}
-            let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX as usize||b.len()+chunk.len()>a.size as usize{return Err("Asset exceeds declared size or inspection limit".into())}b.extend_from_slice(&chunk);}
-            if b.len() as u64!=a.size{return Err("Asset size mismatch".into())}
-            let digest=format!("{:x}",Sha256::digest(&b));
-            let verified=if let Some(expected)=&a.digest{if expected.to_ascii_lowercase()!=format!("sha256:{digest}"){return Err("Publisher asset digest mismatch or unsupported digest".into())}true}else{false};
-            let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect(&b)).await.map_err(|e|e.to_string())??;
-            Ok(InspectedAsset{asset:a.name.clone(),tag:tag.clone(),asset_sha256:digest,publisher_digest_verified:verified,format:inspection.format,candidates:inspection.candidates,warnings:inspection.warnings})
-        }.await;
-        match result{Ok(a)=>inspected.push(a),Err(e)=>warnings.push(format!("{}: {e}",a.name))}
-    }
-    if count==0{warnings.push("No eligible ZIP assets found".into());}
-    let (preferred,issues)=preferred_candidates(&inspected);warnings.extend(issues);
-    if !warnings.is_empty(){warnings.push("Inspection incomplete or ambiguous; do not treat preferred candidates as an approved transfer plan.".into());}
-    let result=ReleaseInspection{assets:inspected,preferred,warnings};
+    let result=inspect_assets(&k,&tag,&assets).await?;
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let s=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository removed during inspection")?;
     let current=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag)).ok_or("Release removed during inspection")?;
     if current.assets!=assets{return Err("Release assets changed during inspection; retry after refresh".into())}
     s.inspections.insert(tag.clone(),CachedInspection{assets,result:result.clone()});
     while s.inspections.len()>30{let victim=s.inspections.keys().find(|x|*x!=&tag).cloned();if let Some(v)=victim{s.inspections.remove(&v);}else{break}}
+    discover_packages_from_inspections(s);
+    s.package_commit_resolutions.clear();
     save(&p,&state)?;Ok(result)
 }
 #[cfg(test)]
@@ -559,3 +562,68 @@ mod release_inspection_tests{
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct CachedInspection{assets:Vec<Asset>,result:ReleaseInspection}
+
+async fn inspect_assets(k:&str,tag:&str,assets:&[Asset])->Result<ReleaseInspection,String>{
+    use sha2::{Sha256,Digest};
+    const MAX:u64=64*1024*1024;
+    let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
+        let u=attempt.url();
+        if attempt.previous().len()<4&&u.scheme()=="https"&&matches!(u.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))&&u.port().is_none()&&u.username().is_empty()&&u.password().is_none(){attempt.follow()}else{attempt.stop()}
+    })).build().map_err(|e|e.to_string())?;
+    let mut inspected=Vec::new();let mut warnings=Vec::new();let mut count=0;let mut budget=0u64;
+    for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")){
+        if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
+        count+=1;budget=budget.saturating_add(a.size);
+        let result:Result<InspectedAsset,String>=async{
+            let url=validate_asset_url(k,tag,a)?;
+            let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
+            if !r.status().is_success(){return Err(format!("Asset HTTP {}",r.status()))}
+            let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX as usize||b.len()+chunk.len()>a.size as usize{return Err("Asset exceeds declared size or inspection limit".into())}b.extend_from_slice(&chunk);}
+            if b.len() as u64!=a.size{return Err("Asset size mismatch".into())}
+            let digest=format!("{:x}",Sha256::digest(&b));
+            let verified=if let Some(expected)=&a.digest{if expected.to_ascii_lowercase()!=format!("sha256:{digest}"){return Err("Publisher asset digest mismatch or unsupported digest".into())}true}else{false};
+            let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect(&b)).await.map_err(|e|e.to_string())??;
+            Ok(InspectedAsset{asset:a.name.clone(),tag:tag.to_owned(),asset_sha256:digest,publisher_digest_verified:verified,format:inspection.format,candidates:inspection.candidates,warnings:inspection.warnings})
+        }.await;
+        match result{Ok(a)=>inspected.push(a),Err(e)=>warnings.push(format!("{}: {e}",a.name))}
+    }
+    if count==0{warnings.push("No eligible ZIP assets found".into());}
+    let (preferred,issues)=preferred_candidates(&inspected);warnings.extend(issues);
+    if !warnings.is_empty(){warnings.push("Inspection incomplete or ambiguous; do not treat preferred candidates as an approved transfer plan.".into());}
+    Ok(ReleaseInspection{assets:inspected,preferred,warnings})
+}
+
+fn discover_packages_from_inspections(source:&mut Source){
+    if source.publisher_manifest||source.imported_snapshot{return}
+    let template=source.packages.first().cloned();
+    let mut found=std::collections::BTreeMap::<String,Package>::new();
+    let mut releases=source.discovery.as_ref().map(|d|d.releases.clone()).unwrap_or_default();
+    releases.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
+    for r in &releases{
+        let Some(cache)=source.inspections.get(&r.tag_name)else{continue};
+        if !cache.result.warnings.is_empty(){continue}
+        for p in &cache.result.preferred{
+            if !Relation::Text(p.id.clone()).validate()||p.id.chars().any(char::is_whitespace){continue}
+            let Some(c)=cache.result.assets.iter().find(|a|a.asset==p.asset).and_then(|a|a.candidates.iter().find(|c|c.path==p.path&&c.sha256==p.sha256))else{continue};
+            found.entry(c.id.clone()).or_insert_with(||Package{id:c.id.clone(),name:c.name.clone(),author:if c.authors.is_empty(){None}else{Some(c.authors.join(", "))},fork_by:template.as_ref().and_then(|p|p.fork_by.clone()),upstream_repository:template.as_ref().and_then(|p|p.upstream_repository.clone()),internal_id:Some(c.id.clone()),requires:vec![],conflicts:vec![],replaces:vec![],description:template.as_ref().and_then(|p|p.description.clone()),icon:None,tile:None,previews:vec![]});
+        }
+    }
+    if !found.is_empty(){
+        source.packages=found.into_values().take(256).collect();
+        if let Some(d)=&mut source.discovery{d.status="inspection_discovered".into();d.message="Packages recognized from published ZIP contents; older releases may need inspection. Signatures not verified.".into();}
+    }
+}
+async fn auto_inspect_unmanifested(source:&mut Source){
+    if source.publisher_manifest||source.imported_snapshot{return}
+    let mut releases=source.discovery.as_ref().map(|d|d.releases.clone()).unwrap_or_default();
+    releases.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
+    // One published release per channel, bounded by existing per-release budgets.
+    for prerelease in [false,true]{
+        let Some(r)=releases.iter().find(|r|r.prerelease==prerelease&&r.assets.iter().any(|a|a.name.to_ascii_lowercase().ends_with(".zip")))else{continue};
+        match inspect_assets(&source.key,&r.tag_name,&r.assets).await{
+            Ok(result)=>{source.inspections.insert(r.tag_name.clone(),CachedInspection{assets:r.assets.clone(),result});},
+            Err(e)=>{if let Some(d)=&mut source.discovery{d.warnings.push(format!("Automatic inspection {}: {e}",r.tag_name));}}
+        }
+    }
+    discover_packages_from_inspections(source);
+}

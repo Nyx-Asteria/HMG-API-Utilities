@@ -191,7 +191,7 @@ function mappedReleases(s,p){return orderedReleases(s).filter(r=>s.inspections?.
 function inspectedVersion(s,p){const r=preferredRelease(s,p);if(!r)return null;const candidates=inspectedCandidates(s,p,r.tag_name);const versions=[...new Set(candidates.map(x=>x.candidate.version))];return versions.length===1?versions[0]:null;}
 function preferredRelease(s,p){
  const preference=effectivePreference(s,p);
- if(preference==="commit")return s.commit_resolution?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.commit_resolution.tag)||null:null;
+ if(preference==="commit")return s.package_commit_resolutions?.[p.id]?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.package_commit_resolutions[p.id].tag)||null:null;
  return mappedReleases(s,p).find(r=>preference==="stable"?!r.prerelease:r.prerelease)||null;
 }
 function openPackageDetails(s,p){
@@ -203,7 +203,7 @@ function openPackageDetails(s,p){
  preference.value=s.preferences?.[p.id]||"inherit";prefLabel.append(preference);verLabel.append(versions);
  let current=s;
  const resolve=el("button","Resolve Latest by Commit");
- async function resolveCommit(){resolve.disabled=true;preference.disabled=true;msg.textContent="Resolving published tags and commit ancestry…";try{sources=await invoke("resolve_latest_by_commit",{key:s.key});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent=current.commit_resolution?.message||"No resolution result";}catch(e){msg.textContent=String(e);}finally{resolve.disabled=false;preference.disabled=false;}}
+ async function resolveCommit(){resolve.disabled=true;preference.disabled=true;msg.textContent="Resolving published tags and commit ancestry…";try{sources=await invoke("resolve_latest_by_commit",{key:s.key,packageId:p.id});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent=current.package_commit_resolutions?.[p.id]?.message||"No resolution result";}catch(e){msg.textContent=String(e);}finally{resolve.disabled=false;preference.disabled=false;}}
  resolve.onclick=resolveCommit;
  function populate(){
   resolve.hidden=effectivePreference(current,p)!=="commit";
@@ -230,12 +230,12 @@ function openPackageDetails(s,p){
  }
  preference.onchange=async()=>{
   const previous=current.preferences?.[p.id]||"inherit";preference.disabled=true;
-  try{sources=await invoke("set_package_preference",{key:s.key,packageId:p.id,preference:preference.value});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent="Preference saved";if(effectivePreference(current,p)==="commit"&&!current.commit_resolution)await resolveCommit();}
+  try{sources=await invoke("set_package_preference",{key:s.key,packageId:p.id,preference:preference.value});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent="Preference saved";if(effectivePreference(current,p)==="commit"&&!current.package_commit_resolutions?.[p.id])await resolveCommit();}
   catch(e){preference.value=previous;msg.textContent=String(e);}
   finally{preference.disabled=false;}
  };
  const close=el("button","Close");close.onclick=()=>d.close();
- d.append(artwork(p,"preview",s.key),el("p",p.description||"No description supplied"),...attribution(p),el("p","Source: "+s.key),...relationDetails(p),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.commit_resolution)resolveCommit();else msg.textContent=current.commit_resolution.message;}
+ d.append(artwork(p,"preview",s.key),el("p",p.description||"No description supplied"),...attribution(p),el("p","Source: "+s.key),...relationDetails(p),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.package_commit_resolutions?.[p.id])resolveCommit();else msg.textContent=current.package_commit_resolutions?.[p.id].message;}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
@@ -258,7 +258,7 @@ function selectionWarnings(s,p){
  function evaluate(x,range){return SparkVersions.satisfies(inspectedVersion(x.s,x.p)||preferredRelease(x.s,x.p)?.tag_name,range);}
  function scoped(owner,target,r){return SparkProvenance.scope({repository:owner.s.key},{repository:target.s.key},r);}
  function describe(r){return r.id+(r.version?" "+r.version:"")+(r.repository?" from "+r.repository:"")+(r.bundled?" in the same bundle":"");}
- for(const raw of p.requires||[]){
+ for(const raw of effectiveRelations(s,p,"requires")){
   const r=relationParts(raw),matches=chosen.filter(x=>identity(x)===r.id);
   if(!matches.length){out.push("Required package not selected: "+r.id+(r.version?" "+r.version:"")+" (USB not checked)");continue;}
   const eligible=matches.filter(x=>scoped({s,p},x,r)!==false);
@@ -269,12 +269,12 @@ function selectionWarnings(s,p){
   else out.push("Selected release tags do not meet requirement: "+describe(r)+" (provisional)");
  }
  function conflict(owner,other,raw){const r=relationParts(raw);if(r.id!==identity(other))return;const scope=scoped(owner,other,r),version=evaluate(other,r.version);if(scope===false||version===false)return;const result=scope===null||version===null?null:true;out.push((result===null?"Possible version-specific conflict: ":"Declared conflict: ")+owner.p.name+" / "+other.p.name+(r.version?" ("+r.version+"; release tag provisional)":""));}
- for(const other of chosen){if(other.s.key+"/"+other.p.id===k)continue;for(const raw of p.conflicts||[])conflict({s,p},other,raw);for(const raw of other.p.conflicts||[])conflict(other,{s,p},raw);}
+ for(const other of chosen){if(other.s.key+"/"+other.p.id===k)continue;for(const raw of effectiveRelations(s,p,"conflicts"))conflict({s,p},other,raw);for(const raw of effectiveRelations(other.s,other.p,"conflicts"))conflict(other,{s,p},raw);}
  // Only selected, uniquely identified dependencies create graph edges.
  const byId=new Map();for(const x of chosen){const id=identity(x);if(!byId.has(id))byId.set(id,[]);byId.get(id).push(x);}
  const visiting=new Set(),visited=new Set(),trail=[];
  function walk(x){const id=x.s.key+"/"+x.p.id;if(visiting.has(id)){const i=trail.findIndex(t=>t.key===id);return [...trail.slice(i).map(t=>t.name),x.p.name];}if(visited.has(id))return null;visiting.add(id);trail.push({key:id,name:x.p.name});
-  for(const raw of x.p.requires||[]){const r=relationParts(raw),targets=(byId.get(r.id)||[]).filter(t=>scoped(x,t,r)===true&&evaluate(t,r.version)!==false);if(targets.length===1){const cycle=walk(targets[0]);if(cycle)return cycle;}}
+  for(const raw of effectiveRelations(x.s,x.p,"requires")){const r=relationParts(raw),targets=(byId.get(r.id)||[]).filter(t=>scoped(x,t,r)===true&&evaluate(t,r.version)!==false);if(targets.length===1){const cycle=walk(targets[0]);if(cycle)return cycle;}}
   trail.pop();visiting.delete(id);visited.add(id);return null;
  }
  const cycle=walk({s,p});if(cycle)out.push("Declared dependency cycle: "+cycle.join(" → "));
@@ -287,4 +287,15 @@ async function inspectPublished(key,tag,button){
  for(const a of result.assets){d.append(el("h3",a.asset),el("p",a.format+" · "+(a.publisher_digest_verified?"Publisher asset digest matched":"No publisher digest supplied")));for(const c of a.candidates)d.append(el("p",c.name+" · "+c.version+" · "+c.id+" · "+c.path),el("p","SHA-256: "+c.sha256),...relationDetails(c));for(const w of a.warnings)d.append(el("p","⚠ "+w));}
  d.append(el("h3","Preferred equivalent distributions"));for(const c of result.preferred)d.append(el("p",c.id+" "+c.version+" → "+c.asset+" · "+c.path));for(const w of result.warnings)d.append(el("p","⚠ "+w));d.append(el("p","Results are structural inspection only; signatures and transfer eligibility are not verified."));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();
  }catch(e){const d=makeDialog("Inspection failed");d.append(el("p",String(e)));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();}finally{button.disabled=false;button.textContent=old;}
+}
+
+function effectiveRelations(s,p,key){
+ const declared=p[key]||[],release=preferredRelease(s,p);
+ if(!release)return declared;
+ const candidates=inspectedCandidates(s,p,release.tag_name);
+ const hashes=[...new Set(candidates.map(x=>x.candidate.sha256))];
+ if(hashes.length!==1)return declared;
+ const native=candidates[0].candidate[key]||[];
+ // Native constraints remain independent of Spark provenance constraints.
+ return [...new Map([...declared,...native].map(r=>[JSON.stringify(relationParts(r)),r])).values()];
 }
