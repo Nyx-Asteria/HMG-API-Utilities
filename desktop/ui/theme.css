@@ -109,3 +109,14 @@ footer{padding:10px 24px}
 .selection-toolbar{margin-top:16px;padding:10px 12px;border:1px solid var(--accent);background:var(--panel)}
 .selection-row{display:grid;grid-template-columns:76px minmax(0,1fr) auto;gap:16px;padding:16px;margin:12px 0;background:var(--panel);border:1px solid var(--line);align-items:start}
 .selection-row>.art-icon{width:76px;font-size:34px}.selection-info{min-width:0;overflow-wrap:anywhere}.selection-info select{max-width:100%;display:block;margin:8px 0}.selection-info p{margin:6px 0;font-size:13px}.selection-info>strong{font-size:17px}.selection-controls{display:flex;align-items:center}.selection-review-actions{margin:16px 0}.selection-state{color:var(--text)}
+
+/* Windows test pass 2: shared titlebar navigation and confirmation surfaces. */
+.window-left{display:flex;align-items:center;min-width:0;gap:16px}
+#window-back{display:grid;place-items:center;width:36px;height:36px;flex:none;padding:6px;border:0;background:transparent;border-radius:6px;color:var(--accent)}
+#window-back:hover{background:var(--selected)}
+#window-page-title{color:var(--text);font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-left:1px solid var(--line);padding-left:16px}
+.detail-page:focus{outline:none}.detail-page-heading{margin:0 0 20px}
+.detail-page.manifest-dialog .builder-fields{max-width:none;width:100%}
+.source-disabled{background:var(--bg);border-style:dashed}.source-disabled .source-identity,.source-disabled .source-arrow,.source-disabled .source-indicators{opacity:.52;filter:grayscale(1)}
+.spark-confirm{width:min(460px,90vw);border-radius:12px;box-shadow:0 16px 48px #0005;padding:24px}.spark-confirm h2{margin:0 0 12px;font-size:20px}.spark-confirm p{line-height:1.5}.confirm-actions{justify-content:flex-end;margin-top:24px}.confirm-danger{color:var(--text);border-color:#b94b50}.confirm-danger:hover{background:#a62c36;color:white}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}

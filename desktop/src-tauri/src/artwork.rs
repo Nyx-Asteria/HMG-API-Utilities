@@ -104,7 +104,7 @@ pub async fn load_artwork(app:tauri::AppHandle,store:tauri::State<'_,SourceStore
     }
     let fetch=async{
         let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
-        let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
+        let mut r=c.get(url).header(reqwest::header::CACHE_CONTROL,"no-cache").send().await.map_err(|e|e.to_string())?;
         if !r.status().is_success(){return Err(format!("Artwork HTTP {}",r.status()))}
         let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX_BYTES{return Err("Artwork exceeds 4 MiB".into())}b.extend_from_slice(&chunk);}
         let data=as_data(&b)?;
