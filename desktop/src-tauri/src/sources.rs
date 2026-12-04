@@ -32,6 +32,7 @@ pub struct Source {
     #[serde(default)] discovery: Option<Discovery>,
     #[serde(default)] preferences: std::collections::BTreeMap<String,String>,
     #[serde(default)] commit_resolution: Option<CommitResolution>,
+    #[serde(default)] default_branch: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State { sources: Vec<Source> }
@@ -49,7 +50,7 @@ fn save(path:&Path,state:&State)->Result<(),String>{
     f.write_all(&serde_json::to_vec_pretty(state).map_err(|e|e.to_string())?).and_then(|_|f.as_file().sync_all()).map_err(|e|e.to_string())?;
     f.persist(path).map_err(|e|e.to_string())?; Ok(())
 }
-fn key(input:&str)->Result<String,String>{
+pub(crate) fn key(input:&str)->Result<String,String>{
     let url=Url::parse(input.trim()).map_err(|_|"Enter a valid HTTPS GitHub repository URL")?;
     if url.scheme()!="https" || url.host_str()!=Some("github.com") || url.port().is_some() || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {return Err("Use a plain https://github.com/owner/repository URL".into())}
     let parts:Vec<_>=url.path().trim_end_matches('/').trim_start_matches('/').split('/').collect();
@@ -80,7 +81,7 @@ fn status_error(s:StatusCode)->String{
     match s.as_u16(){404=>"Repository unavailable or private".into(),403|429=>"GitHub access denied or API rate limited".into(),_=>format!("GitHub returned HTTP {s}")}
 }
 #[derive(Deserialize)]
-struct Repo { full_name:String, name:String, description:Option<String>, owner:Owner }
+struct Repo { full_name:String, name:String, description:Option<String>, owner:Owner, default_branch:String }
 #[derive(Deserialize)]
 struct Owner { login:String }
 async fn discover(k:&str)->Result<Source,String>{
@@ -90,7 +91,8 @@ async fn discover(k:&str)->Result<Source,String>{
     let meta:Repo=serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid repository metadata: {e}"))?;
     if meta.full_name.to_ascii_lowercase()!=k{return Err("Repository identity changed; add its current URL".into())}
     let r=c.get(format!("https://api.github.com/repos/{k}/contents/Spark-Manifest.json")).header("Accept","application/vnd.github.raw+json").send().await.map_err(|e|format!("Network failure: {e}"))?;
-    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None};
+    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None};
+    source.default_branch=Some(meta.default_branch.clone());
     if r.status()==StatusCode::NOT_FOUND{
         source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:Some(meta.owner.login),description:meta.description,icon:None,tile:None,previews:vec![]});
     }else{
@@ -123,7 +125,7 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Resu
     let result=discover(&k).await;
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let existing=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository no longer configured")?;
-    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.discovery=Some(inspect_releases_cached(&s,existing));existing.commit_resolution=None;existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;s.preferences=existing.preferences.clone();s.preferences.retain(|id,_|s.packages.iter().any(|p|&p.id==id));if let Some(d)=&s.discovery{if d.status=="release_error"{if let Some(old)=&existing.discovery{let mut cached=d.clone();cached.releases=old.releases.clone();cached.message=format!("{} — showing cached releases",cached.message);s.discovery=Some(cached);}}}*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
+    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.default_branch=s.default_branch.clone();existing.discovery=Some(inspect_releases_cached(&s,existing));existing.commit_resolution=None;existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;s.preferences=existing.preferences.clone();s.preferences.retain(|id,_|s.packages.iter().any(|p|&p.id==id));if let Some(d)=&s.discovery{if d.status=="release_error"{if let Some(old)=&existing.discovery{let mut cached=d.clone();cached.releases=old.releases.clone();cached.message=format!("{} — showing cached releases",cached.message);s.discovery=Some(cached);}}}*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
     save(&p,&state)?;Ok(state.sources)
 }
 #[tauri::command]
@@ -164,7 +166,7 @@ fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
         let (owner,name)=k.split_once('/').ok_or("Invalid repository")?;
         let name=name.to_owned();let owner=owner.to_owned();
         let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone().or_else(||Some(owner.clone()))}p}).collect();
-        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None});
+        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None});
     }
     Ok(out)
 }
@@ -274,7 +276,7 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
     if incoming.len()!=1||incoming[0].key!=key{return Err("Manifest must match the selected repository".into())}
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let old=state.sources.iter_mut().find(|s|s.key==key).ok_or("Unknown repository")?;
-    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();edited.preferences=old.preferences.clone();edited.preferences.retain(|id,_|edited.packages.iter().any(|p|&p.id==id));
+    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();edited.default_branch=old.default_branch.clone();edited.preferences=old.preferences.clone();edited.preferences.retain(|id,_|edited.packages.iter().any(|p|&p.id==id));
     edited.discovery=old.discovery.as_ref().map(|d|if d.status=="release_error"{d.clone()}else{classify(&edited,d.releases.clone())});
     edited.commit_resolution=None;edited.warning=Some("Local manifest overrides applied".into());*old=edited;
     save(&p,&state)?;Ok(state.sources)
@@ -390,3 +392,12 @@ mod commit_tests{
     }
     #[test]fn encoded_tag(){let u=api_path("a/b",&["commits","release/v1"]).unwrap();assert!(u.as_str().ends_with("/commits/release%2Fv1"));}
 }
+
+pub(crate) fn artwork_branch(store:&SourceStore,k:&str)->Result<Option<String>,String>{
+    let p=store.0.lock().map_err(|e|e.to_string())?;
+    let state=read(&p)?;
+    let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown artwork repository")?;
+    Ok(s.default_branch.clone())
+}
+
+pub(crate) fn repository_manifest_json(store:&SourceStore,k:&str)->Result<String,String>{let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;serde_json::to_string_pretty(&manifest_for(s)).map_err(|e|e.to_string())}
