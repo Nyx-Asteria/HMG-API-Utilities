@@ -48,26 +48,55 @@ function drawCatalog(){
   const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
   card.className="package-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
   check.onchange=()=>check.checked?selected.add(k):selected.delete(k);
-  title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p","Release discovery not implemented yet."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
+  title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p",s.discovery?.message||"Release discovery pending."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
   const visuals=el("div");visuals.className="package-art";
  for(const kind of ["icon","tile","preview"])visuals.append(artwork(p,kind));
  const info=el("div");info.className="package-info";info.append(title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));
  card.append(check,visuals,info);root.append(card);
  }
 }
+const expandedSources=new Set();
+function diagnosticIcon(type,label){
+ const node=el("span",type==="error"?"🛑":type==="warning"?"⚠":"ⓘ");
+ node.className="diagnostic-icon diagnostic-"+type;node.title=label;node.setAttribute("role","img");node.setAttribute("aria-label",label);return node;
+}
 function drawSources(){
  const root=$("source-list");root.replaceChildren();
+ const keys=new Set(sources.map(s=>s.key));for(const k of expandedSources)if(!keys.has(k))expandedSources.delete(k);
  if(!sources.length)root.append(el("p","No sources configured."));
  for(const s of sources){
   const row=el("article");row.className="source-card";
-  row.append(el("h2",s.name),el("p",s.key+" · "+s.packages.length+" packages · "+(s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
-  if(s.warning)row.append(el("p",s.warning));
+  const header=el("div");header.className="source-header";
+  const toggle=el("button");toggle.className="source-toggle";toggle.type="button";
+  const arrow=el("span","▸");arrow.className="source-arrow";arrow.setAttribute("aria-hidden","true");
+  const identity=el("span");identity.className="source-identity";
+  identity.append(el("strong",s.name),el("small",s.key+" · "+s.packages.length+" packages · "+(s.imported_snapshot?"Local/imported manifest":s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
+  const icons=el("span");icons.className="source-indicators";
+  const warnings=s.discovery?.warnings||[];
+  if(warnings.length||s.warning)icons.append(diagnosticIcon("warning","Warnings: "+[...warnings,...(s.warning?[s.warning]:[])].join("; ")));
+  if(s.discovery&&["format_unknown","no_releases","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
+  else if(!s.discovery||s.discovery.status==="mapping_pending")icons.append(diagnosticIcon("info",s.discovery?.message||"Discovery pending"));
+  toggle.append(arrow,identity,icons);
+  const edit=el("button","Edit"),remove=el("button","Remove");edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.className="source-remove";remove.onclick=()=>{if(window.confirm("Remove "+s.key+" from SPARK?"))sourceAction("change_source",{key:s.key,action:"remove"});};
+  header.append(toggle,edit,remove);row.append(header);
+  const body=el("div");body.className="source-diagnostics";
+  const bodyId="source-diagnostics-"+Array.from(s.key).map(c=>c.codePointAt(0).toString(16)).join("-");body.id=bodyId;toggle.setAttribute("aria-controls",bodyId);
+  function setExpanded(open){body.hidden=!open;toggle.setAttribute("aria-expanded",String(open));arrow.textContent=open?"▾":"▸";if(open)expandedSources.add(s.key);else expandedSources.delete(s.key);}
+  toggle.onclick=()=>setExpanded(body.hidden);
+  if(s.warning){const line=el("p");line.append(diagnosticIcon("warning","Source warning"),document.createTextNode(" "+s.warning));body.append(line);}
+  const heading=el("h3","Discovery diagnostics");body.append(heading);
+  if(s.discovery){
+   for(const warning of warnings){const line=el("p");line.append(diagnosticIcon("warning","Artwork warning"),document.createTextNode(" "+warning));body.append(line);}
+   const line=el("p");line.append(diagnosticIcon(["format_unknown","no_releases","no_assets","release_error"].includes(s.discovery.status)?"error":"info","Package discovery"),document.createTextNode(" "+s.discovery.message));body.append(line);
+  }else body.append(el("p","Release discovery pending — refresh this source."));
   const buttons=el("div");buttons.className="actions";
-  for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}],["Remove","change_source",{key:s.key,action:"remove"}]]){
+  for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}]]){
    const b=el("button",label);b.disabled=sourceBusy;b.onclick=()=>sourceAction(command,params);buttons.append(b);
-  }row.append(buttons);root.append(row);
+  }
+  const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);
+  body.append(buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);
  }
- $("add-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;drawCatalog();
+ $("add-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;for(const id of ["import-file","import-url","export-all"])$(id).disabled=sourceBusy||!sourceReady||(id==="export-all"&&!sources.length);drawCatalog();
 }
 async function sourceAction(command,params){
  if(sourceBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
@@ -78,3 +107,44 @@ async function sourceAction(command,params){
 $("source-form").addEventListener("submit",e=>{e.preventDefault();sourceAction("add_source",{url:$("source-url").value});});
 $("refresh-all").onclick=async()=>{if(sourceBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
 (async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
+
+function makeDialog(title){
+ const d=el("dialog");d.className="manifest-dialog";d.append(el("h2",title));document.body.append(d);d.addEventListener("close",()=>d.remove());return d;
+}
+function labelField(title,value,onChange){
+ const label=el("label",title),field=el("input");field.value=value||"";field.addEventListener("input",()=>onChange(field.value));label.append(field);return label;
+}
+async function openBuilder(key){
+ try{
+ const data=await invoke("export_manifest_data",{key:key??null});
+ const model=JSON.parse(data),d=makeDialog(key?"Manifest builder":"Export all manifests"),msg=el("p"),editor=el("textarea");
+ editor.rows=12;editor.value=JSON.stringify(model,null,2);editor.setAttribute("aria-label","Manifest JSON");
+ const fields=el("div");fields.className="builder-fields";
+ function sync(){editor.value=JSON.stringify(model,null,2);}
+ if(key){
+  d.append(el("p","Host artwork in your repository (assets/icon.png, assets/tile.png, assets/preview.png). Missing images use themed fallbacks."));
+  for(const p of model.packages){
+   const panel=el("div");panel.className="builder-package";const previews=el("div");previews.className="builder-art";
+   function draw(){previews.replaceChildren(...["icon","tile","preview"].map(k=>artwork(p,k)));sync();}
+   panel.append(el("h3",p.id),labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;sync();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;sync();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean);sync();}),previews);
+   fields.append(panel);draw();
+  }
+ }
+ const advanced=el("details");advanced.append(el("summary","Manifest JSON (editable)"),editor);d.append(fields,advanced,msg);
+ const actions=el("div");actions.className="actions";const close=el("button","Close"),save=el("button","Save JSON…");close.onclick=()=>d.close();
+ save.onclick=async()=>{save.disabled=true;try{const saved=await invoke("save_manifest_file",{data:editor.value});msg.textContent=saved?"Manifest saved":"Export canceled";}catch(e){msg.textContent=String(e);}finally{save.disabled=false;}};
+ editor.addEventListener("input",()=>{if(key){fields.hidden=true;msg.textContent="Editing raw JSON; form hidden to preserve your edits.";}});
+ actions.append(close,save);if(key){const apply=el("button","Apply locally");apply.onclick=async()=>{apply.disabled=true;try{sources=await invoke("apply_manifest_metadata",{key,data:editor.value});drawSources();msg.textContent="Local metadata applied; Package Hub updated.";}catch(e){msg.textContent=String(e);}finally{apply.disabled=false;}};actions.append(apply);}d.append(actions);d.showModal();
+ }catch(e){$("source-status").textContent=String(e);}
+}
+async function reviewImport(data){
+ const incoming=await invoke("preview_manifest",{data});const d=makeDialog("Review manifest import");
+ d.append(el("p","New sources will be disabled. Existing sources are not overwritten."));
+ for(const s of incoming)d.append(el("p",s.key+" · "+s.packages.length+" packages"+(sources.some(x=>x.key===s.key)?" · Already configured; skip":"")));
+ const msg=el("p"),actions=el("div"),cancel=el("button","Cancel"),add=el("button","Import");actions.className="actions";
+ cancel.onclick=()=>d.close();add.onclick=async()=>{add.disabled=true;try{sources=await invoke("import_manifest",{data});drawSources();d.close();$("source-status").textContent="Manifest imported; enable desired sources.";}catch(e){msg.textContent=String(e);add.disabled=false;}};
+ actions.append(cancel,add);d.append(msg,actions);d.showModal();
+}
+$("export-all").onclick=()=>openBuilder(null);
+$("import-file").onclick=async()=>{try{const data=await invoke("open_manifest_file");if(data)await reviewImport(data);}catch(e){$("source-status").textContent=String(e);}};
+$("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el("input"),msg=el("p"),b=el("button","Review"),cancel=el("button","Cancel");input.type="url";input.placeholder="https://…/Spark-Manifest.json";input.setAttribute("aria-label","Manifest URL");cancel.onclick=()=>d.close();b.onclick=async()=>{b.disabled=true;try{const data=await invoke("fetch_manifest_url",{url:input.value});d.close();await reviewImport(data);}catch(e){if(d.isConnected)msg.textContent=String(e);else $("source-status").textContent=String(e);b.disabled=false;}};d.append(input,msg,b,cancel);d.showModal();};
