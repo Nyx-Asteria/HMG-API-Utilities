@@ -52,7 +52,7 @@ fn standalone(bytes:&[u8],path:&str)->Result<Option<Candidate>,String>{
 }
 fn wrapper_path(name:&str)->bool{
     let p:Vec<_>=name.split('/').collect();
-    p.len()==3&&p[0].eq_ignore_ascii_case("HMGAPI")&&p[1].eq_ignore_ascii_case("updates")&&p[2].to_ascii_lowercase().ends_with(".zip")
+    (p.len()==3&&p[0].eq_ignore_ascii_case("HMGAPI")&&p[1].eq_ignore_ascii_case("updates")&&p[2].to_ascii_lowercase().ends_with(".zip")) || (p.len()==4&&p[0].eq_ignore_ascii_case("hmg-api")&&p[1].eq_ignore_ascii_case("app")&&p[2].eq_ignore_ascii_case("updates")&&p[3].to_ascii_lowercase().ends_with(".zip"))
 }
 pub(crate) fn inspect(bytes:&[u8])->Result<Inspection,String>{
     if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds 64 MiB inspection limit".into())}
@@ -87,6 +87,7 @@ mod tests{
  fn package()->Vec<u8>{zip(&[("mod.json",br#"{"id":"example","name":"Example","version":"1.0","hmgapi":">=1.0"}"#)])}
  #[test]fn standalone_recognition(){assert_eq!(inspect(&package()).unwrap().candidates[0].id,"example");}
  #[test]fn nested_preserves_digest(){let p=package();let w=zip(&[("HMGAPI/updates/example.zip",&p)]);let i=inspect(&w).unwrap();assert_eq!(i.candidates[0].sha256,format!("{:x}",Sha256::digest(&p)));}
+ #[test]fn legacy_wrapper(){let p=package();let w=zip(&[("hmg-api/app/updates/example.zip",&p)]);assert_eq!(inspect(&w).unwrap().candidates[0].sha256,format!("{:x}",Sha256::digest(&p)));}
  #[test]fn rejects_unsafe(){assert!(!safe_path("../x"));assert!(!safe_path("a\\x"));assert!(inspect(&zip(&[("../x",b"x")])).is_err());}
  #[test]fn unknown_zip(){assert!(inspect(&zip(&[("README.txt",b"hi")])).unwrap().candidates.is_empty());}
 }
