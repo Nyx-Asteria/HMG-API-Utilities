@@ -16,7 +16,7 @@ function navigate(page){
 async function change(key,value){
   if(!ready||busy)return;
   busy=true; const next={...state,[key]:value}; render();
-  try{await invoke("save_settings",{settings:next});state=next;$("status").textContent="Settings saved";}
+  try{await invoke("save_settings",{settings:next});state=next;$("status").textContent="Settings saved";drawCatalog();}
   catch(e){$("status").textContent="Settings not saved: "+String(e);}
   finally{busy=false;render();}
 }
@@ -48,10 +48,10 @@ function drawCatalog(){
   const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
   card.className="package-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
   check.onchange=()=>check.checked?selected.add(k):selected.delete(k);
-  title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p",s.discovery?.message||"Release discovery pending."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
+  title.onclick=()=>openPackageDetails(s,p);
   const visuals=el("div");visuals.className="package-art";
  for(const kind of ["icon","tile","preview"])visuals.append(artwork(p,kind));
- const info=el("div");info.className="package-info";info.append(title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));
+ const info=el("div");info.className="package-info";info.append(title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));const preferred=preferredRelease(s,p);info.append(el("p",preferred?preferred.tag_name:(effectivePreference(s,p)==="commit"?(s.commit_resolution?.message||"Commit resolution pending"):"No preferred release found")));
  card.append(check,visuals,info);root.append(card);
  }
 }
@@ -148,3 +148,50 @@ async function reviewImport(data){
 $("export-all").onclick=()=>openBuilder(null);
 $("import-file").onclick=async()=>{try{const data=await invoke("open_manifest_file");if(data)await reviewImport(data);}catch(e){$("source-status").textContent=String(e);}};
 $("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el("input"),msg=el("p"),b=el("button","Review"),cancel=el("button","Cancel");input.type="url";input.placeholder="https://…/Spark-Manifest.json";input.setAttribute("aria-label","Manifest URL");cancel.onclick=()=>d.close();b.onclick=async()=>{b.disabled=true;try{const data=await invoke("fetch_manifest_url",{url:input.value});d.close();await reviewImport(data);}catch(e){if(d.isConnected)msg.textContent=String(e);else $("source-status").textContent=String(e);b.disabled=false;}};d.append(input,msg,b,cancel);d.showModal();};
+
+function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_preference;}
+function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
+function preferredRelease(s,p){
+ const preference=effectivePreference(s,p);
+ if(preference==="commit")return s.commit_resolution?.status==="resolved"?orderedReleases(s).find(r=>r.tag_name===s.commit_resolution.tag)||null:null;
+ return orderedReleases(s).find(r=>preference==="stable"?!r.prerelease:r.prerelease)||null;
+}
+function openPackageDetails(s,p){
+ const d=makeDialog(p.name),msg=el("p"),preference=el("select"),versions=el("select"),details=el("div");
+ const prefLabel=el("label","Preferred release"),verLabel=el("label","Published release");
+ for(const [value,label] of [["inherit","Use global preference"],["stable","Latest stable"],["prerelease","Latest prerelease"],["commit","Latest by Commit"]]){
+  const o=el("option",label);o.value=value;preference.append(o);
+ }
+ preference.value=s.preferences?.[p.id]||"inherit";prefLabel.append(preference);verLabel.append(versions);
+ let current=s;
+ const resolve=el("button","Resolve Latest by Commit");
+ async function resolveCommit(){resolve.disabled=true;preference.disabled=true;msg.textContent="Resolving published tags and commit ancestry…";try{sources=await invoke("resolve_latest_by_commit",{key:s.key});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent=current.commit_resolution?.message||"No resolution result";}catch(e){msg.textContent=String(e);}finally{resolve.disabled=false;preference.disabled=false;}}
+ resolve.onclick=resolveCommit;
+ function populate(){
+  resolve.hidden=effectivePreference(current,p)!=="commit";
+  const releases=orderedReleases(current),preferred=preferredRelease(current,p);
+  versions.replaceChildren();
+  const placeholder=el("option",effectivePreference(current,p)==="commit"?"Choose a release to inspect":"No preferred release — select a release");placeholder.value="";versions.append(placeholder);
+  for(const [i,r] of releases.entries()){const o=el("option",r.tag_name+(r.prerelease?" · Prerelease":" · Stable")+(r===preferred||r.tag_name===preferred?.tag_name?" · Preferred":""));o.value=String(i);versions.append(o);}
+  const index=releases.findIndex(r=>r.tag_name===preferred?.tag_name);versions.value=index<0?"":String(index);
+  function show(){
+   details.replaceChildren();
+   if(versions.value===""){details.append(el("p",current.discovery?.message||"Refresh repository to discover releases."));return;}
+   const r=releases[Number(versions.value)];if(!r)return;
+   details.append(el("h3",r.name||r.tag_name),el("p",(r.published_at||"Publication date unavailable")+(r.prerelease?" · Prerelease":" · Stable")),el("h3","Changelog"));
+   const notes=el("pre",r.body||"No changelog supplied.");notes.className="release-notes";details.append(notes,el("h3","Published assets"));
+   if(!r.assets.length)details.append(el("p","No downloadable assets in this release."));
+   for(const asset of r.assets){const line=el("p",asset.name+" · "+asset.size.toLocaleString()+" bytes"+(asset.digest?" · Publisher digest available":""));details.append(line);}
+   details.append(el("p","Repository-level release metadata only. Package-specific asset mappings and archive validation are pending; no download is enabled."));
+  }
+  versions.onchange=show;show();
+ }
+ preference.onchange=async()=>{
+  const previous=current.preferences?.[p.id]||"inherit";preference.disabled=true;
+  try{sources=await invoke("set_package_preference",{key:s.key,packageId:p.id,preference:preference.value});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent="Preference saved";if(effectivePreference(current,p)==="commit"&&!current.commit_resolution)await resolveCommit();}
+  catch(e){preference.value=previous;msg.textContent=String(e);}
+  finally{preference.disabled=false;}
+ };
+ const close=el("button","Close");close.onclick=()=>d.close();
+ d.append(artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.commit_resolution)resolveCommit();else msg.textContent=current.commit_resolution.message;}
+}

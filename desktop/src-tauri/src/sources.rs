@@ -30,6 +30,8 @@ pub struct Source {
     warning: Option<String>,
     #[serde(default)] imported_snapshot: bool,
     #[serde(default)] discovery: Option<Discovery>,
+    #[serde(default)] preferences: std::collections::BTreeMap<String,String>,
+    #[serde(default)] commit_resolution: Option<CommitResolution>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State { sources: Vec<Source> }
@@ -88,7 +90,7 @@ async fn discover(k:&str)->Result<Source,String>{
     let meta:Repo=serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid repository metadata: {e}"))?;
     if meta.full_name.to_ascii_lowercase()!=k{return Err("Repository identity changed; add its current URL".into())}
     let r=c.get(format!("https://api.github.com/repos/{k}/contents/Spark-Manifest.json")).header("Accept","application/vnd.github.raw+json").send().await.map_err(|e|format!("Network failure: {e}"))?;
-    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None};
+    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None};
     if r.status()==StatusCode::NOT_FOUND{
         source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:Some(meta.owner.login),description:meta.description,icon:None,tile:None,previews:vec![]});
     }else{
@@ -121,7 +123,7 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Resu
     let result=discover(&k).await;
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let existing=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository no longer configured")?;
-    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.discovery=Some(inspect_releases_cached(&s,existing));existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
+    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.discovery=Some(inspect_releases_cached(&s,existing));existing.commit_resolution=None;existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;s.preferences=existing.preferences.clone();s.preferences.retain(|id,_|s.packages.iter().any(|p|&p.id==id));if let Some(d)=&s.discovery{if d.status=="release_error"{if let Some(old)=&existing.discovery{let mut cached=d.clone();cached.releases=old.releases.clone();cached.message=format!("{} — showing cached releases",cached.message);s.discovery=Some(cached);}}}*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
     save(&p,&state)?;Ok(state.sources)
 }
 #[tauri::command]
@@ -162,7 +164,7 @@ fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
         let (owner,name)=k.split_once('/').ok_or("Invalid repository")?;
         let name=name.to_owned();let owner=owner.to_owned();
         let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone().or_else(||Some(owner.clone()))}p}).collect();
-        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None});
+        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None});
     }
     Ok(out)
 }
@@ -272,9 +274,9 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
     if incoming.len()!=1||incoming[0].key!=key{return Err("Manifest must match the selected repository".into())}
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let old=state.sources.iter_mut().find(|s|s.key==key).ok_or("Unknown repository")?;
-    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();
+    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();edited.preferences=old.preferences.clone();edited.preferences.retain(|id,_|edited.packages.iter().any(|p|&p.id==id));
     edited.discovery=old.discovery.as_ref().map(|d|if d.status=="release_error"{d.clone()}else{classify(&edited,d.releases.clone())});
-    edited.warning=Some("Local manifest overrides applied".into());*old=edited;
+    edited.commit_resolution=None;edited.warning=Some("Local manifest overrides applied".into());*old=edited;
     save(&p,&state)?;Ok(state.sources)
 }
 #[cfg(test)]
@@ -286,4 +288,105 @@ mod discovery_tests {
         let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"unknown.zip".into(),size:10,digest:None}]};
         assert_eq!(classify(&s,vec![r]).status,"format_unknown");
     }
+}
+
+#[tauri::command]
+pub fn set_package_preference(store:tauri::State<'_,SourceStore>,key:String,package_id:String,preference:String)->Result<Vec<Source>,String>{
+    if !["inherit","stable","prerelease","commit"].contains(&preference.as_str()){return Err("Unknown release preference".into())}
+    let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
+    let s=state.sources.iter_mut().find(|s|s.key==key).ok_or("Unknown repository")?;
+    if !s.packages.iter().any(|p|p.id==package_id){return Err("Unknown package".into())}
+    if preference=="inherit"{s.preferences.remove(&package_id);}else{s.preferences.insert(package_id,preference);}
+    save(&p,&state)?;Ok(state.sources)
+}
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct CommitResolution{status:String,message:String,tag:Option<String>,candidates:Vec<String>}
+#[derive(Clone,Debug)]
+struct Candidate{tag:String,sha:String,prerelease:bool,published:String}
+#[derive(Deserialize)]
+struct CommitRef{sha:String}
+#[derive(Deserialize)]
+struct Comparison{status:String}
+async fn github_json<T:serde::de::DeserializeOwned>(c:&Client,url:Url)->Result<T,String>{
+    let r=c.get(url).send().await.map_err(|e|format!("Network failure: {e}"))?;
+    if !r.status().is_success(){return Err(status_error(r.status()))}
+    serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid GitHub response: {e}"))
+}
+fn api_path(k:&str,parts:&[&str])->Result<Url,String>{
+    let mut u=Url::parse(&format!("https://api.github.com/repos/{k}/")).map_err(|e|e.to_string())?;
+    {let mut p=u.path_segments_mut().map_err(|_|"Invalid GitHub URL")?;p.pop_if_empty();for s in parts{p.push(s);}}
+    Ok(u)
+}
+fn collapse_same_commit(mut candidates:Vec<Candidate>)->Vec<Candidate>{
+    // Stable beats prerelease at identical SHA; publication date only breaks same-channel ties.
+    candidates.sort_by(|a,b|a.prerelease.cmp(&b.prerelease).then_with(||b.published.cmp(&a.published)).then_with(||a.tag.cmp(&b.tag)));
+    let mut seen=HashSet::new();candidates.retain(|c|seen.insert(c.sha.clone()));candidates
+}
+async fn resolve_commits(k:&str)->Result<CommitResolution,String>{
+    let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
+    // Do not claim a complete result if the bounded history is exceeded.
+    let mut releases=Vec::new();
+    for page in 1..=4{
+        let mut u=api_path(k,&["releases"])?;u.query_pairs_mut().append_pair("per_page","25").append_pair("page",&page.to_string());
+        let batch:Vec<Release>=github_json(&c,u).await?;let done=batch.len()<25;
+        releases.extend(batch.into_iter().filter(|r|!r.draft));
+        if done{break}
+        if page==4{return Err("Release history exceeds the initial 100-entry resolution limit".into())}
+    }
+    if releases.is_empty(){return Ok(CommitResolution{status:"empty".into(),message:"No published releases".into(),tag:None,candidates:vec![]})}
+    if releases.len()>30{return Err("More than 30 published candidates; resolution deferred to avoid exhausting the API quota".into())}
+    let mut candidates=Vec::new();
+    for r in releases{
+        // GitHub commits/{ref} resolves both lightweight and annotated tags.
+        let commit:CommitRef=github_json(&c,api_path(k,&["commits",&r.tag_name])?).await?;
+        if commit.sha.len()!=40||!commit.sha.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid commit SHA returned by GitHub".into())}
+        candidates.push(Candidate{tag:r.tag_name,sha:commit.sha,prerelease:r.prerelease,published:r.published_at.unwrap_or_default()});
+    }
+    let candidates=collapse_same_commit(candidates);
+    // Maintain all maximal candidates. A descendant removes its ancestors;
+    // a dominated candidate cannot dominate any other maximal candidate.
+    let mut maxima:Vec<Candidate>=Vec::new();let mut comparisons=0;
+    for candidate in candidates{
+        let mut dominated=false;let mut remove=Vec::new();
+        for (i,m) in maxima.iter().enumerate(){
+            comparisons+=1;if comparisons>40{return Err("Commit comparison budget exceeded; choose a release manually".into())}
+            let pair=format!("{}...{}",m.sha,candidate.sha);
+            let comparison:Comparison=github_json(&c,api_path(k,&["compare",&pair])?).await?;
+            match comparison.status.as_str(){
+                "ahead"=>remove.push(i),
+                "behind"=>{dominated=true;break},
+                "diverged"=>{},
+                "identical"=>{return Err("Unexpected identical comparison for distinct SHAs".into())},
+                _=>return Err("Unknown commit comparison status".into())
+            }
+        }
+        if !dominated{for i in remove.into_iter().rev(){maxima.remove(i);}maxima.push(candidate);}
+    }
+    let tags:Vec<_>=maxima.iter().map(|x|x.tag.clone()).collect();
+    if maxima.len()==1{Ok(CommitResolution{status:"resolved".into(),message:"Latest by Commit resolved using published tag ancestry".into(),tag:tags.first().cloned(),candidates:tags})}
+    else{Ok(CommitResolution{status:"diverged".into(),message:format!("Published histories diverge: {}. Select a release manually.",tags.join(", ")),tag:None,candidates:tags})}
+}
+#[tauri::command]
+pub async fn resolve_latest_by_commit(store:tauri::State<'_,SourceStore>,key:String)->Result<Vec<Source>,String>{
+    let k=self::key(&format!("https://github.com/{key}"))?;
+    {let p=store.0.lock().map_err(|e|e.to_string())?;if !read(&p)?.sources.iter().any(|s|s.key==k){return Err("Unknown repository".into())}}
+    let resolution=match resolve_commits(&k).await{Ok(r)=>r,Err(e)=>CommitResolution{status:"error".into(),message:format!("Commit resolution failed: {e}"),tag:None,candidates:vec![]}};
+    let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
+    let s=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository no longer configured")?;
+    // A resolved tag outside the cached release browser cannot be selected safely.
+    let resolution=if resolution.tag.as_ref().is_some_and(|t|!s.discovery.as_ref().is_some_and(|d|d.releases.iter().any(|r|&r.tag_name==t))){
+        CommitResolution{status:"error".into(),message:"Resolved release is outside cached history; refresh repository before selecting".into(),tag:None,candidates:resolution.candidates}
+    }else{resolution};
+    s.commit_resolution=Some(resolution);save(&p,&state)?;Ok(state.sources)
+}
+#[cfg(test)]
+mod commit_tests{
+    use super::*;
+    #[test]fn same_commit_prefers_stable(){
+        let a=Candidate{tag:"rc".into(),sha:"same".into(),prerelease:true,published:"2026-12-04".into()};
+        let b=Candidate{tag:"stable".into(),sha:"same".into(),prerelease:false,published:"2026-12-01".into()};
+        assert_eq!(collapse_same_commit(vec![a,b])[0].tag,"stable");
+    }
+    #[test]fn encoded_tag(){let u=api_path("a/b",&["commits","release/v1"]).unwrap();assert!(u.as_str().ends_with("/commits/release%2Fv1"));}
 }
