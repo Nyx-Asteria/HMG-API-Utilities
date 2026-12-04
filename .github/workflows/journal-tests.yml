@@ -6,6 +6,7 @@ on:
       - 'desktop/src-tauri/src/transaction.rs'
       - 'desktop/src-tauri/src/transaction_journal.rs'
       - 'desktop/src-tauri/src/publication.rs'
+      - 'desktop/src-tauri/src/install_transaction.rs'
       - 'desktop/transaction-tests/**'
       - '.github/workflows/journal-tests.yml'
   workflow_dispatch:

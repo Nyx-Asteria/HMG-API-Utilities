@@ -6,3 +6,6 @@ mod transaction_journal;
 
 #[path = "../../src-tauri/src/publication.rs"]
 mod publication;
+
+#[path = "../../src-tauri/src/install_transaction.rs"]
+mod install_transaction;

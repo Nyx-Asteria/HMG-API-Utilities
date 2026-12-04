@@ -17,7 +17,7 @@ fn plain(m:&fs::Metadata)->bool{
  }
  true
 }
-fn directory(p:&Path)->Result<(),String>{
+pub(crate) fn directory(p:&Path)->Result<(),String>{
  let m=fs::symlink_metadata(p).map_err(|e|e.to_string())?;
  if !m.is_dir()||!plain(&m){return Err("Not a normal transaction directory".into())}
  Ok(())
@@ -31,7 +31,7 @@ fn vacant(dir:&Path,name:&str)->Result<(),String>{
  }
  Ok(())
 }
-fn observe(path:&Path,hash:&str,size:u64)->Observed{
+pub(crate) fn observe(path:&Path,hash:&str,size:u64)->Observed{
  let m=match fs::symlink_metadata(path){
   Ok(m)=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Observed::Missing,Err(_)=>return Observed::Unreadable
  };
@@ -131,7 +131,7 @@ pub(crate) fn publish_initial_inventory(j:&Journal,stage:&Path,updates:&Path,roo
 // no-clobber rename. The brief missing-inventory state is recoverable ONLY
 // with the exact original backup and local intent/payload. No auto-delete.
 // Caller must ensure exclusive directory/volume ownership and validate schema.
-fn inventory_path(root:&Path)->Result<Option<std::path::PathBuf>,String>{
+pub(crate) fn inventory_path(root:&Path)->Result<Option<std::path::PathBuf>,String>{
  directory(root)?;
  let mut found=None;
  for e in fs::read_dir(root).map_err(|e|e.to_string())?{
@@ -143,7 +143,7 @@ fn inventory_path(root:&Path)->Result<Option<std::path::PathBuf>,String>{
  }
  Ok(found)
 }
-fn verify_finals(j:&Journal,updates:&Path)->Result<(),String>{
+pub(crate) fn verify_finals(j:&Journal,updates:&Path)->Result<(),String>{
  directory(updates)?;
  for e in &j.entries{
   if observe(&updates.join(&e.filename),&e.sha256,e.bytes)!=Observed::Exact{
