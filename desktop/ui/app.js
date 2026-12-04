@@ -55,18 +55,46 @@ function drawCatalog(){
  card.append(check,visuals,info);root.append(card);
  }
 }
+const expandedSources=new Set();
+function diagnosticIcon(type,label){
+ const node=el("span",type==="error"?"🛑":type==="warning"?"⚠":"ⓘ");
+ node.className="diagnostic-icon diagnostic-"+type;node.title=label;node.setAttribute("role","img");node.setAttribute("aria-label",label);return node;
+}
 function drawSources(){
  const root=$("source-list");root.replaceChildren();
+ const keys=new Set(sources.map(s=>s.key));for(const k of expandedSources)if(!keys.has(k))expandedSources.delete(k);
  if(!sources.length)root.append(el("p","No sources configured."));
  for(const s of sources){
   const row=el("article");row.className="source-card";
-  row.append(el("h2",s.name),el("p",s.key+" · "+s.packages.length+" packages · "+(s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
-  if(s.warning)row.append(el("p",s.warning));
-  if(s.discovery){row.append(el("p",s.discovery.message));for(const warning of s.discovery.warnings)row.append(el("p",warning));}else row.append(el("p","Release discovery pending — refresh this source."));
+  const header=el("div");header.className="source-header";
+  const toggle=el("button");toggle.className="source-toggle";toggle.type="button";
+  const arrow=el("span","▸");arrow.className="source-arrow";arrow.setAttribute("aria-hidden","true");
+  const identity=el("span");identity.className="source-identity";
+  identity.append(el("strong",s.name),el("small",s.key+" · "+s.packages.length+" packages · "+(s.imported_snapshot?"Local/imported manifest":s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
+  const icons=el("span");icons.className="source-indicators";
+  const warnings=s.discovery?.warnings||[];
+  if(warnings.length||s.warning)icons.append(diagnosticIcon("warning","Warnings: "+[...warnings,...(s.warning?[s.warning]:[])].join("; ")));
+  if(s.discovery&&["format_unknown","no_releases","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
+  else if(!s.discovery||s.discovery.status==="mapping_pending")icons.append(diagnosticIcon("info",s.discovery?.message||"Discovery pending"));
+  toggle.append(arrow,identity,icons);
+  const edit=el("button","Edit"),remove=el("button","Remove");edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.className="source-remove";remove.onclick=()=>{if(window.confirm("Remove "+s.key+" from SPARK?"))sourceAction("change_source",{key:s.key,action:"remove"});};
+  header.append(toggle,edit,remove);row.append(header);
+  const body=el("div");body.className="source-diagnostics";
+  const bodyId="source-diagnostics-"+Array.from(s.key).map(c=>c.codePointAt(0).toString(16)).join("-");body.id=bodyId;toggle.setAttribute("aria-controls",bodyId);
+  function setExpanded(open){body.hidden=!open;toggle.setAttribute("aria-expanded",String(open));arrow.textContent=open?"▾":"▸";if(open)expandedSources.add(s.key);else expandedSources.delete(s.key);}
+  toggle.onclick=()=>setExpanded(body.hidden);
+  if(s.warning){const line=el("p");line.append(diagnosticIcon("warning","Source warning"),document.createTextNode(" "+s.warning));body.append(line);}
+  const heading=el("h3","Discovery diagnostics");body.append(heading);
+  if(s.discovery){
+   for(const warning of warnings){const line=el("p");line.append(diagnosticIcon("warning","Artwork warning"),document.createTextNode(" "+warning));body.append(line);}
+   const line=el("p");line.append(diagnosticIcon(["format_unknown","no_releases","no_assets","release_error"].includes(s.discovery.status)?"error":"info","Package discovery"),document.createTextNode(" "+s.discovery.message));body.append(line);
+  }else body.append(el("p","Release discovery pending — refresh this source."));
   const buttons=el("div");buttons.className="actions";
-  for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}],["Remove","change_source",{key:s.key,action:"remove"}]]){
+  for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}]]){
    const b=el("button",label);b.disabled=sourceBusy;b.onclick=()=>sourceAction(command,params);buttons.append(b);
-  }const exportBtn=el("button","Build / export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);row.append(buttons);root.append(row);
+  }
+  const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);
+  body.append(buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);
  }
  $("add-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;for(const id of ["import-file","import-url","export-all"])$(id).disabled=sourceBusy||!sourceReady||(id==="export-all"&&!sources.length);drawCatalog();
 }
