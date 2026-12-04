@@ -13,6 +13,7 @@ mod dependency_review;
 mod version_match;
 mod staging;
 mod transaction;
+mod transaction_journal;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
