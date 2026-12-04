@@ -118,7 +118,6 @@ async fn discover(k:&str)->Result<Source,String>{
         source.packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone();}if p.description.is_none(){p.description=meta.description.clone();}p}).collect();
     }
     source.discovery=Some(inspect_releases(&c,k,&source).await);
-    auto_inspect_unmanifested(&mut source).await;
     Ok(source)
 }
 #[tauri::command]
@@ -129,7 +128,8 @@ pub fn list_sources(store:tauri::State<'_,SourceStore>)->Result<Vec<Source>,Stri
 pub async fn add_source(store:tauri::State<'_,SourceStore>,url:String)->Result<Vec<Source>,String>{
     let k=key(&url)?;
     {let p=store.0.lock().map_err(|e|e.to_string())?;if read(&p)?.sources.iter().any(|s|s.key==k){return Err("Repository already added".into())}}
-    let source=discover(&k).await?;
+    let mut source=discover(&k).await?;
+    auto_inspect_latest(&mut source).await;
     let p=store.0.lock().map_err(|e|e.to_string())?;
     let mut state=read(&p)?;
     if state.sources.iter().any(|s|s.key==k){return Err("Repository already added".into())}
@@ -138,10 +138,37 @@ pub async fn add_source(store:tauri::State<'_,SourceStore>,url:String)->Result<V
 #[tauri::command]
 pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Result<Vec<Source>,String>{
     let k=self::key(&format!("https://github.com/{key}"))?;
-    let result=discover(&k).await;
+    let old={
+        let p=store.0.lock().map_err(|e|e.to_string())?;
+        read(&p)?.sources.into_iter().find(|s|s.key==k).ok_or("Repository no longer configured")?
+    };
+    let next=match discover(&k).await{
+        Err(e)=>{let mut s=old.clone();s.warning=Some(format!("Cached metadata — {e}"));s.commit_resolution=None;s.package_commit_resolutions.clear();s},
+        Ok(mut fresh)=>{
+            if fresh.discovery.as_ref().is_some_and(|d|d.status=="release_error"){
+                let mut s=old.clone();let message=fresh.discovery.as_ref().unwrap().message.clone();
+                s.warning=Some(format!("{message} — cached metadata retained"));
+                if let Some(d)=&mut s.discovery{d.status="release_error".into();d.message=message;}
+                s.commit_resolution=None;s.package_commit_resolutions.clear();s
+            }else{
+                if old.imported_snapshot{
+                    let discovery=inspect_releases_cached(&fresh,&old);
+                    let branch=fresh.default_branch.clone();fresh=old.clone();fresh.default_branch=branch;fresh.discovery=Some(discovery);
+                    fresh.warning=Some("Repository reachable; imported metadata preserved".into());
+                }
+                fresh.enabled=old.enabled;fresh.preferences=old.preferences.clone();
+                fresh.inspections.clear();fresh.commit_resolution=None;fresh.package_commit_resolutions.clear();
+                retain_matching_inspections(&mut fresh,&old);
+                auto_inspect_latest(&mut fresh).await;
+                fresh.preferences.retain(|id,_|fresh.packages.iter().any(|p|&p.id==id));
+                fresh
+            }
+        }
+    };
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let existing=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository no longer configured")?;
-    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.default_branch=s.default_branch.clone();existing.discovery=Some(inspect_releases_cached(&s,existing));existing.inspections.clear();existing.commit_resolution=None;existing.package_commit_resolutions.clear();existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;s.preferences=existing.preferences.clone();s.preferences.retain(|id,_|s.packages.iter().any(|p|&p.id==id));if let Some(d)=&s.discovery{if d.status=="release_error"{if let Some(old)=&existing.discovery{let mut cached=d.clone();cached.releases=old.releases.clone();cached.message=format!("{} — showing cached releases",cached.message);s.discovery=Some(cached);}}}*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
+    if serde_json::to_vec(existing).map_err(|e|e.to_string())?!=serde_json::to_vec(&old).map_err(|e|e.to_string())?{return Err("Repository changed during refresh; retry".into())}
+    *existing=next;
     save(&p,&state)?;Ok(state.sources)
 }
 #[tauri::command]
@@ -307,6 +334,7 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
         if d.status=="release_error"{next.status=d.status.clone();next.message=d.message.clone();}
         next
     });
+    edited.inspections.clear();retain_matching_inspections(&mut edited,old);
     edited.commit_resolution=None;edited.warning=Some("Local manifest overrides applied".into());*old=edited;
     save(&p,&state)?;Ok(state.sources)
 }
@@ -412,7 +440,8 @@ fn package_release_scope(s:&Source,package_id:&str)->Result<(HashSet<String>,Has
     for r in &d.releases{
         let mappings:Vec<_>=d.mappings.iter().filter(|m|m.tag==r.tag_name&&m.package==p.id).collect();
         if let Some(cache)=s.inspections.get(&r.tag_name){
-            if !cache.result.warnings.is_empty(){unknown.push(r.tag_name.clone());continue}
+            if (s.publisher_manifest||s.imported_snapshot)&&mappings.is_empty(){known.insert(r.tag_name.clone());continue}
+            if !cache_matches(s,r,cache)||!cache.result.warnings.is_empty(){unknown.push(r.tag_name.clone());continue}
             let matched=cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)&&(!(s.publisher_manifest||s.imported_snapshot)||mappings.iter().any(|m|m.asset==a.asset&&m.member.as_deref().unwrap_or("(archive root)")==c.path))));
             if matched{allowed.insert(r.tag_name.clone());}
             known.insert(r.tag_name.clone());
@@ -456,7 +485,7 @@ pub(crate) fn artwork_branch(store:&SourceStore,k:&str)->Result<Option<String>,S
 
 pub(crate) fn repository_manifest_json(store:&SourceStore,k:&str)->Result<String,String>{let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;serde_json::to_string_pretty(&manifest_for(s)).map_err(|e|e.to_string())}
 
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 struct AssetMapping{tag:String,asset:String,package:String,format:String,member:Option<String>}
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -557,13 +586,14 @@ fn validate_asset_url(k:&str,tag:&str,asset:&Asset)->Result<Url,String>{
 #[tauri::command]
 pub async fn inspect_release_assets(store:tauri::State<'_,SourceStore>,key:String,tag:String)->Result<ReleaseInspection,String>{
     let k=self::key(&format!("https://github.com/{key}"))?;
-    let assets={let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;let r=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag&&!r.draft)).ok_or("Unknown published release")?;r.assets.clone()};
-    let result=inspect_assets(&k,&tag,&assets).await?;
+    let (assets,scope)={let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;let r=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag&&!r.draft)).ok_or("Unknown published release")?;(r.assets.clone(),inspection_scope(s,&tag))};
+    if scope.as_ref().is_some_and(|m|m.is_empty()){return Err("No declared package assets for this release".into())}
+    let result=inspect_assets(&k,&tag,&assets,scope.as_deref()).await?;
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let s=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository removed during inspection")?;
     let current=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag)).ok_or("Release removed during inspection")?;
-    if current.assets!=assets{return Err("Release assets changed during inspection; retry after refresh".into())}
-    s.inspections.insert(tag.clone(),CachedInspection{assets,result:result.clone()});
+    if current.assets!=assets||inspection_scope(s,&tag)!=scope{return Err("Release assets or mappings changed during inspection; retry after refresh".into())}
+    s.inspections.insert(tag.clone(),CachedInspection{assets,scope,result:result.clone()});
     while s.inspections.len()>30{let victim=s.inspections.keys().find(|x|*x!=&tag).cloned();if let Some(v)=victim{s.inspections.remove(&v);}else{break}}
     discover_packages_from_inspections(s);
     s.package_commit_resolutions.clear();
@@ -576,9 +606,31 @@ mod release_inspection_tests{
 }
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
-struct CachedInspection{assets:Vec<Asset>,result:ReleaseInspection}
+struct CachedInspection{
+    assets:Vec<Asset>,
+    // None = unmanifested discovery. Legacy manifest caches must be reinspected.
+    #[serde(default)] scope:Option<Vec<AssetMapping>>,
+    result:ReleaseInspection
+}
+fn inspection_scope(s:&Source,tag:&str)->Option<Vec<AssetMapping>>{
+    if !(s.publisher_manifest||s.imported_snapshot){return None}
+    let mut mappings:Vec<_>=s.discovery.as_ref().into_iter().flat_map(|d|d.mappings.iter()).filter(|m|m.tag==tag).cloned().collect();
+    mappings.sort_by(|a,b|a.asset.cmp(&b.asset).then(a.package.cmp(&b.package)).then(a.member.cmp(&b.member)));
+    Some(mappings)
+}
+fn cache_matches(s:&Source,r:&Release,c:&CachedInspection)->bool{
+    c.assets==r.assets&&c.scope==inspection_scope(s,&r.tag_name)
+}
+fn retain_matching_inspections(s:&mut Source,old:&Source){
+    let releases=s.discovery.as_ref().map(|d|d.releases.clone()).unwrap_or_default();
+    for r in releases{
+        if let Some(c)=old.inspections.get(&r.tag_name){
+            if cache_matches(s,&r,c)&&c.result.warnings.is_empty(){s.inspections.insert(r.tag_name.clone(),c.clone());}
+        }
+    }
+}
 
-async fn inspect_assets(k:&str,tag:&str,assets:&[Asset])->Result<ReleaseInspection,String>{
+async fn inspect_assets(k:&str,tag:&str,assets:&[Asset],scope:Option<&[AssetMapping]>)->Result<ReleaseInspection,String>{
     use sha2::{Sha256,Digest};
     const MAX:u64=64*1024*1024;
     let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
@@ -586,7 +638,8 @@ async fn inspect_assets(k:&str,tag:&str,assets:&[Asset])->Result<ReleaseInspecti
         if attempt.previous().len()<4&&u.scheme()=="https"&&matches!(u.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))&&u.port().is_none()&&u.username().is_empty()&&u.password().is_none(){attempt.follow()}else{attempt.stop()}
     })).build().map_err(|e|e.to_string())?;
     let mut inspected=Vec::new();let mut warnings=Vec::new();let mut count=0;let mut budget=0u64;
-    for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")){
+    for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")&&scope.is_none_or(|m|m.iter().any(|x|x.asset==a.name))){
+        let declared=scope.map(|m|m.iter().filter(|x|x.asset==a.name).filter_map(|x|x.member.clone()).collect::<Vec<_>>());
         if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
         count+=1;budget=budget.saturating_add(a.size);
         let result:Result<InspectedAsset,String>=async{
@@ -597,10 +650,21 @@ async fn inspect_assets(k:&str,tag:&str,assets:&[Asset])->Result<ReleaseInspecti
             if b.len() as u64!=a.size{return Err("Asset size mismatch".into())}
             let digest=format!("{:x}",Sha256::digest(&b));
             let verified=if let Some(expected)=&a.digest{if expected.to_ascii_lowercase()!=format!("sha256:{digest}"){return Err("Publisher asset digest mismatch or unsupported digest".into())}true}else{false};
-            let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect(&b)).await.map_err(|e|e.to_string())??;
+            let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect_selected(&b,declared.as_deref())).await.map_err(|e|e.to_string())??;
             Ok(InspectedAsset{asset:a.name.clone(),tag:tag.to_owned(),asset_sha256:digest,publisher_digest_verified:verified,format:inspection.format,candidates:inspection.candidates,warnings:inspection.warnings})
         }.await;
-        match result{Ok(a)=>inspected.push(a),Err(e)=>warnings.push(format!("{}: {e}",a.name))}
+        match result{
+            Ok(a)=>{
+                for w in &a.warnings{if w!="Structural recognition only; publisher signature and compatibility not verified."{warnings.push(format!("{}: {w}",a.asset));}}
+                if let Some(mappings)=scope{
+                    for m in mappings.iter().filter(|m|m.asset==a.asset){
+                        let path=m.member.as_deref().unwrap_or("(archive root)");
+                        if !a.candidates.iter().any(|c|c.path==path){warnings.push(format!("{}: declared member {path} not recognized",a.asset));}
+                    }
+                }
+                inspected.push(a);
+            },Err(e)=>warnings.push(format!("{}: {e}",a.name))
+        }
     }
     if count==0{warnings.push("No eligible ZIP assets found".into());}
     let (preferred,issues)=preferred_candidates(&inspected);warnings.extend(issues);
@@ -616,7 +680,7 @@ fn discover_packages_from_inspections(source:&mut Source){
     releases.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
     for r in &releases{
         let Some(cache)=source.inspections.get(&r.tag_name)else{continue};
-        if !cache.result.warnings.is_empty(){continue}
+        if !cache_matches(source,r,cache)||!cache.result.warnings.is_empty(){continue}
         for p in &cache.result.preferred{
             if !Relation::Text(p.id.clone()).validate()||p.id.chars().any(char::is_whitespace){continue}
             let Some(c)=cache.result.assets.iter().find(|a|a.asset==p.asset).and_then(|a|a.candidates.iter().find(|c|c.path==p.path&&c.sha256==p.sha256))else{continue};
@@ -628,15 +692,16 @@ fn discover_packages_from_inspections(source:&mut Source){
         if let Some(d)=&mut source.discovery{d.status="inspection_discovered".into();d.message="Packages recognized from published ZIP contents; older releases may need inspection. Signatures not verified.".into();}
     }
 }
-async fn auto_inspect_unmanifested(source:&mut Source){
-    if source.publisher_manifest||source.imported_snapshot{return}
+async fn auto_inspect_latest(source:&mut Source){
     let mut releases=source.discovery.as_ref().map(|d|d.releases.clone()).unwrap_or_default();
     releases.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
-    // One published release per channel, bounded by existing per-release budgets.
+    // At most one release per channel per source; declared scope excludes unrelated ZIPs.
     for prerelease in [false,true]{
-        let Some(r)=releases.iter().find(|r|r.prerelease==prerelease&&r.assets.iter().any(|a|a.name.to_ascii_lowercase().ends_with(".zip")))else{continue};
-        match inspect_assets(&source.key,&r.tag_name,&r.assets).await{
-            Ok(result)=>{source.inspections.insert(r.tag_name.clone(),CachedInspection{assets:r.assets.clone(),result});},
+        let Some(r)=releases.iter().find(|r|r.prerelease==prerelease&&r.assets.iter().any(|a|a.name.to_ascii_lowercase().ends_with(".zip"))&&inspection_scope(source,&r.tag_name).is_none_or(|m|!m.is_empty()))else{continue};
+        if source.inspections.get(&r.tag_name).is_some_and(|c|cache_matches(source,r,c)&&c.result.warnings.is_empty()){continue}
+        let scope=inspection_scope(source,&r.tag_name);
+        match inspect_assets(&source.key,&r.tag_name,&r.assets,scope.as_deref()).await{
+            Ok(result)=>{source.inspections.insert(r.tag_name.clone(),CachedInspection{assets:r.assets.clone(),scope,result});},
             Err(e)=>{if let Some(d)=&mut source.discovery{d.warnings.push(format!("Automatic inspection {}: {e}",r.tag_name));}}
         }
     }
@@ -657,7 +722,7 @@ pub(crate) fn transfer_candidate(store:&SourceStore,request:&PlanRequest,global_
     if d.status=="release_error"||d.status=="mapping_error"{return Err("Refresh or correct repository metadata".into())}
     let r=d.releases.iter().find(|r|r.tag_name==request.tag&&!r.draft).ok_or("Unknown published release")?;
     let cache=s.inspections.get(&r.tag_name).ok_or("Inspect this release first")?;
-    if cache.assets!=r.assets||!cache.result.warnings.is_empty(){return Err("Inspection stale or incomplete".into())}
+    if !cache_matches(s,r,cache)||!cache.result.warnings.is_empty(){return Err("Inspection stale or incomplete".into())}
     let id=p.internal_id.as_deref().unwrap_or(&p.id);
     let mappings:Vec<_>=d.mappings.iter().filter(|m|m.package==p.id&&m.tag==r.tag_name).collect();
     let mut candidates=Vec::new();
@@ -680,7 +745,7 @@ pub(crate) fn transfer_candidate(store:&SourceStore,request:&PlanRequest,global_
     let preferred=if preference=="commit"{s.package_commit_resolutions.get(&p.id).and_then(|x|if x.status=="resolved"{x.tag.clone()}else{None})}else{
         let mut eligible:Vec<_>=d.releases.iter().filter(|r|!r.draft&&r.prerelease==(preference=="prerelease")).filter(|r|{
             if let Some(cache)=s.inspections.get(&r.tag_name){
-                cache.result.warnings.is_empty()&&cache.assets==r.assets&&cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)&&(!(s.publisher_manifest||s.imported_snapshot)||d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name&&m.asset==a.asset&&m.member.as_deref().unwrap_or("(archive root)")==c.path))))
+                cache.result.warnings.is_empty()&&cache_matches(s,r,cache)&&cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)&&(!(s.publisher_manifest||s.imported_snapshot)||d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name&&m.asset==a.asset&&m.member.as_deref().unwrap_or("(archive root)")==c.path))))
             }else{d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name)}
         }).collect();
         eligible.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
