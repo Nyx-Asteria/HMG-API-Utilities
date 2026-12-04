@@ -1,0 +1,33 @@
+name: Temporary Brake Light artwork render
+on:
+  push:
+    branches: [Custom-Manifests]
+    paths: [.github/workflows/community-artwork-temporary.yml]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install artwork dependencies
+        run: python -m pip install cairosvg Pillow
+      - name: Render approved vector artwork
+        run: |
+          python - <<'PY'
+          import base64, io, cairosvg
+          from PIL import Image
+          for name, svg, size in [('icon',"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\"><g fill=\"none\" stroke=\"#f04343\" stroke-width=\"16\" stroke-linecap=\"round\"><path d=\"M53 54 A105 105 0 0 0 53 202 M203 54 A105 105 0 0 1 203 202\"/><circle cx=\"128\" cy=\"128\" r=\"55\"/></g><circle cx=\"128\" cy=\"128\" r=\"32\" fill=\"#f04343\"/></svg>",(256,256)),('tile',"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"200\" viewBox=\"0 0 600 200\"><rect width=\"600\" height=\"200\" fill=\"#242527\"/><path d=\"M480 0 H600 V200 H375Z\" fill=\"#303234\"/><path d=\"M545 0 H570 L465 200 H440Z\" fill=\"#e84343\" opacity=\".25\"/><g transform=\"translate(18 20) scale(.625)\"><g fill=\"none\" stroke=\"#ff4b48\" stroke-width=\"16\" stroke-linecap=\"round\"><path d=\"M53 54 A105 105 0 0 0 53 202 M203 54 A105 105 0 0 1 203 202\"/><circle cx=\"128\" cy=\"128\" r=\"55\"/></g><circle cx=\"128\" cy=\"128\" r=\"32\" fill=\"#ff4b48\"/></g><text x=\"200\" y=\"91\" font-family=\"DejaVu Sans,sans-serif\" font-size=\"57\" font-weight=\"800\" fill=\"#f4f4f4\">Brake Light</text><text x=\"202\" y=\"145\" font-family=\"DejaVu Sans,sans-serif\" font-size=\"47\" fill=\"#ff5c58\">Indicator</text></svg>",(600,200))]:
+              raw=cairosvg.svg2png(bytestring=svg.encode(),output_width=size[0]*4,output_height=size[1]*4)
+              img=Image.open(io.BytesIO(raw)).convert('RGBA').resize(size,Image.Resampling.LANCZOS)
+              assert img.size == size
+              if name=='icon':
+                  assert img.getpixel((0,0))[3]==0
+              else:
+                  assert img.getchannel('A').getextrema()==(255,255)
+                  img=img.convert('RGB')
+              out=io.BytesIO()
+              img.save(out,format='PNG',optimize=True)
+              data=base64.b64encode(out.getvalue()).decode()
+              for i in range(0,len(data),1000): print('SPARKPNG_'+name+'_'+str(i//1000)+':'+data[i:i+1000])
+              print('SPARKPNG_'+name+'_END:'+str(len(data)))
+          PY
