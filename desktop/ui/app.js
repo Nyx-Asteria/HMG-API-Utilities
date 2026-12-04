@@ -13,6 +13,18 @@ const main=document.querySelector("main"), pageStack=[], pageScroll=new Map();
 let activePage="hub";
 function basePage(){return $(activePage);}
 function visiblePage(){return pageStack.at(-1)?.node||basePage();}
+function updatePageChrome(){
+ const entry=pageStack.at(-1);
+ $("window-back").hidden=!entry;
+ $("window-page-title").hidden=!entry;
+ $("window-page-title").textContent=entry?.node.dataset.pageTitle||"";
+}
+function animatePage(node,back=false){
+ if(window.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+ node.getAnimations?.().forEach(a=>a.cancel());
+ node.animate?.([{opacity:.25,transform:"translateX("+(back?-9:9)+"px)"},{opacity:1,transform:"translateX(0)"}],{duration:160,easing:"ease-out"});
+}
+$("window-back").onclick=()=>{const top=pageStack.at(-1);if(top)popPage(top.node);};
 function navigate(page){
   if(!document.querySelector('nav button[data-page="'+page+'"]'))return;
   if(!pageStack.length)pageScroll.set(activePage,main.scrollTop);
@@ -21,6 +33,7 @@ function navigate(page){
   document.querySelectorAll("nav button").forEach(b=>{if(b.dataset.page===page)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
   for(const s of main.children)s.hidden=s.id!==page;
   main.scrollTop=pageScroll.get(page)||0;
+  updatePageChrome();animatePage(basePage());
   if(page==="usb"&&!usbDiscovered&&!usbBusy)refreshUSB();
 }
 function pushPage(node){
@@ -29,11 +42,13 @@ function pushPage(node){
   if(!pageStack.length)pageScroll.set(activePage,main.scrollTop);
   pageStack.push({node,origin,scroll:main.scrollTop,focus:document.activeElement});
   origin.hidden=true;main.append(node);main.scrollTop=0;
-  node.querySelector(".page-back").focus({preventScroll:true});
+  updatePageChrome();animatePage(node);
+  node.tabIndex=-1;node.focus({preventScroll:true});
 }
 function popPage(node){
   const entry=pageStack.at(-1);if(!entry||entry.node!==node)return;
   pageStack.pop();node.remove();entry.origin.hidden=false;main.scrollTop=entry.scroll;
+  updatePageChrome();animatePage(entry.origin,true);
   if(entry.focus?.isConnected)entry.focus.focus({preventScroll:true});
 }
 async function controlWindow(action){
@@ -65,7 +80,7 @@ const artworkRequests=new Map(),artworkErrors=new Map();
 let activeArtwork=0;const artworkQueue=[];
 function queueArtwork(task){return new Promise((resolve,reject)=>{artworkQueue.push({task,resolve,reject});pumpArtwork();});}
 function pumpArtwork(){while(activeArtwork<3&&artworkQueue.length){const {task,resolve,reject}=artworkQueue.shift();activeArtwork++;Promise.resolve().then(task).then(resolve,reject).finally(()=>{activeArtwork--;pumpArtwork();});}}
-const refreshArtwork=new Set();
+const refreshArtwork=new Set(),artworkRevalidations=new Map();
 function fetchArtwork(repository,path,packageId,kind){
  const k=[repository,packageId,kind,path].join("\n");
  if(!artworkRequests.has(k)){
@@ -73,6 +88,15 @@ function fetchArtwork(repository,path,packageId,kind){
   artworkRequests.set(k,queueArtwork(()=>invoke("load_artwork",{repository,path,packageId,kind,refresh:refreshArtwork.has(repository)})));
  }
  return artworkRequests.get(k);
+}
+function revalidateArtwork(repository,path,packageId,kind){
+ const k=[repository,packageId,kind,path].join("\n");
+ if(!artworkRevalidations.has(k)){
+  if(artworkRevalidations.size>=256)artworkRevalidations.delete(artworkRevalidations.keys().next().value);
+  const request=queueArtwork(()=>invoke("load_artwork",{repository,path,packageId,kind,refresh:true})).then(result=>{if(artworkRevalidations.get(k)===request)artworkRequests.set(k,Promise.resolve(result));return result;});
+  artworkRevalidations.set(k,request);
+ }
+ return artworkRevalidations.get(k);
 }
 function artwork(p,kind,repository=null,previewIndex=0){
  const box=el("div");box.className="artwork art-"+kind;
@@ -82,10 +106,19 @@ function artwork(p,kind,repository=null,previewIndex=0){
  if(repository&&path?.trim()){
   const failureKey=repository+"\n"+p.id+"\n"+kind+"\n"+path;
   function report(message){if(message)artworkErrors.set(failureKey,message);else artworkErrors.delete(failureKey);box.title=message||"";updateArtworkIndicators(repository);}
-  fetchArtwork(repository,path.trim(),p.id,kind).then(result=>{
+  let generation=0;
+  function display(result){
    if(!box.isConnected)return;
-   const img=el("img");img.alt=p.name+" "+kind;img.className="publisher-art";img.onload=()=>{box.replaceChildren(img);report(result.warning);};img.onerror=()=>report("Artwork could not be displayed");img.src=result.data;
-  }).catch(e=>{if(box.isConnected)report("Artwork unavailable: "+String(e));});
+   const current=++generation,img=el("img");img.alt=p.name+" "+kind;img.className="publisher-art";
+   img.onload=()=>{if(box.isConnected&&current===generation){box.replaceChildren(img);report(result.warning);}};
+   img.onerror=()=>{if(current===generation)report("Artwork could not be displayed");};img.src=result.data;
+  }
+  fetchArtwork(repository,path.trim(),p.id,kind).then(display).catch(e=>{if(box.isConnected)report("Artwork unavailable: "+String(e));}).finally(()=>{
+   // Show the cached image first, then revalidate silently once per session.
+   // Explicit refresh already requests fresh bytes and clears both request maps.
+   if(refreshArtwork.has(repository))return;
+   revalidateArtwork(repository,path.trim(),p.id,kind).then(display).catch(e=>{if(box.isConnected)report("Artwork refresh unavailable: "+String(e));});
+  });
  }
  return box;
 }
@@ -103,9 +136,10 @@ function updateSelectionToolbar(){
  $("selection-count").textContent=selected.size+" selected";
  $("selection-clear").disabled=selectionBusy;
  $("selection-review").disabled=selectionBusy||sourceBusy||selected.size>64;
+ $("selection-review").textContent="Install "+selected.size+" selected";
 }
 $("selection-clear").onclick=()=>{selected.clear();selectedReleases.clear();drawCatalog();};
-$("selection-review").onclick=()=>openSelectionReview();
+$("selection-review").onclick=()=>prepareInstall(selectionRows().map(r=>({repository:r.repository,packageId:r.packageId,tag:r.manual?r.tag:null,explicit:r.manual})));
 function drawCatalog(){
  const root=$("catalog");root.replaceChildren();
  const collection=$("collections").getAttribute("aria-pressed")==="true";
@@ -147,7 +181,7 @@ function drawSources(){
  const keys=new Set(sources.map(s=>s.key));for(const k of expandedSources)if(!keys.has(k))expandedSources.delete(k);
  if(!sources.length)root.append(el("p","No sources configured."));
  for(const s of sources){
-  const row=el("article");row.className="source-card";row.dataset.repository=s.key;
+  const row=el("article");row.className="source-card";row.classList.toggle("source-disabled",!s.enabled);row.dataset.repository=s.key;
   const header=el("div");header.className="source-header";
   const toggle=el("button");toggle.className="source-toggle";toggle.type="button";
   const arrow=el("span","▸");arrow.className="source-arrow";arrow.setAttribute("aria-hidden","true");
@@ -156,10 +190,10 @@ function drawSources(){
   const icons=el("span");icons.className="source-indicators";
   const warnings=s.discovery?.warnings||[];
   if(warnings.length||s.warning)icons.append(diagnosticIcon("warning","Warnings: "+[...warnings,...(s.warning?[s.warning]:[])].join("; ")));
-  if(s.discovery&&["format_unknown","mapping_error","no_releases","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
+  if(s.discovery&&["format_unknown","mapping_error","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
   else if(!s.discovery||s.discovery.status==="mapping_pending")icons.append(diagnosticIcon("info",s.discovery?.message||"Discovery pending"));
   const artIndicator=diagnosticIcon("warning","Artwork retrieval warnings");artIndicator.classList.add("artwork-failure-indicator");artIndicator.hidden=true;icons.append(artIndicator);toggle.append(arrow,identity,icons);
-  const edit=el("button","Edit"),remove=el("button","Remove");edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.className="source-remove";remove.onclick=()=>{if(window.confirm("Remove "+s.key+" from SPARK?"))sourceAction("change_source",{key:s.key,action:"remove"});};
+  const edit=el("button","Edit"),remove=el("button","Remove");edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.className="source-remove";remove.onclick=async()=>{if(await confirmAction("Remove repository","Remove "+s.key+" from SPARK? Local repository files and USB packages will be preserved.","Remove"))sourceAction("change_source",{key:s.key,action:"remove"});};
   header.append(toggle,edit,remove);row.append(header);
   const body=el("div");body.className="source-diagnostics";
   const bodyId="source-diagnostics-"+Array.from(s.key).map(c=>c.codePointAt(0).toString(16)).join("-");body.id=bodyId;toggle.setAttribute("aria-controls",bodyId);
@@ -169,7 +203,7 @@ function drawSources(){
   const heading=el("h3","Discovery diagnostics");body.append(heading);
   if(s.discovery){
    for(const warning of warnings){const line=el("p");line.append(diagnosticIcon("warning","Artwork warning"),document.createTextNode(" "+warning));body.append(line);}
-   const line=el("p");line.append(diagnosticIcon(["format_unknown","mapping_error","no_releases","no_assets","release_error"].includes(s.discovery.status)?"error":"info","Package discovery"),document.createTextNode(" "+s.discovery.message));body.append(line);
+   const line=el("p");line.append(diagnosticIcon(["format_unknown","mapping_error","no_assets","release_error"].includes(s.discovery.status)?"error":"info","Package discovery"),document.createTextNode(" "+s.discovery.message));body.append(line);
   }else body.append(el("p","Release discovery pending — refresh this source."));
   const buttons=el("div");buttons.className="actions";
   for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}]]){
@@ -182,7 +216,7 @@ function drawSources(){
 }
 async function sourceAction(command,params){
  if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
- try{sources=await invoke(command,params);if(command==="refresh_source"){artworkRequests.clear();artworkErrors.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
+ try{sources=await invoke(command,params);if(command==="refresh_source"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
  catch(e){$("source-status").textContent=String(e);}
  finally{sourceBusy=false;drawSources();}
 }
@@ -197,14 +231,24 @@ async function pasteURL(field,button,message){
 }
 $("paste-source").onclick=()=>pasteURL($("source-url"),$("paste-source"),$("source-status"));
 $("source-form").addEventListener("submit",e=>{e.preventDefault();sourceAction("add_source",{url:$("source-url").value});});
-$("refresh-all").onclick=async()=>{if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});artworkRequests.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
+$("refresh-all").onclick=async()=>{if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
 (async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
 
+function confirmAction(title,message,action){
+ return new Promise(resolve=>{
+  const d=el("dialog");d.className="spark-confirm";d.append(el("h2",title),el("p",message));
+  const buttons=el("div");buttons.className="actions confirm-actions";
+  const cancel=el("button","Cancel"),ok=el("button",action);cancel.type=ok.type="button";ok.className="confirm-danger";
+  buttons.append(cancel,ok);d.append(buttons);document.body.append(d);
+  cancel.onclick=()=>d.close("cancel");ok.onclick=()=>d.close("accept");
+  d.addEventListener("close",()=>{const accepted=d.returnValue==="accept";d.remove();resolve(accepted);},{once:true});
+  d.showModal();cancel.focus();
+ });
+}
 function makeDialog(title){
  const d=el("section");d.className="manifest-dialog detail-page";
- const top=el("div");top.className="detail-page-top";
- const back=el("button","‹ Back");back.type="button";back.className="page-back";back.onclick=()=>d.close();
- top.append(back,el("h1",title));d.append(top);
+ d.dataset.pageTitle=title;
+ const heading=el("h1",title);heading.className="detail-page-heading";d.append(heading);
  d.showModal=()=>pushPage(d);d.close=()=>popPage(d);
  return d;
 }
@@ -225,16 +269,16 @@ async function openBuilder(key){
    let artTimer;function draw(){previews.replaceChildren(...["icon","tile","preview"].map(k=>artwork(p,k,key)));sync();}function delayedDraw(){sync();clearTimeout(artTimer);artTimer=setTimeout(()=>{if(panel.isConnected)draw();},500);}
    const header=el("div");header.className="builder-package-header";
    const remove=el("button","Remove package");remove.type="button";remove.className="remove-package";
-   remove.onclick=()=>{
+   remove.onclick=async()=>{
     if(model.packages.length===1){msg.textContent="A manifest needs at least one package. To remove the last package, remove the repository instead.";return;}
-    if(!window.confirm("Remove "+p.name+" from this local manifest? This does not uninstall it or modify the publisher repository."))return;
+    if(!await confirmAction("Remove package","Remove "+p.name+" from this local manifest? This does not uninstall it or modify the publisher repository.","Remove"))return;
     try{
      model=SparkManifest.removePackage(model,p.id);clearTimeout(artTimer);panel.remove();sync();
      msg.textContent="Package removed from draft. Distribution references updated. Save or Apply locally to keep the change.";
     }catch(e){msg.textContent=String(e);}
    };
    header.append(el("h3",p.id),remove);
-   panel.append(header,labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean);delayedDraw();}),previews);
+   panel.append(header,labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Long description (optional Markdown)",p.longDescription,v=>{p.longDescription=v||null;sync();}),labelField("Preferred artwork (tile or preview)",p.preferredArtwork,v=>{p.preferredArtwork=v||null;sync();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean);delayedDraw();}),previews);
    fields.append(panel);draw();
   }
  }
@@ -287,7 +331,7 @@ function preferredStatus(s,p){
   const suffix=inspected?"":s.inspections?.[chosen.tag_name]?" · Inspection needs review":" · Not inspected";
   return chosen.tag_name+(chosen.prerelease?" · Prerelease":"")+suffix;
  }
- if(!history.length)return "No published package release";
+ if(!history.length)return "Not yet released";
  if(pref==="commit")return s.package_commit_resolutions?.[p.id]?.message||"Commit resolution pending";
  const channel=history.filter(r=>r.prerelease===(pref==="prerelease"));
  if(!channel.length)return pref==="stable"?"Prereleases available · Stable only":"Stable releases available · Prerelease only";
@@ -365,50 +409,154 @@ function openSelectionReview(){
  plan.onclick=()=>{const result=SparkSelection.buildRequests(selectionRows());if(result.blockers.length){status.textContent=result.blockers.join(" · ");redraw();return;}previewUSB(result.requests);};
  redraw();
 }
+function releaseDate(value){
+ const date=new Date(value||"");
+ return Number.isNaN(date.getTime())?"":date.toLocaleDateString(undefined,{year:"numeric",month:"long",day:"numeric"});
+}
+function detailArtwork(p,s){
+ const hasPreview=(p.previews||[]).some(x=>x?.trim()),hasTile=!!p.tile?.trim();
+ const kind=hasPreview&&!(p.preferredArtwork==="tile"&&hasTile)?"preview":hasTile?"tile":null;
+ if(!kind)return null;
+ const hero=artwork(p,kind,s.key,kind==="preview"?p.previews.findIndex(x=>x?.trim()):0);
+ hero.classList.add("store-hero");
+ return hero;
+}
+function relationName(raw){
+ const r=relationParts(raw);
+ const matches=sources.flatMap(s=>s.packages.filter(p=>(p.internalId||p.id)===r.id).map(p=>({s,p})));
+ const scoped=r.repository?matches.filter(x=>x.s.key===SparkProvenance.repoKey(r.repository)):matches;
+ return (scoped.length===1?scoped[0].p.name:r.id)+(r.version?" "+r.version:"")+(r.bundled?" (same bundle)":"");
+}
 function openPackageDetails(s,p){
- const d=makeDialog(p.name),msg=el("p"),preference=el("select"),versions=el("select"),details=el("div");
- const prefLabel=el("label","Preferred release"),verLabel=el("label","Published release");
- for(const [value,label] of [["inherit","Use global preference"],["stable","Latest stable"],["prerelease","Latest prerelease"],["commit","Latest by Commit"]]){
-  const o=el("option",label);o.value=value;preference.append(o);
+ const d=makeDialog(p.name);d.classList.add("store-page");
+ const heading=d.querySelector(".detail-page-heading");if(heading)heading.remove();
+ const hero=detailArtwork(p,s);if(hero)d.append(hero);
+ const top=el("div");top.className="store-product";
+ const identity=el("div");identity.className="store-identity";
+ const icon=artwork(p,"icon",s.key),names=el("div");names.className="store-names";
+ names.append(el("h1",p.name),el("p",p.forkBy?(p.forkBy+" · Fork of "+(p.author||"upstream project")):(p.author||s.name)));
+ identity.append(icon,names);
+ const controls=el("div");controls.className="store-controls";
+ const install=el("button","Install"),versions=el("select"),msg=el("p");
+ install.className="primary-action";versions.setAttribute("aria-label","Published version");
+ controls.append(install,versions);top.append(identity,controls);d.append(top);
+ const description=el("div");description.className="store-description";
+ if(p.longDescription?.trim()){const rendered=SparkMarkdown.render(document,p.longDescription);rendered.className="store-long-description";description.append(rendered);}
+ else description.append(el("p",p.description||"No description supplied."));
+ d.append(description);
+ const relations=el("div");relations.className="store-relations";
+ const changelog=el("details");changelog.className="store-section";
+ const credits=el("details");credits.className="store-section";
+ credits.append(el("summary","Credits and sources"),el("p","Source: https://github.com/"+s.key));
+ if(p.upstreamRepository)credits.append(el("p","Upstream source: "+p.upstreamRepository));
+ if(p.author)credits.append(el("p","Author: "+p.author));if(p.forkBy)credits.append(el("p","Fork by: "+p.forkBy));
+ msg.className="store-status";msg.setAttribute("role","status");
+ d.append(relations,changelog,credits,msg);
+ let current=s,tag=chosenRelease(s,p).tag;
+ function live(){return sources.find(x=>x.key===s.key)||current;}
+ function populate(){
+  current=live();const history=packageReleaseHistory(current,p);const preferred=preferredRelease(current,p);
+  versions.replaceChildren();const placeholder=el("option",history.length?"Choose a version":"Not yet released");placeholder.value="";versions.append(placeholder);
+  for(const r of history){const o=el("option",r.tag_name+(r.prerelease?" · Prerelease":"")+(r.tag_name===preferred?.tag_name?" · Preferred":""));o.value=r.tag_name;versions.append(o);}
+  if(tag&&!history.some(r=>r.tag_name===tag))tag=null;
+  versions.value=tag||"";versions.disabled=!history.length||selectionBusy;
+  show();
  }
- preference.value=s.preferences?.[p.id]||"inherit";prefLabel.append(preference);verLabel.append(versions);
- let current=s;
- const resolve=el("button","Resolve Latest by Commit");
- async function resolveCommit(){resolve.disabled=true;preference.disabled=true;msg.textContent="Resolving published tags and commit ancestry…";try{sources=await invoke("resolve_latest_by_commit",{key:s.key,packageId:p.id});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent=current.package_commit_resolutions?.[p.id]?.message||"No resolution result";}catch(e){msg.textContent=String(e);}finally{resolve.disabled=false;preference.disabled=false;}}
- resolve.onclick=resolveCommit;
- function populate(keepTag=null){
-  resolve.hidden=effectivePreference(current,p)!=="commit";
-  const releases=packageReleaseHistory(current,p),preferred=preferredRelease(current,p);
-  versions.replaceChildren();
-  const placeholder=el("option",effectivePreference(current,p)==="commit"?"Choose a release to inspect":"No preferred release — select a release");placeholder.value="";versions.append(placeholder);
-  for(const [i,r] of releases.entries()){const o=el("option",r.tag_name+(r.prerelease?" · Prerelease":" · Stable")+(r===preferred||r.tag_name===preferred?.tag_name?" · Preferred":""));o.value=String(i);versions.append(o);}
-  const index=releases.findIndex(r=>r.tag_name===(keepTag||chosenRelease(current,p).tag||preferred?.tag_name));versions.value=index<0?"":String(index);versions.disabled=!releases.length;
-  function show(){
-   details.replaceChildren();
-   if(versions.value===""){details.append(el("p",preferredStatus(current,p)),el("p",releases.length?"Choose a published release to review.":"No published package release mapped to this package."));return;}
-   const r=releases[Number(versions.value)];if(!r)return;
-   details.append(el("h3",r.name||r.tag_name),el("p",(r.published_at||"Publication date unavailable")+(r.prerelease?" · Prerelease":" · Stable")),el("h3","Changelog"));
-   const notes=SparkMarkdown.render(document,r.body);details.append(notes,el("h3","Published assets"));
-   if(!r.assets.length)details.append(el("p","No downloadable assets in this release."));
-   const assetsPanel=el("details");assetsPanel.append(el("summary","All published assets ("+r.assets.length+")"));for(const asset of r.assets){const line=el("p",asset.name+" · "+asset.size.toLocaleString()+" bytes"+(asset.digest?" · Publisher digest available":""));assetsPanel.append(line);}details.append(assetsPanel);
-   const mappings=(current.discovery?.mappings||[]).filter(m=>m.tag===r.tag_name&&m.package===p.id);
-   details.append(el("h3","Declared package assets"));
-   if(!mappings.length)details.append(el("p","No matching distribution mapping for this package and release."));
-   for(const m of mappings)details.append(el("p",m.asset+" · "+m.format+(m.member?" · "+m.member:"")));
-   const cached=current.inspections?.[r.tag_name]?.result;if(cached){details.append(el("h3","Saved inspection"),el("p",cached.warnings?.length?"Inspection incomplete or ambiguous":"Inspection metadata available"));for(const x of inspectedCandidates(current,p,r.tag_name))details.append(el("p",x.candidate.id+" · "+x.candidate.version+" · "+x.asset),...relationDetails(x.candidate));for(const w of cached.warnings||[])details.append(el("p","⚠ "+w));}const inspect=el("button",cached?"Reinspect published ZIP assets":"Inspect published ZIP assets");inspect.onclick=()=>inspectPublished(current.key,r.tag_name,inspect,()=>{current=sources.find(x=>x.key===s.key)||current;populate(r.tag_name);});details.append(inspect,el("p","Inspection downloads ZIP bytes into memory only. No USB writes are enabled."));const preview=el("button","Preview USB transfer");preview.disabled=["release_error","mapping_error"].includes(current.discovery?.status)||!SparkSelection.uniqueCandidate(inspectedCandidates(current,p,r.tag_name));preview.onclick=()=>previewUSB([{repository:current.key,packageId:p.id,tag:r.tag_name}]);details.append(preview);const selectBuild=el("button","Select this release for USB review");selectBuild.onclick=()=>{const k=SparkSelection.key(current.key,p.id);selected.add(k);selectedReleases.set(k,r.tag_name);drawCatalog();msg.textContent="Selected "+r.tag_name+" for review in Package Hub.";};details.append(selectBuild);
+ function show(){
+  const r=packageReleaseHistory(current,p).find(x=>x.tag_name===tag);
+  const actual=r?inspectedVersion(current,p,r.tag_name):null;
+  const version=actual?("v"+actual.replace(/^v/,"")):r?.tag_name;
+  install.textContent=r?"Install "+version:"Install";
+  install.disabled=selectionBusy||!packageReleaseHistory(current,p).length;
+  msg.textContent=!packageReleaseHistory(current,p).length?"This package has not been released yet.":"Development preview · Install checks readiness; USB writes are not enabled.";
+  relations.replaceChildren();
+  const candidate=r?SparkSelection.uniqueCandidate(inspectedCandidates(current,p,r.tag_name)):null;
+  for(const [key,title] of [["requires","Depends on"],["conflicts","Conflicts with"]]){
+   const list=[...new Set([...(p[key]||[]),...(candidate?.candidate[key]||[])].map(relationName))];
+   const part=el("div");part.append(el("h3",title),el("p",list.length?list.join(", "):"None declared"));relations.append(part);
   }
-  versions.onchange=show;show();
+  const wasOpen=changelog.open;changelog.replaceChildren(el("summary",r?"What's new in "+version:"Changelog"));
+  if(r){const date=releaseDate(r.published_at);if(date)changelog.append(el("p",date+(r.prerelease?" · Prerelease":"")));changelog.append(SparkMarkdown.render(document,r.body));}
+  else changelog.append(el("p","Choose a published version to see its changelog."));
+  changelog.open=wasOpen;
  }
- preference.onchange=async()=>{
-  const previous=current.preferences?.[p.id]||"inherit";preference.disabled=true;
-  try{sources=await invoke("set_package_preference",{key:s.key,packageId:p.id,preference:preference.value});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent="Preference saved";if(effectivePreference(current,p)==="commit"&&!current.package_commit_resolutions?.[p.id])await resolveCommit();}
-  catch(e){preference.value=previous;msg.textContent=String(e);}
-  finally{preference.disabled=false;}
- };
- const close=el("button","Back");close.onclick=()=>d.close();
- const advanced=el("details");advanced.append(el("summary","Attribution, dependencies and source details"),...attribution(p),el("p","Source: "+s.key),...relationDetails(p),...selectionWarnings(s,p).map(w=>el("p","⚠ "+w)),el("p",s.discovery?.message||"Release discovery pending."));
- const hero=artwork(p,"preview",s.key);hero.classList.add("detail-hero");
- d.append(hero,el("p",p.description||"No description supplied"),advanced,prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.package_commit_resolutions?.[p.id])resolveCommit();else msg.textContent=current.package_commit_resolutions?.[p.id].message;}
+ versions.onchange=()=>{tag=versions.value||null;show();};
+ install.onclick=async()=>{await prepareInstall([{repository:s.key,packageId:p.id,tag,explicit:!!tag}]);if(d.isConnected)populate();};
+ populate();d.showModal();
+ // Ancestry resolution is automatic during installation; no exposed technical step.
+}
+function chooseModal(title,message,options,action="Continue"){
+ return new Promise(resolve=>{
+  const d=el("dialog");d.className="spark-confirm choice-dialog";
+  const picker=el("select"),placeholder=el("option","Choose…");placeholder.value="";picker.append(placeholder);
+  picker.setAttribute("aria-label",title);
+  options.forEach((option,i)=>{const o=el("option",option.label);o.value=String(i);picker.append(o);});
+  const actions=el("div");actions.className="actions confirm-actions";
+  const cancel=el("button","Cancel"),ok=el("button",action);ok.className="primary-action";ok.disabled=true;
+  picker.onchange=()=>ok.disabled=picker.value==="";cancel.onclick=()=>d.close("cancel");ok.onclick=()=>d.close("accept");
+  actions.append(cancel,ok);d.append(el("h2",title),el("p",message),picker,actions);document.body.append(d);
+  d.addEventListener("close",()=>{const value=d.returnValue==="accept"&&picker.value!==""?options[Number(picker.value)]?.value:null;d.remove();resolve(value??null);},{once:true});d.showModal();
+ });
+}
+function installResult(title,message,details=[]){
+ return new Promise(resolve=>{
+  const d=el("dialog");d.className="spark-confirm install-result";d.append(el("h2",title),el("p",message));
+  if(details.length){const advanced=el("details");advanced.append(el("summary","Technical details"),...details.map(x=>el("p",x)));d.append(advanced);}
+  const actions=el("div");actions.className="actions confirm-actions";const ok=el("button","Close");ok.className="primary-action";ok.onclick=()=>d.close();actions.append(ok);d.append(actions);document.body.append(d);d.addEventListener("close",()=>{d.remove();resolve();},{once:true});d.showModal();
+ });
+}
+async function prepareInstall(items){
+ if(selectionBusy||sourceBusy||!items.length||items.length>64)return;
+ selectionBusy=true;updateSelectionToolbar();
+ const report=text=>{$("status").textContent=text;};
+ const requests=[],inspected=new Set();
+ try{
+  for(const item of items){
+   let source=sources.find(x=>x.key===item.repository&&x.enabled),pkg=source?.packages.find(p=>p.id===item.packageId);
+   if(!source||!pkg)throw Error("A selected package is no longer enabled.");
+   if(["release_error","mapping_error"].includes(source.discovery?.status))throw Error(pkg.name+": refresh or correct repository metadata.");
+   if(!item.explicit&&effectivePreference(source,pkg)==="commit"&&!source.package_commit_resolutions?.[pkg.id]){
+    report("Resolving "+pkg.name+"…");sources=await invoke("resolve_latest_by_commit",{key:source.key,packageId:pkg.id});source=sources.find(x=>x.key===item.repository);pkg=source?.packages.find(p=>p.id===item.packageId);if(!source||!pkg)throw Error("Package changed during resolution.");drawSources();
+   }
+   const history=packageReleaseHistory(source,pkg);
+   let tag=item.explicit?item.tag:preferredRelease(source,pkg)?.tag_name;
+   if(!history.length)throw Error(pkg.name+": no published package release available.");
+   if(!history.some(r=>r.tag_name===tag)){
+    tag=await chooseModal("Choose a version",pkg.name+" has no available preferred version. Choose explicitly to continue.",history.map(r=>({label:r.tag_name+(r.prerelease?" · Prerelease":" · Stable"),value:r.tag_name})));
+    if(!tag){report("Installation canceled");return;}
+   }
+   requests.push({repository:source.key,packageId:pkg.id,tag});
+  }
+  for(const request of requests){
+   const source=sources.find(x=>x.key===request.repository),pkg=source?.packages.find(p=>p.id===request.packageId);
+   if(!source||!pkg)throw Error("Selected package changed.");
+   if(SparkSelection.uniqueCandidate(inspectedCandidates(source,pkg,request.tag)))continue;
+   const key=JSON.stringify([request.repository,request.tag]);
+   if(!inspected.has(key)){
+    inspected.add(key);report("Checking "+pkg.name+" · "+request.tag+"…");
+    await invoke("inspect_release_assets",{key:request.repository,tag:request.tag});sources=await invoke("list_sources");drawSources();
+   }
+   const current=sources.find(x=>x.key===request.repository);
+   if(!current||!SparkSelection.uniqueCandidate(inspectedCandidates(current,pkg,request.tag))){
+    const warnings=current?.inspections?.[request.tag]?.result?.warnings||[];
+    await installResult("Package needs attention",pkg.name+" "+request.tag+" could not be resolved to one verified inspected artifact. No files were written.",warnings);report("Installation blocked");return;
+   }
+  }
+  report("Checking USB destination…");
+  const volumes=await invoke("list_usb_volumes");
+  if(!volumes.length){await installResult("Connect a USB drive","Connect a mounted exFAT USB drive and try again.");report("No eligible USB drive");return;}
+  let v=volumes.find(x=>x.id===usbDestination?.id&&x.root===usbDestination?.root);
+  if(!v){v=await chooseModal("Choose USB destination","Select the drive for the selected packages.",volumes.map(x=>({label:(x.label||"USB")+" · "+x.root,value:x})));}
+  if(!v){report("Installation canceled");return;}
+  usbDestination={id:v.id,root:v.root};
+  report("Checking dependencies and transfer readiness…");
+  const plan=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests});
+  const technical=[...(plan.blockers||[]),...(plan.steps||[]).map(x=>x.id+" "+x.version+" · "+x.action)];
+  // Current native preview deliberately never executes a transfer.
+  await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". This development build is read-only; no packages were copied.",technical);
+  report("Preparation complete · No USB files written");
+ }catch(e){report("Installation blocked");await installResult("Installation could not continue",String(e)+" No USB files were written.");}
+ finally{selectionBusy=false;drawSources();}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
