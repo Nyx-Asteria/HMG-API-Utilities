@@ -1,18 +1,5 @@
-# SPARK
-**Software Package Administration & Repository Kit**
+# SPARK Custom Manifests
 
-[![License: FIZZY 1.0](https://img.shields.io/badge/license-FIZZY%201.0-8254b5)](https://github.com/Nyx-Asteria/FIZZY-License)
+Community-maintained metadata and artwork for third-party HMG-API repositories. This branch contains no SPARK application source and does not redistribute packages. Downloads remain with original publishers.
 
-Windows desktop companion for HMG-API packages, repositories, removable media and diagnostics.
-
-**Development preview:** foundation only; no package downloads or USB writes yet.
-
-See [specification](docs/SPECIFICATION.md), [SPARK decisions](docs/SPARK-FOUNDATION.md) and [development handoff](docs/DEVELOPMENT-HANDOFF.md).
-
-## Build on Windows
-Install Rust stable, Visual Studio C++ Build Tools and WebView2. From the repository root:
-```powershell
-cargo run --manifest-path desktop/src-tauri/Cargo.toml
-cargo build --release --manifest-path desktop/src-tauri/Cargo.toml
-```
-The release executable is desktop/src-tauri/target/release/SPARK.exe. No installer is generated.
+Individual manifests will live under `Repositories/<owner>/<repository>/Spark-Manifest.json`, with artwork in the adjacent `artwork/` directory. A root `Spark-Repositories.json` will aggregate approved manifests for bulk import once entries are available.
