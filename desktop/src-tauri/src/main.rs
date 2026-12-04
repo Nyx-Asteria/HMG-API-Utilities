@@ -54,13 +54,23 @@ fn load_settings(store: tauri::State<'_, Store>) -> Result<Settings, String> {
 fn save_settings(store: tauri::State<'_, Store>, settings: Settings) -> Result<(), String> {
     write_settings(&store.0.lock().map_err(|e| e.to_string())?, &settings)
 }
+// Only the local SPARK window is controlled; no arbitrary window labels or commands.
+#[tauri::command]
+fn window_control(window: tauri::WebviewWindow, action: &str) -> Result<(), String> {
+    match action {
+        "minimize" => window.minimize(),
+        "close" => window.close(),
+        "drag" => window.start_dragging(),
+        _ => return Err("Unsupported window action".into()),
+    }.map_err(|e| e.to_string())
+}
 fn main() {
     tauri::Builder::default().setup(|app| {
         let path = app.path().app_config_dir()?.join("settings.json");
         app.manage(sources::SourceStore(Mutex::new(path.with_file_name("sources.json"))));
         app.manage(Store(Mutex::new(path)));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_volume, media::preview_usb_transfer])
+    }).invoke_handler(tauri::generate_handler![window_control, load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_volume, media::preview_usb_transfer])
       .run(tauri::generate_context!()).expect("SPARK startup failed");
 }
 #[cfg(test)]

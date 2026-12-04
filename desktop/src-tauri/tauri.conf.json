@@ -10,11 +10,16 @@
     "windows": [
       {
         "title": "SPARK",
-        "width": 1200,
+        "width": 1280,
         "height": 750,
-        "minWidth": 760,
-        "minHeight": 520,
-        "center": true
+        "minWidth": 1280,
+        "minHeight": 750,
+        "center": true,
+        "maxWidth": 1280,
+        "maxHeight": 750,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false
       }
     ],
     "security": {

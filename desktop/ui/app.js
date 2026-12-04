@@ -9,10 +9,38 @@ function render(){
   $("hub-view").value=state.display_mode; $("catalog").dataset.mode=state.display_mode; $("release").value=state.release_preference;
   for(const id of ["theme","view","hub-view","release"]) $(id).disabled=busy||!ready;
 }
+const main=document.querySelector("main"), pageStack=[], pageScroll=new Map();
+let activePage="hub";
+function basePage(){return $(activePage);}
+function visiblePage(){return pageStack.at(-1)?.node||basePage();}
 function navigate(page){
+  if(!document.querySelector('nav button[data-page="'+page+'"]'))return;
+  if(!pageStack.length)pageScroll.set(activePage,main.scrollTop);
+  while(pageStack.length)pageStack.pop().node.remove();
+  activePage=page;
   document.querySelectorAll("nav button").forEach(b=>{if(b.dataset.page===page)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
-  document.querySelectorAll("main section").forEach(s=>s.hidden=s.id!==page);
+  for(const s of main.children)s.hidden=s.id!==page;
+  main.scrollTop=pageScroll.get(page)||0;
 }
+function pushPage(node){
+  const origin=visiblePage();
+  if(node.isConnected)return;
+  if(!pageStack.length)pageScroll.set(activePage,main.scrollTop);
+  pageStack.push({node,origin,scroll:main.scrollTop,focus:document.activeElement});
+  origin.hidden=true;main.append(node);main.scrollTop=0;
+  node.querySelector(".page-back").focus({preventScroll:true});
+}
+function popPage(node){
+  const entry=pageStack.at(-1);if(!entry||entry.node!==node)return;
+  pageStack.pop();node.remove();entry.origin.hidden=false;main.scrollTop=entry.scroll;
+  if(entry.focus?.isConnected)entry.focus.focus({preventScroll:true});
+}
+async function controlWindow(action){
+  try{await invoke("window_control",{action});}catch(e){$("status").textContent="Window control failed: "+String(e);}
+}
+$("window-minimize").onclick=()=>controlWindow("minimize");
+$("window-close").onclick=()=>controlWindow("close");
+$("window-chrome").addEventListener("pointerdown",e=>{if(e.button===0&&!e.target.closest("button"))controlWindow("drag");});
 async function change(key,value){
   if(!ready||busy)return;
   busy=true; const next={...state,[key]:value}; render();
@@ -26,7 +54,7 @@ function hubTab(collections){$("packages").setAttribute("aria-pressed",String(!c
 $("packages").addEventListener("click",()=>hubTab(false));
 $("collections").addEventListener("click",()=>hubTab(true));
 for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","display_mode"],["release","release_preference"]]) $(id).addEventListener("change",e=>change(key,e.target.value));
-(async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready · no repositories configured";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();})();
+(async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();drawCatalog();})();
 
 let sources=[], sourceBusy=false, sourceReady=false;
 const selected=new Set();
@@ -70,19 +98,31 @@ function updateArtworkIndicators(repository){
 function drawCatalog(){
  const root=$("catalog");root.replaceChildren();
  const collection=$("collections").getAttribute("aria-pressed")==="true";
- root.hidden=collection;
+ const mode=state.display_mode;
+ root.hidden=collection;root.dataset.mode=mode;
  const packages=sources.filter(s=>s.enabled).flatMap(s=>s.packages.map(p=>({s,p})));
+ const eligible=new Set(packages.map(({s,p})=>s.key+"/"+p.id));
+ for(const k of selected)if(!eligible.has(k))selected.delete(k);
+ $("source-summary").textContent=sourceReady?sources.filter(s=>s.enabled).length+" enabled / "+sources.length+" sources · "+packages.length+" packages"+(selected.size?" · "+selected.size+" selected":""):"Sources unavailable or loading";
  $("package-empty").hidden=collection||packages.length>0;
+ $("package-empty").querySelector("h2").textContent=sources.length?"No packages from enabled sources":"No repositories added";
+ $("package-empty").querySelector("p").textContent=sources.length?"Enable or refresh a repository to discover its packages.":"Add a source to discover packages. SPARK starts with no configured sources.";
  if(collection)return;
  for(const {s,p} of packages){
   const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
-  card.className="package-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
-  check.onchange=()=>{if(check.checked)selected.add(k);else selected.delete(k);drawCatalog();};
-  title.onclick=()=>openPackageDetails(s,p);
-  const visuals=el("div");visuals.className="package-art";
- for(const kind of ["icon","tile","preview"])visuals.append(artwork(p,kind,s.key));
- const info=el("div");info.className="package-info";info.append(title,...attribution(p),el("p",s.warning||p.description||""));for(const warning of selectionWarnings(s,p))info.append(el("p","⚠ "+warning));const preferred=preferredRelease(s,p);info.append(el("p",preferred?preferred.tag_name:(effectivePreference(s,p)==="commit"?(s.commit_resolution?.message||"Commit resolution pending"):"No preferred release found")));
- card.append(check,visuals,info);root.append(card);
+  card.className="package-card";card.dataset.packageKey=k;check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
+  card.classList.toggle("is-selected",check.checked);
+  check.onclick=e=>e.stopPropagation();
+  check.onchange=()=>{if(check.checked)selected.add(k);else selected.delete(k);card.classList.toggle("is-selected",check.checked);$("source-summary").textContent=sources.filter(s=>s.enabled).length+" enabled / "+sources.length+" sources · "+packages.length+" packages"+(selected.size?" · "+selected.size+" selected":"");};
+  card.onclick=()=>openPackageDetails(s,p);
+  title.type="button";title.className="package-title";title.setAttribute("aria-label","Open "+p.name+" details");
+  const visuals=el("div");visuals.className="package-art";visuals.append(artwork(p,mode==="list"?"tile":mode==="previews"?"preview":"icon",s.key));
+  const info=el("div");info.className="package-info";info.append(title);
+  if(mode==="list"){const description=el("p",p.description||"No description supplied.");description.className="package-description";info.append(description);}
+  if(mode!=="icons"){
+   const preferred=preferredRelease(s,p);const status=el("p",preferred?preferred.tag_name:(effectivePreference(s,p)==="commit"?"Commit resolution pending":packageReleaseHistory(s,p).length?"No preferred release":"No published package release"));status.className="package-version";info.append(status);
+  }
+  card.append(visuals,info,check);root.append(card);
  }
 }
 const expandedSources=new Set();
@@ -139,10 +179,15 @@ $("refresh-all").onclick=async()=>{if(sourceBusy||!sourceReady)return;sourceBusy
 (async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
 
 function makeDialog(title){
- const d=el("dialog");d.className="manifest-dialog";d.append(el("h2",title));document.body.append(d);d.addEventListener("close",()=>d.remove());return d;
+ const d=el("section");d.className="manifest-dialog detail-page";
+ const top=el("div");top.className="detail-page-top";
+ const back=el("button","‹ Back");back.type="button";back.className="page-back";back.onclick=()=>d.close();
+ top.append(back,el("h1",title));d.append(top);
+ d.showModal=()=>pushPage(d);d.close=()=>popPage(d);
+ return d;
 }
 function labelField(title,value,onChange){
- const label=el("label",title),field=el("input");field.value=value||"";field.addEventListener("input",()=>onChange(field.value));label.append(field);return label;
+ const label=el("label",title),field=el("input");field.value=value||"";field.autocomplete="off";field.addEventListener("input",()=>onChange(field.value));label.append(field);return label;
 }
 async function openBuilder(key){
  try{
@@ -177,7 +222,7 @@ async function reviewImport(data){
 }
 $("export-all").onclick=()=>openBuilder(null);
 $("import-file").onclick=async()=>{try{const data=await invoke("open_manifest_file");if(data)await reviewImport(data);}catch(e){$("source-status").textContent=String(e);}};
-$("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el("input"),msg=el("p"),b=el("button","Review"),cancel=el("button","Cancel");input.type="url";input.placeholder="https://…/Spark-Manifest.json";input.setAttribute("aria-label","Manifest URL");cancel.onclick=()=>d.close();b.onclick=async()=>{b.disabled=true;try{const data=await invoke("fetch_manifest_url",{url:input.value});d.close();await reviewImport(data);}catch(e){if(d.isConnected)msg.textContent=String(e);else $("source-status").textContent=String(e);b.disabled=false;}};d.append(input,msg,b,cancel);d.showModal();};
+$("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el("input"),msg=el("p"),b=el("button","Review"),cancel=el("button","Cancel");input.type="url";input.autocomplete="off";input.spellcheck=false;input.placeholder="https://…/Spark-Manifest.json";input.setAttribute("aria-label","Manifest URL");cancel.onclick=()=>d.close();b.onclick=async()=>{b.disabled=true;try{const data=await invoke("fetch_manifest_url",{url:input.value});d.close();await reviewImport(data);}catch(e){if(d.isConnected)msg.textContent=String(e);else $("source-status").textContent=String(e);b.disabled=false;}};d.append(input,msg,b,cancel);d.showModal();};
 
 function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_preference;}
 function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
@@ -188,6 +233,13 @@ function inspectedCandidates(s,p,tag){
  return (result.assets||[]).flatMap(a=>(a.candidates||[]).filter(c=>c.id===id&&(s.publisher_manifest||s.imported_snapshot?mappings.some(m=>m.asset===a.asset&&(m.member?m.member===c.path:c.path==="(archive root)")):true)).map(c=>({asset:a.asset,candidate:c,assetHash:a.asset_sha256}))).filter(x=>(result.preferred||[]).some(y=>y.id===x.candidate.id&&y.version===x.candidate.version&&y.sha256===x.candidate.sha256));
 }
 function mappedReleases(s,p){return orderedReleases(s).filter(r=>s.inspections?.[r.tag_name]?inspectedCandidates(s,p,r.tag_name).length>0:(s.discovery?.mappings||[]).some(m=>m.package===p.id&&m.tag===r.tag_name));}
+// History includes declared mappings even if a previous inspection failed.
+function packageReleaseHistory(s,p){
+ return orderedReleases(s).filter(r=>{
+  const mapped=(s.discovery?.mappings||[]).some(m=>m.package===p.id&&m.tag===r.tag_name);
+  return mapped||(!(s.publisher_manifest||s.imported_snapshot)&&inspectedCandidates(s,p,r.tag_name).length>0);
+ });
+}
 function inspectedVersion(s,p){const r=preferredRelease(s,p);if(!r)return null;const candidates=inspectedCandidates(s,p,r.tag_name);const versions=[...new Set(candidates.map(x=>x.candidate.version))];return versions.length===1?versions[0]:null;}
 function preferredRelease(s,p){
  const preference=effectivePreference(s,p);
@@ -205,16 +257,16 @@ function openPackageDetails(s,p){
  const resolve=el("button","Resolve Latest by Commit");
  async function resolveCommit(){resolve.disabled=true;preference.disabled=true;msg.textContent="Resolving published tags and commit ancestry…";try{sources=await invoke("resolve_latest_by_commit",{key:s.key,packageId:p.id});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent=current.package_commit_resolutions?.[p.id]?.message||"No resolution result";}catch(e){msg.textContent=String(e);}finally{resolve.disabled=false;preference.disabled=false;}}
  resolve.onclick=resolveCommit;
- function populate(){
+ function populate(keepTag=null){
   resolve.hidden=effectivePreference(current,p)!=="commit";
-  const releases=orderedReleases(current),preferred=preferredRelease(current,p);
+  const releases=packageReleaseHistory(current,p),preferred=preferredRelease(current,p);
   versions.replaceChildren();
   const placeholder=el("option",effectivePreference(current,p)==="commit"?"Choose a release to inspect":"No preferred release — select a release");placeholder.value="";versions.append(placeholder);
   for(const [i,r] of releases.entries()){const o=el("option",r.tag_name+(r.prerelease?" · Prerelease":" · Stable")+(r===preferred||r.tag_name===preferred?.tag_name?" · Preferred":""));o.value=String(i);versions.append(o);}
-  const index=releases.findIndex(r=>r.tag_name===preferred?.tag_name);versions.value=index<0?"":String(index);
+  const index=releases.findIndex(r=>r.tag_name===(keepTag||preferred?.tag_name));versions.value=index<0?"":String(index);versions.disabled=!releases.length;
   function show(){
    details.replaceChildren();
-   if(versions.value===""){details.append(el("p",current.discovery?.message||"Refresh repository to discover releases."));return;}
+   if(versions.value===""){details.append(el("p",releases.length?"Choose a published release to review.":"No published package release mapped to this package."));return;}
    const r=releases[Number(versions.value)];if(!r)return;
    details.append(el("h3",r.name||r.tag_name),el("p",(r.published_at||"Publication date unavailable")+(r.prerelease?" · Prerelease":" · Stable")),el("h3","Changelog"));
    const notes=el("pre",r.body||"No changelog supplied.");notes.className="release-notes";details.append(notes,el("h3","Published assets"));
@@ -224,7 +276,7 @@ function openPackageDetails(s,p){
    details.append(el("h3","Declared package assets"));
    if(!mappings.length)details.append(el("p","No matching distribution mapping for this package and release."));
    for(const m of mappings)details.append(el("p",m.asset+" · "+m.format+(m.member?" · "+m.member:"")));
-   const cached=current.inspections?.[r.tag_name]?.result;if(cached){details.append(el("h3","Saved inspection"),el("p",cached.warnings?.length?"Inspection incomplete or ambiguous":"Inspection metadata available"));for(const x of inspectedCandidates(current,p,r.tag_name))details.append(el("p",x.candidate.id+" · "+x.candidate.version+" · "+x.asset),...relationDetails(x.candidate));for(const w of cached.warnings||[])details.append(el("p","⚠ "+w));}const inspect=el("button",cached?"Reinspect published ZIP assets":"Inspect published ZIP assets");inspect.onclick=()=>inspectPublished(current.key,r.tag_name,inspect);details.append(inspect,el("p","Inspection downloads ZIP bytes into memory only. No USB writes are enabled."));const preview=el("button","Preview USB transfer");preview.disabled=!inspectedCandidates(current,p,r.tag_name).length;preview.onclick=()=>previewUSB([{repository:current.key,packageId:p.id,tag:r.tag_name}]);details.append(preview);
+   const cached=current.inspections?.[r.tag_name]?.result;if(cached){details.append(el("h3","Saved inspection"),el("p",cached.warnings?.length?"Inspection incomplete or ambiguous":"Inspection metadata available"));for(const x of inspectedCandidates(current,p,r.tag_name))details.append(el("p",x.candidate.id+" · "+x.candidate.version+" · "+x.asset),...relationDetails(x.candidate));for(const w of cached.warnings||[])details.append(el("p","⚠ "+w));}const inspect=el("button",cached?"Reinspect published ZIP assets":"Inspect published ZIP assets");inspect.onclick=()=>inspectPublished(current.key,r.tag_name,inspect,()=>{current=sources.find(x=>x.key===s.key)||current;populate(r.tag_name);});details.append(inspect,el("p","Inspection downloads ZIP bytes into memory only. No USB writes are enabled."));const preview=el("button","Preview USB transfer");preview.disabled=!inspectedCandidates(current,p,r.tag_name).length;preview.onclick=()=>previewUSB([{repository:current.key,packageId:p.id,tag:r.tag_name}]);details.append(preview);
   }
   versions.onchange=show;show();
  }
@@ -234,8 +286,10 @@ function openPackageDetails(s,p){
   catch(e){preference.value=previous;msg.textContent=String(e);}
   finally{preference.disabled=false;}
  };
- const close=el("button","Close");close.onclick=()=>d.close();
- d.append(artwork(p,"preview",s.key),el("p",p.description||"No description supplied"),...attribution(p),el("p","Source: "+s.key),...relationDetails(p),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.package_commit_resolutions?.[p.id])resolveCommit();else msg.textContent=current.package_commit_resolutions?.[p.id].message;}
+ const close=el("button","Back");close.onclick=()=>d.close();
+ const advanced=el("details");advanced.append(el("summary","Attribution, dependencies and source details"),...attribution(p),el("p","Source: "+s.key),...relationDetails(p),...selectionWarnings(s,p).map(w=>el("p","⚠ "+w)),el("p",s.discovery?.message||"Release discovery pending."));
+ const hero=artwork(p,"preview",s.key);hero.classList.add("detail-hero");
+ d.append(hero,el("p",p.description||"No description supplied"),advanced,prefLabel,resolve,verLabel,details,msg,close);if(p.previews?.length>1){const gallery=el("div");gallery.className="detail-gallery";for(let i=1;i<Math.min(p.previews.length,12);i++)gallery.append(artwork(p,"preview",s.key,i));d.insertBefore(gallery,prefLabel);}populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.package_commit_resolutions?.[p.id])resolveCommit();else msg.textContent=current.package_commit_resolutions?.[p.id].message;}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
@@ -281,12 +335,13 @@ function selectionWarnings(s,p){
  return [...new Set(out)];
 }
 
-async function inspectPublished(key,tag,button){
+async function inspectPublished(key,tag,button,onInspected){
+ const origin=visiblePage();
  button.disabled=true;const old=button.textContent;button.textContent="Inspecting ZIP assets…";
- try{const result=await invoke("inspect_release_assets",{key,tag});sources=await invoke("list_sources");drawSources();const d=makeDialog("Published asset inspection · "+tag);
+ try{const result=await invoke("inspect_release_assets",{key,tag});sources=await invoke("list_sources");drawSources();onInspected?.();if(visiblePage()!==origin)return;const d=makeDialog("Published asset inspection · "+tag);
  for(const a of result.assets){d.append(el("h3",a.asset),el("p",a.format+" · "+(a.publisher_digest_verified?"Publisher asset digest matched":"No publisher digest supplied")));for(const c of a.candidates)d.append(el("p",c.name+" · "+c.version+" · "+c.id+" · "+c.path),el("p","SHA-256: "+c.sha256),...relationDetails(c));for(const w of a.warnings)d.append(el("p","⚠ "+w));}
  d.append(el("h3","Preferred equivalent distributions"));for(const c of result.preferred)d.append(el("p",c.id+" "+c.version+" → "+c.asset+" · "+c.path));for(const w of result.warnings)d.append(el("p","⚠ "+w));d.append(el("p","Results are structural inspection only; signatures and transfer eligibility are not verified."));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();
- }catch(e){const d=makeDialog("Inspection failed");d.append(el("p",String(e)));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();}finally{button.disabled=false;button.textContent=old;}
+ }catch(e){if(visiblePage()!==origin){$("status").textContent="Inspection failed: "+String(e);return;}const d=makeDialog("Inspection failed");d.append(el("p",String(e)));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();}finally{button.disabled=false;button.textContent=old;}
 }
 
 function effectiveRelations(s,p,key){
