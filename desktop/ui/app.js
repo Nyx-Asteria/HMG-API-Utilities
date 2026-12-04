@@ -48,7 +48,7 @@ function drawCatalog(){
   const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
   card.className="package-card";check.type="checkbox";check.checked=selected.has(k);check.setAttribute("aria-label","Select "+p.name);
   check.onchange=()=>check.checked?selected.add(k):selected.delete(k);
-  title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p","Release discovery not implemented yet."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
+  title.onclick=()=>{const d=el("dialog"),h=el("h2",p.name),close=el("button","Close");close.onclick=()=>d.close();d.append(h,artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p",s.discovery?.message||"Release discovery pending."),close);d.addEventListener("close",()=>d.remove());document.body.append(d);d.showModal();};
   const visuals=el("div");visuals.className="package-art";
  for(const kind of ["icon","tile","preview"])visuals.append(artwork(p,kind));
  const info=el("div");info.className="package-info";info.append(title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));
@@ -62,6 +62,7 @@ function drawSources(){
   const row=el("article");row.className="source-card";
   row.append(el("h2",s.name),el("p",s.key+" · "+s.packages.length+" packages · "+(s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
   if(s.warning)row.append(el("p",s.warning));
+  if(s.discovery){row.append(el("p",s.discovery.message));for(const warning of s.discovery.warnings)row.append(el("p",warning));}else row.append(el("p","Release discovery pending — refresh this source."));
   const buttons=el("div");buttons.className="actions";
   for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}],["Remove","change_source",{key:s.key,action:"remove"}]]){
    const b=el("button",label);b.disabled=sourceBusy;b.onclick=()=>sourceAction(command,params);buttons.append(b);
@@ -105,7 +106,7 @@ async function openBuilder(key){
  const actions=el("div");actions.className="actions";const close=el("button","Close"),save=el("button","Save JSON…");close.onclick=()=>d.close();
  save.onclick=async()=>{save.disabled=true;try{const saved=await invoke("save_manifest_file",{data:editor.value});msg.textContent=saved?"Manifest saved":"Export canceled";}catch(e){msg.textContent=String(e);}finally{save.disabled=false;}};
  editor.addEventListener("input",()=>{if(key){fields.hidden=true;msg.textContent="Editing raw JSON; form hidden to preserve your edits.";}});
- actions.append(close,save);d.append(actions);d.showModal();
+ actions.append(close,save);if(key){const apply=el("button","Apply locally");apply.onclick=async()=>{apply.disabled=true;try{sources=await invoke("apply_manifest_metadata",{key,data:editor.value});drawSources();msg.textContent="Local metadata applied; Package Hub updated.";}catch(e){msg.textContent=String(e);}finally{apply.disabled=false;}};actions.append(apply);}d.append(actions);d.showModal();
  }catch(e){$("source-status").textContent=String(e);}
 }
 async function reviewImport(data){

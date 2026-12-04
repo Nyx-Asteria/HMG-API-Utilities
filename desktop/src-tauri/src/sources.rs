@@ -29,6 +29,7 @@ pub struct Source {
     packages: Vec<Package>, distribution: Vec<serde_json::Value>,
     warning: Option<String>,
     #[serde(default)] imported_snapshot: bool,
+    #[serde(default)] discovery: Option<Discovery>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State { sources: Vec<Source> }
@@ -87,7 +88,7 @@ async fn discover(k:&str)->Result<Source,String>{
     let meta:Repo=serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid repository metadata: {e}"))?;
     if meta.full_name.to_ascii_lowercase()!=k{return Err("Repository identity changed; add its current URL".into())}
     let r=c.get(format!("https://api.github.com/repos/{k}/contents/Spark-Manifest.json")).header("Accept","application/vnd.github.raw+json").send().await.map_err(|e|format!("Network failure: {e}"))?;
-    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false};
+    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None};
     if r.status()==StatusCode::NOT_FOUND{
         source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:Some(meta.owner.login),description:meta.description,icon:None,tile:None,previews:vec![]});
     }else{
@@ -97,6 +98,7 @@ async fn discover(k:&str)->Result<Source,String>{
         source.publisher_manifest=true; source.distribution=m.distribution;
         source.packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone().or_else(||Some(meta.owner.login.clone()));}if p.description.is_none(){p.description=meta.description.clone();}p}).collect();
     }
+    source.discovery=Some(inspect_releases(&c,k,&source).await);
     Ok(source)
 }
 #[tauri::command]
@@ -119,7 +121,7 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Resu
     let result=discover(&k).await;
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let existing=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository no longer configured")?;
-    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
+    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.discovery=Some(inspect_releases_cached(&s,existing));existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
     save(&p,&state)?;Ok(state.sources)
 }
 #[tauri::command]
@@ -160,7 +162,7 @@ fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
         let (owner,name)=k.split_once('/').ok_or("Invalid repository")?;
         let name=name.to_owned();let owner=owner.to_owned();
         let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone().or_else(||Some(owner.clone()))}p}).collect();
-        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true});
+        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None});
     }
     Ok(out)
 }
@@ -227,4 +229,61 @@ mod import_tests{
         let a=Aggregate{schema_version:1,kind:"spark-repositories".into(),repositories:vec![m.clone(),m]};assert!(decode_import(&serde_json::to_vec(&a).unwrap()).is_err());
     }
     #[test]fn missing_source(){assert!(decode_import(br#"{"schemaVersion":1,"packages":[{"id":"a","name":"A"}]}"#).is_err());}
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Discovery { status:String, message:String, releases:Vec<Release>, warnings:Vec<String> }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Release { tag_name:String, #[serde(default)] name:Option<String>, #[serde(default)] body:Option<String>, #[serde(default)] published_at:Option<String>, prerelease:bool, draft:bool, assets:Vec<Asset> }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Asset { name:String, size:u64, #[serde(default)] digest:Option<String> }
+fn classify(source:&Source,releases:Vec<Release>)->Discovery {
+    let mut warnings=Vec::new();
+    for p in &source.packages {
+        for (label,missing) in [("icon",p.icon.as_deref().unwrap_or("").trim().is_empty()),("tile",p.tile.as_deref().unwrap_or("").trim().is_empty()),("preview",p.previews.iter().all(|x|x.trim().is_empty()))] {
+            if missing { warnings.push(format!("{}: missing {label}; generated artwork used",p.name)); }
+        }
+    }
+    let releases:Vec<_>=releases.into_iter().filter(|r|!r.draft).collect();
+    let (status,message)=if releases.is_empty(){("no_releases","No published releases found.".into())}
+    else if releases.iter().all(|r|r.assets.is_empty()){("no_assets","Published releases contain no downloadable assets.".into())}
+    else if source.distribution.is_empty(){("format_unknown","Packages not found in a verified expected format. Edit the manifest to specify package format and asset mappings. Icon, tile and preview are optional.".into())}
+    else{("mapping_pending","Distribution mappings supplied; package format and archive contents still require validation.".into())};
+    Discovery{status:status.into(),message,releases,warnings}
+}
+fn inspect_releases_cached(fresh:&Source,existing:&Source)->Discovery {
+    match &fresh.discovery {
+        Some(d) if d.status=="release_error"=>d.clone(),
+        Some(d)=>classify(existing,d.releases.clone()),
+        None=>classify(existing,vec![])
+    }
+}
+async fn inspect_releases(c:&Client,k:&str,s:&Source)->Discovery {
+    async fn fetch(c:&Client,k:&str)->Result<Vec<Release>,String>{
+        let r=c.get(format!("https://api.github.com/repos/{k}/releases?per_page=30")).send().await.map_err(|e|format!("Network failure: {e}"))?;
+        if !r.status().is_success(){return Err(status_error(r.status()))}
+        serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid release metadata: {e}"))
+    }
+    match fetch(c,k).await{Ok(r)=>classify(s,r),Err(e)=>{let mut d=classify(s,vec![]);d.status="release_error".into();d.message=format!("Release discovery failed: {e}");d}}
+}
+#[tauri::command]
+pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,data:String)->Result<Vec<Source>,String>{
+    let mut incoming=decode_import(data.as_bytes())?;
+    if incoming.len()!=1||incoming[0].key!=key{return Err("Manifest must match the selected repository".into())}
+    let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
+    let old=state.sources.iter_mut().find(|s|s.key==key).ok_or("Unknown repository")?;
+    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();
+    edited.discovery=old.discovery.as_ref().map(|d|if d.status=="release_error"{d.clone()}else{classify(&edited,d.releases.clone())});
+    edited.warning=Some("Local manifest overrides applied".into());*old=edited;
+    save(&p,&state)?;Ok(state.sources)
+}
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    #[test]fn diagnostics(){
+        let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A"}]}"#).unwrap().remove(0);
+        let d=classify(&s,vec![]);assert_eq!(d.status,"no_releases");assert_eq!(d.warnings.len(),3);
+        let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"unknown.zip".into(),size:10,digest:None}]};
+        assert_eq!(classify(&s,vec![r]).status,"format_unknown");
+    }
 }
