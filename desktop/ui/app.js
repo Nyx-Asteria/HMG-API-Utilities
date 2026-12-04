@@ -51,7 +51,7 @@ function drawCatalog(){
   title.onclick=()=>openPackageDetails(s,p);
   const visuals=el("div");visuals.className="package-art";
  for(const kind of ["icon","tile","preview"])visuals.append(artwork(p,kind));
- const info=el("div");info.className="package-info";info.append(title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));const preferred=preferredRelease(s,p);info.append(el("p",preferred?preferred.tag_name:(effectivePreference(s,p)==="commit"?"Commit resolution pending":"No preferred release found")));
+ const info=el("div");info.className="package-info";info.append(title,el("p",p.author||"Unknown author"),el("p",s.warning||p.description||""));const preferred=preferredRelease(s,p);info.append(el("p",preferred?preferred.tag_name:(effectivePreference(s,p)==="commit"?(s.commit_resolution?.message||"Commit resolution pending"):"No preferred release found")));
  card.append(check,visuals,info);root.append(card);
  }
 }
@@ -153,21 +153,25 @@ function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_pr
 function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
 function preferredRelease(s,p){
  const preference=effectivePreference(s,p);
- if(preference==="commit")return null;
+ if(preference==="commit")return s.commit_resolution?.status==="resolved"?orderedReleases(s).find(r=>r.tag_name===s.commit_resolution.tag)||null:null;
  return orderedReleases(s).find(r=>preference==="stable"?!r.prerelease:r.prerelease)||null;
 }
 function openPackageDetails(s,p){
  const d=makeDialog(p.name),msg=el("p"),preference=el("select"),versions=el("select"),details=el("div");
  const prefLabel=el("label","Preferred release"),verLabel=el("label","Published release");
- for(const [value,label] of [["inherit","Use global preference"],["stable","Latest stable"],["prerelease","Latest prerelease"],["commit","Latest commit-based release (pending)"]]){
+ for(const [value,label] of [["inherit","Use global preference"],["stable","Latest stable"],["prerelease","Latest prerelease"],["commit","Latest by Commit"]]){
   const o=el("option",label);o.value=value;preference.append(o);
  }
  preference.value=s.preferences?.[p.id]||"inherit";prefLabel.append(preference);verLabel.append(versions);
  let current=s;
+ const resolve=el("button","Resolve Latest by Commit");
+ async function resolveCommit(){resolve.disabled=true;preference.disabled=true;msg.textContent="Resolving published tags and commit ancestry…";try{sources=await invoke("resolve_latest_by_commit",{key:s.key});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent=current.commit_resolution?.message||"No resolution result";}catch(e){msg.textContent=String(e);}finally{resolve.disabled=false;preference.disabled=false;}}
+ resolve.onclick=resolveCommit;
  function populate(){
+  resolve.hidden=effectivePreference(current,p)!=="commit";
   const releases=orderedReleases(current),preferred=preferredRelease(current,p);
   versions.replaceChildren();
-  const placeholder=el("option",effectivePreference(current,p)==="commit"?"Commit ancestry not implemented — choose a release to inspect":"No preferred release — select a release");placeholder.value="";versions.append(placeholder);
+  const placeholder=el("option",effectivePreference(current,p)==="commit"?"Choose a release to inspect":"No preferred release — select a release");placeholder.value="";versions.append(placeholder);
   for(const [i,r] of releases.entries()){const o=el("option",r.tag_name+(r.prerelease?" · Prerelease":" · Stable")+(r===preferred||r.tag_name===preferred?.tag_name?" · Preferred":""));o.value=String(i);versions.append(o);}
   const index=releases.findIndex(r=>r.tag_name===preferred?.tag_name);versions.value=index<0?"":String(index);
   function show(){
@@ -184,10 +188,10 @@ function openPackageDetails(s,p){
  }
  preference.onchange=async()=>{
   const previous=current.preferences?.[p.id]||"inherit";preference.disabled=true;
-  try{sources=await invoke("set_package_preference",{key:s.key,packageId:p.id,preference:preference.value});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent="Preference saved";}
+  try{sources=await invoke("set_package_preference",{key:s.key,packageId:p.id,preference:preference.value});current=sources.find(x=>x.key===s.key);drawSources();populate();msg.textContent="Preference saved";if(effectivePreference(current,p)==="commit"&&!current.commit_resolution)await resolveCommit();}
   catch(e){preference.value=previous;msg.textContent=String(e);}
   finally{preference.disabled=false;}
  };
  const close=el("button","Close");close.onclick=()=>d.close();
- d.append(artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,verLabel,details,msg,close);populate();d.showModal();
+ d.append(artwork(p,"preview"),el("p",p.description||"No description supplied"),el("p","Source: "+s.key),el("p",s.discovery?.message||"Release discovery pending."),prefLabel,resolve,verLabel,details,msg,close);populate();d.showModal();if(effectivePreference(current,p)==="commit"){if(!current.commit_resolution)resolveCommit();else msg.textContent=current.commit_resolution.message;}
 }
