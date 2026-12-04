@@ -64,13 +64,25 @@ fn window_control(window: tauri::WebviewWindow, action: &str) -> Result<(), Stri
         _ => return Err("Unsupported window action".into()),
     }.map_err(|e| e.to_string())
 }
+#[tauri::command]
+async fn paste_url_text() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut clipboard = arboard::Clipboard::new().map_err(|_| "Clipboard unavailable".to_string())?;
+        let text = clipboard.get_text().map_err(|_| "Clipboard does not contain readable text".to_string())?;
+        let text = text.trim();
+        if text.is_empty() || text.len() > 8192 || text.chars().any(char::is_control) {
+            return Err("Clipboard does not contain a single usable URL".into());
+        }
+        Ok(text.to_owned())
+    }).await.map_err(|_| "Clipboard operation failed".to_string())?
+}
 fn main() {
     tauri::Builder::default().setup(|app| {
         let path = app.path().app_config_dir()?.join("settings.json");
         app.manage(sources::SourceStore(Mutex::new(path.with_file_name("sources.json"))));
         app.manage(Store(Mutex::new(path)));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![window_control, load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_volume, media::preview_usb_transfer])
+    }).invoke_handler(tauri::generate_handler![paste_url_text, window_control, load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_volume, media::preview_usb_transfer])
       .run(tauri::generate_context!()).expect("SPARK startup failed");
 }
 #[cfg(test)]

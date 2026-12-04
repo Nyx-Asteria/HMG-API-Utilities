@@ -167,7 +167,7 @@ function drawSources(){
   const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);const inspectBtn=el("button","Inspect local ZIP");inspectBtn.disabled=sourceBusy;inspectBtn.onclick=inspectArchive;buttons.append(inspectBtn);
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
- $("add-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;for(const id of ["import-file","import-url","export-all"])$(id).disabled=sourceBusy||!sourceReady||(id==="export-all"&&!sources.length);drawCatalog();
+ $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;for(const id of ["import-file","import-url","export-all"])$(id).disabled=sourceBusy||!sourceReady||(id==="export-all"&&!sources.length);drawCatalog();
 }
 async function sourceAction(command,params){
  if(sourceBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
@@ -175,6 +175,16 @@ async function sourceAction(command,params){
  catch(e){$("source-status").textContent=String(e);}
  finally{sourceBusy=false;drawSources();}
 }
+async function pasteURL(field,button,message){
+ button.disabled=true;
+ try{
+  const text=await invoke("paste_url_text");
+  if(!field.isConnected)return;
+  field.value=text;field.focus();message.textContent="URL pasted. Review before continuing.";
+ }catch(e){if(field.isConnected)message.textContent=String(e);}
+ finally{button.disabled=false;}
+}
+$("paste-source").onclick=()=>pasteURL($("source-url"),$("paste-source"),$("source-status"));
 $("source-form").addEventListener("submit",e=>{e.preventDefault();sourceAction("add_source",{url:$("source-url").value});});
 $("refresh-all").onclick=async()=>{if(sourceBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});artworkRequests.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
 (async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
@@ -193,7 +203,7 @@ function labelField(title,value,onChange){
 async function openBuilder(key){
  try{
  const data=await invoke("export_manifest_data",{key:key??null});
- const model=JSON.parse(data),d=makeDialog(key?"Manifest builder":"Export all manifests"),msg=el("p"),editor=el("textarea");
+ let model=JSON.parse(data);const d=makeDialog(key?"Manifest builder":"Export all manifests"),msg=el("p"),editor=el("textarea");
  editor.rows=12;editor.value=JSON.stringify(model,null,2);editor.setAttribute("aria-label","Manifest JSON");
  const fields=el("div");fields.className="builder-fields";
  function sync(){editor.value=JSON.stringify(model,null,2);}
@@ -202,7 +212,18 @@ async function openBuilder(key){
   for(const p of model.packages){
    const panel=el("div");panel.className="builder-package";const previews=el("div");previews.className="builder-art";
    let artTimer;function draw(){previews.replaceChildren(...["icon","tile","preview"].map(k=>artwork(p,k,key)));sync();}function delayedDraw(){sync();clearTimeout(artTimer);artTimer=setTimeout(()=>{if(panel.isConnected)draw();},500);}
-   panel.append(el("h3",p.id),labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean);delayedDraw();}),previews);
+   const header=el("div");header.className="builder-package-header";
+   const remove=el("button","Remove package");remove.type="button";remove.className="remove-package";
+   remove.onclick=()=>{
+    if(model.packages.length===1){msg.textContent="A manifest needs at least one package. To remove the last package, remove the repository instead.";return;}
+    if(!window.confirm("Remove "+p.name+" from this local manifest? This does not uninstall it or modify the publisher repository."))return;
+    try{
+     model=SparkManifest.removePackage(model,p.id);clearTimeout(artTimer);panel.remove();sync();
+     msg.textContent="Package removed from draft. Distribution references updated. Save or Apply locally to keep the change.";
+    }catch(e){msg.textContent=String(e);}
+   };
+   header.append(el("h3",p.id),remove);
+   panel.append(header,labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean);delayedDraw();}),previews);
    fields.append(panel);draw();
   }
  }
@@ -223,7 +244,7 @@ async function reviewImport(data){
 }
 $("export-all").onclick=()=>openBuilder(null);
 $("import-file").onclick=async()=>{try{const data=await invoke("open_manifest_file");if(data)await reviewImport(data);}catch(e){$("source-status").textContent=String(e);}};
-$("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el("input"),msg=el("p"),b=el("button","Review"),cancel=el("button","Cancel");input.type="url";input.autocomplete="off";input.spellcheck=false;input.placeholder="https://…/Spark-Manifest.json";input.setAttribute("aria-label","Manifest URL");cancel.onclick=()=>d.close();b.onclick=async()=>{b.disabled=true;try{const data=await invoke("fetch_manifest_url",{url:input.value});d.close();await reviewImport(data);}catch(e){if(d.isConnected)msg.textContent=String(e);else $("source-status").textContent=String(e);b.disabled=false;}};d.append(input,msg,b,cancel);d.showModal();};
+$("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el("input"),msg=el("p"),b=el("button","Review"),cancel=el("button","Cancel");input.type="url";input.autocomplete="off";input.spellcheck=false;input.placeholder="https://…/Spark-Manifest.json";input.setAttribute("aria-label","Manifest URL");cancel.onclick=()=>d.close();b.onclick=async()=>{b.disabled=true;try{const data=await invoke("fetch_manifest_url",{url:input.value});d.close();await reviewImport(data);}catch(e){if(d.isConnected)msg.textContent=String(e);else $("source-status").textContent=String(e);b.disabled=false;}};const paste=el("button","Paste");paste.onclick=()=>pasteURL(input,paste,msg);const row=el("div");row.className="url-entry";row.append(input,paste);d.append(row,msg,b,cancel);d.showModal();};
 
 function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_preference;}
 function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
@@ -270,9 +291,9 @@ function openPackageDetails(s,p){
    if(versions.value===""){details.append(el("p",releases.length?"Choose a published release to review.":"No published package release mapped to this package."));return;}
    const r=releases[Number(versions.value)];if(!r)return;
    details.append(el("h3",r.name||r.tag_name),el("p",(r.published_at||"Publication date unavailable")+(r.prerelease?" · Prerelease":" · Stable")),el("h3","Changelog"));
-   const notes=el("pre",r.body||"No changelog supplied.");notes.className="release-notes";details.append(notes,el("h3","Published assets"));
+   const notes=SparkMarkdown.render(document,r.body);details.append(notes,el("h3","Published assets"));
    if(!r.assets.length)details.append(el("p","No downloadable assets in this release."));
-   for(const asset of r.assets){const line=el("p",asset.name+" · "+asset.size.toLocaleString()+" bytes"+(asset.digest?" · Publisher digest available":""));details.append(line);}
+   const assetsPanel=el("details");assetsPanel.append(el("summary","All published assets ("+r.assets.length+")"));for(const asset of r.assets){const line=el("p",asset.name+" · "+asset.size.toLocaleString()+" bytes"+(asset.digest?" · Publisher digest available":""));assetsPanel.append(line);}details.append(assetsPanel);
    const mappings=(current.discovery?.mappings||[]).filter(m=>m.tag===r.tag_name&&m.package===p.id);
    details.append(el("h3","Declared package assets"));
    if(!mappings.length)details.append(el("p","No matching distribution mapping for this package and release."));
