@@ -253,7 +253,7 @@ struct Discovery { status:String, message:String, releases:Vec<Release>, warning
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Release { tag_name:String, #[serde(default)] name:Option<String>, #[serde(default)] body:Option<String>, #[serde(default)] published_at:Option<String>, prerelease:bool, draft:bool, assets:Vec<Asset> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Asset { name:String, size:u64, #[serde(default)] digest:Option<String> }
+struct Asset { name:String, size:u64, #[serde(default)] digest:Option<String>, #[serde(default)] browser_download_url:Option<String> }
 fn classify(source:&Source,releases:Vec<Release>)->Discovery {
     let mut warnings=Vec::new();
     for p in &source.packages {
@@ -303,7 +303,7 @@ mod discovery_tests {
     #[test]fn diagnostics(){
         let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A"}]}"#).unwrap().remove(0);
         let d=classify(&s,vec![]);assert_eq!(d.status,"no_releases");assert_eq!(d.warnings.len(),3);
-        let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"unknown.zip".into(),size:10,digest:None}]};
+        let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"unknown.zip".into(),size:10,digest:None,browser_download_url:None}]};
         assert_eq!(classify(&s,vec![r]).status,"format_unknown");
     }
 }
@@ -477,7 +477,74 @@ mod mapping_tests{
  #[test]fn paths(){for p in ["../a.zip","a/../b.zip","C:/a.zip","/a.zip","a\\b.zip","a//b.zip"]{assert!(!safe_member(p));}assert!(safe_member("nested/a.zip"));}
  #[test]fn declared_bundle(){
   let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A"},{"id":"b","name":"B"}],"distribution":[{"assetPattern":"suite-*.zip","format":"bundle","packages":["a","b"],"members":[{"package":"a","path":"a.zip"},{"package":"b","path":"b.zip"}]}]}"#).unwrap().remove(0);
-  let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"suite-1.zip".into(),size:10,digest:None}]};
+  let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"suite-1.zip".into(),size:10,digest:None,browser_download_url:None}]};
   let (m,e)=map_assets(&s,&[r]);assert!(e.is_empty());assert_eq!(m.len(),2);
  }
+}
+
+#[derive(Clone,Debug,Serialize)]
+pub struct InspectedAsset{asset:String,tag:String,asset_sha256:String,publisher_digest_verified:bool,format:String,candidates:Vec<crate::archive::Candidate>,warnings:Vec<String>}
+#[derive(Debug,Serialize)]
+pub struct ReleaseInspection{assets:Vec<InspectedAsset>,preferred:Vec<PreferredCandidate>,warnings:Vec<String>}
+#[derive(Debug,Serialize)]
+struct PreferredCandidate{id:String,version:String,sha256:String,asset:String,path:String,format:String}
+fn preferred_candidates(assets:&[InspectedAsset])->(Vec<PreferredCandidate>,Vec<String>){
+    let mut groups:std::collections::BTreeMap<(String,String),Vec<(&InspectedAsset,&crate::archive::Candidate)>>=Default::default();
+    for a in assets{for c in &a.candidates{groups.entry((c.id.clone(),c.version.clone())).or_default().push((a,c));}}
+    let mut out=Vec::new();let mut warnings=Vec::new();
+    for ((id,version),mut group) in groups{
+        let digests:HashSet<_>=group.iter().map(|(_,c)|&c.sha256).collect();
+        if digests.len()!=1{warnings.push(format!("{id} {version}: conflicting package hashes; no preferred distribution"));continue;}
+        group.sort_by_key(|(a,c)|(if c.path=="(archive root)"{0}else if a.candidates.len()==1{1}else{2},a.asset.clone(),c.path.clone()));
+        let (a,c)=group[0];
+        out.push(PreferredCandidate{id,version,sha256:c.sha256.clone(),asset:a.asset.clone(),path:c.path.clone(),format:a.format.clone()});
+    }
+    (out,warnings)
+}
+fn validate_asset_url(k:&str,tag:&str,asset:&Asset)->Result<Url,String>{
+    let url=Url::parse(asset.browser_download_url.as_deref().ok_or("Missing release asset URL; refresh repository")?).map_err(|e|e.to_string())?;
+    if url.scheme()!="https"||url.host_str()!=Some("github.com")||url.port().is_some()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some(){return Err("Unexpected release asset URL".into())}
+    let mut expected=Url::parse(&format!("https://github.com/{k}/releases/download/")).map_err(|e|e.to_string())?;
+    {let mut p=expected.path_segments_mut().map_err(|_|"Invalid asset URL")?;p.pop_if_empty();p.push(tag);p.push(&asset.name);}
+    // GitHub may preserve owner/repository casing; only these two path segments are case-insensitive.
+    let got:Vec<_>=url.path().split('/').collect();let want:Vec<_>=expected.path().split('/').collect();
+    if got.len()!=want.len()||got.iter().zip(want.iter()).enumerate().any(|(i,(a,b))|if i==1||i==2{!a.eq_ignore_ascii_case(b)}else{a!=b}){return Err("Release asset URL does not match repository, tag and filename".into())}
+    Ok(url)
+}
+#[tauri::command]
+pub async fn inspect_release_assets(store:tauri::State<'_,SourceStore>,key:String,tag:String)->Result<ReleaseInspection,String>{
+    use sha2::{Sha256,Digest};
+    const MAX:u64=64*1024*1024;
+    let k=self::key(&format!("https://github.com/{key}"))?;
+    let assets={let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;let r=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag&&!r.draft)).ok_or("Unknown published release")?;r.assets.clone()};
+    let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
+        let u=attempt.url();
+        if attempt.previous().len()<4&&u.scheme()=="https"&&matches!(u.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))&&u.port().is_none()&&u.username().is_empty()&&u.password().is_none(){attempt.follow()}else{attempt.stop()}
+    })).build().map_err(|e|e.to_string())?;
+    let mut inspected=Vec::new();let mut warnings=Vec::new();let mut count=0;let mut budget=0u64;
+    for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")){
+        if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
+        count+=1;budget=budget.saturating_add(a.size);
+        let result=async{
+            let url=validate_asset_url(&k,&tag,a)?;
+            let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
+            if !r.status().is_success(){return Err(format!("Asset HTTP {}",r.status()))}
+            let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX as usize||b.len()+chunk.len()>a.size as usize{return Err("Asset exceeds declared size or inspection limit".into())}b.extend_from_slice(&chunk);}
+            if b.len() as u64!=a.size{return Err("Asset size mismatch".into())}
+            let digest=format!("{:x}",Sha256::digest(&b));
+            let verified=if let Some(expected)=&a.digest{if expected.to_ascii_lowercase()!=format!("sha256:{digest}"){return Err("Publisher asset digest mismatch or unsupported digest".into())}true}else{false};
+            let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect(&b)).await.map_err(|e|e.to_string())??;
+            Ok(InspectedAsset{asset:a.name.clone(),tag:tag.clone(),asset_sha256:digest,publisher_digest_verified:verified,format:inspection.format,candidates:inspection.candidates,warnings:inspection.warnings})
+        }.await;
+        match result{Ok(a)=>inspected.push(a),Err(e)=>warnings.push(format!("{}: {e}",a.name))}
+    }
+    if count==0{warnings.push("No eligible ZIP assets found".into());}
+    let (preferred,issues)=preferred_candidates(&inspected);warnings.extend(issues);
+    if !warnings.is_empty(){warnings.push("Inspection incomplete or ambiguous; do not treat preferred candidates as an approved transfer plan.".into());}
+    Ok(ReleaseInspection{assets:inspected,preferred,warnings})
+}
+#[cfg(test)]
+mod release_inspection_tests{
+ use super::*;
+ #[test]fn asset_origin(){let mut a=Asset{name:"x.zip".into(),size:1,digest:None,browser_download_url:Some("https://github.com/A/B/releases/download/v1/x.zip".into())};assert!(validate_asset_url("a/b","v1",&a).is_ok());a.browser_download_url=Some("https://example.com/x.zip".into());assert!(validate_asset_url("a/b","v1",&a).is_err());}
 }

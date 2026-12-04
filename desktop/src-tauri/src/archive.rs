@@ -11,10 +11,10 @@ const MAX_METADATA:u64=128*1024;
 const MAX_MEMBERS:usize=32;
 #[derive(Deserialize)]
 struct Metadata{id:String,name:String,version:String,hmgapi:String,#[serde(default)] authors:Vec<String>,#[serde(default)] requires:Vec<Relation>,#[serde(default)] conflicts:Vec<Relation>}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub(crate) struct Candidate{pub path:String,pub id:String,pub name:String,pub version:String,pub hmgapi:String,pub sha256:String,pub bytes:usize,pub authors:Vec<String>,pub requires:Vec<Relation>,pub conflicts:Vec<Relation>}
 #[derive(Debug,Serialize)]
-struct Candidate{path:String,id:String,name:String,version:String,hmgapi:String,sha256:String,bytes:usize,authors:Vec<String>,requires:Vec<Relation>,conflicts:Vec<Relation>}
-#[derive(Debug,Serialize)]
-pub struct Inspection{format:String,candidates:Vec<Candidate>,warnings:Vec<String>}
+pub struct Inspection{pub format:String,pub(crate) candidates:Vec<Candidate>,pub warnings:Vec<String>}
 fn safe_path(path:&str)->bool{
     let path=path.strip_suffix('/').unwrap_or(path);
     !path.is_empty()&&path.len()<=512&&path.split('/').all(|s|!s.is_empty()&&s!="."&&s!=".."&&!s.ends_with('.')&&!s.ends_with(' ')&&!s.chars().any(|c|c.is_control()||"\\:<>\"|?*".contains(c)))
@@ -54,7 +54,7 @@ fn wrapper_path(name:&str)->bool{
     let p:Vec<_>=name.split('/').collect();
     p.len()==3&&p[0].eq_ignore_ascii_case("HMGAPI")&&p[1].eq_ignore_ascii_case("updates")&&p[2].to_ascii_lowercase().ends_with(".zip")
 }
-fn inspect(bytes:&[u8])->Result<Inspection,String>{
+pub(crate) fn inspect(bytes:&[u8])->Result<Inspection,String>{
     if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds 64 MiB inspection limit".into())}
     if let Some(c)=standalone(bytes,"(archive root)")?{return Ok(Inspection{format:"standalone candidate".into(),candidates:vec![c],warnings:vec!["Structural recognition only; publisher signature and compatibility not verified.".into()]})}
     let mut z=ZipArchive::new(Cursor::new(bytes)).map_err(|e|e.to_string())?;

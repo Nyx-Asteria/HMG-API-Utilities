@@ -217,7 +217,7 @@ function openPackageDetails(s,p){
    details.append(el("h3","Declared package assets"));
    if(!mappings.length)details.append(el("p","No matching distribution mapping for this package and release."));
    for(const m of mappings)details.append(el("p",m.asset+" · "+m.format+(m.member?" · "+m.member:"")));
-   details.append(el("p","Asset mappings are metadata only; archive validation is pending. No download is enabled."));
+   const inspect=el("button","Inspect published ZIP assets");inspect.onclick=()=>inspectPublished(current.key,r.tag_name,inspect);details.append(inspect,el("p","Inspection downloads ZIP bytes into memory only. No USB writes are enabled."));
   }
   versions.onchange=show;show();
  }
@@ -272,4 +272,12 @@ function selectionWarnings(s,p){
  }
  const cycle=walk({s,p});if(cycle)out.push("Declared dependency cycle: "+cycle.join(" → "));
  return [...new Set(out)];
+}
+
+async function inspectPublished(key,tag,button){
+ button.disabled=true;const old=button.textContent;button.textContent="Inspecting ZIP assets…";
+ try{const result=await invoke("inspect_release_assets",{key,tag});const d=makeDialog("Published asset inspection · "+tag);
+ for(const a of result.assets){d.append(el("h3",a.asset),el("p",a.format+" · "+(a.publisher_digest_verified?"Publisher asset digest matched":"No publisher digest supplied")));for(const c of a.candidates)d.append(el("p",c.name+" · "+c.version+" · "+c.id+" · "+c.path),el("p","SHA-256: "+c.sha256),...relationDetails(c));for(const w of a.warnings)d.append(el("p","⚠ "+w));}
+ d.append(el("h3","Preferred equivalent distributions"));for(const c of result.preferred)d.append(el("p",c.id+" "+c.version+" → "+c.asset+" · "+c.path));for(const w of result.warnings)d.append(el("p","⚠ "+w));d.append(el("p","Results are structural inspection only; signatures and transfer eligibility are not verified."));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();
+ }catch(e){const d=makeDialog("Inspection failed");d.append(el("p",String(e)));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();}finally{button.disabled=false;button.textContent=old;}
 }
