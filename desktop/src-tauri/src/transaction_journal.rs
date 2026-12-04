@@ -27,7 +27,7 @@ impl IntentRecord{
   Journal{volume_id:self.volume_id.clone(),root:self.root.clone(),capacity:self.capacity,
    entries:self.entries.iter().map(|e|Entry{filename:e.filename.clone(),sha256:e.sha256.clone(),bytes:e.bytes}).collect()}
  }
- fn validate(&self)->Result<(),String>{
+ pub(crate) fn validate(&self)->Result<(),String>{
   if self.schema_version!=1||!self.model().validate()||self.volume_id.len()>2048||self.root.len()>4096||
    self.volume_id.chars().any(char::is_control)||self.root.chars().any(char::is_control)||
    !hash(&self.destination_snapshot)||!hash(&self.next_inventory_sha256)||
@@ -83,6 +83,56 @@ pub(crate) fn persist(dir:&Path,record:&IntentRecord)->Result<String,String>{
  if load(dir,&id)?!=*record{return Err("Journal readback mismatch".into())}
  Ok(id)
 }
+// Preserve exact original/proposed inventory bytes locally, separately from
+// the immutable intent. A journal is recoverable only once its payloads exist.
+pub(crate) struct InventoryPayload{pub previous:Option<Vec<u8>>,pub next:Vec<u8>}
+impl InventoryPayload{
+ pub(crate) fn validate(&self,r:&IntentRecord)->Result<(),String>{
+  r.validate()?;
+  if self.next.is_empty()||self.next.len()>1024*1024||digest(&self.next)!=r.next_inventory_sha256||
+   self.previous.as_ref().is_some_and(|b|b.is_empty()||b.len()>1024*1024)||
+   self.previous.as_ref().map(|b|digest(b))!=r.previous_inventory_sha256{
+   return Err("Inventory payload does not match transaction intent".into())
+  }
+  Ok(())
+ }
+}
+fn store_payload(dir:&Path,bytes:&[u8])->Result<(),String>{
+ let id=digest(bytes);let target=dir.join(format!("{id}.inventory"));
+ let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
+ tmp.write_all(bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
+ match tmp.persist_noclobber(&target){
+  Ok(f)=>f.sync_all().map_err(|e|e.to_string())?,
+  Err(e) if e.error.kind()==std::io::ErrorKind::AlreadyExists=>{},
+  Err(e)=>return Err(e.to_string()),
+ }
+ if read_payload(dir,&id)?!=bytes{return Err("Local inventory payload mismatch".into())}
+ #[cfg(unix)]fs::File::open(dir).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+ Ok(())
+}
+fn read_payload(dir:&Path,id:&str)->Result<Vec<u8>,String>{
+ if !hash(id){return Err("Invalid inventory payload identifier".into())}
+ check_directory(dir)?;
+ let p=dir.join(format!("{id}.inventory"));let m=fs::symlink_metadata(&p).map_err(|e|e.to_string())?;
+ if !m.is_file()||m.file_type().is_symlink()||m.len()>1024*1024{return Err("Invalid local inventory payload file".into())}
+ let mut b=Vec::new();fs::File::open(&p).map_err(|e|e.to_string())?.take(1024*1024+1).read_to_end(&mut b).map_err(|e|e.to_string())?;
+ if b.is_empty()||b.len()>1024*1024||digest(&b)!=id{return Err("Local inventory payload digest mismatch".into())}
+ Ok(b)
+}
+pub(crate) fn persist_with_inventory(dir:&Path,r:&IntentRecord,payload:&InventoryPayload)->Result<String,String>{
+ check_directory(dir)?;payload.validate(r)?;
+ // Payload first, intent last. A crash can leave harmless orphan payloads,
+ // but never a newly committed intent referencing not-yet-written payloads.
+ if let Some(b)=&payload.previous{store_payload(dir,b)?;}
+ store_payload(dir,&payload.next)?;
+ persist(dir,r)
+}
+pub(crate) fn load_with_inventory(dir:&Path,id:&str)->Result<(IntentRecord,InventoryPayload),String>{
+ let r=load(dir,id)?;
+ let previous=r.previous_inventory_sha256.as_ref().map(|h|read_payload(dir,h)).transpose()?;
+ let p=InventoryPayload{previous,next:read_payload(dir,&r.next_inventory_sha256)?};
+ p.validate(&r)?;Ok((r,p))
+}
 // The old inventory may legitimately still exist after package publication.
 // Map its exact original bytes to Pending rather than a foreign collision.
 pub(crate) fn observe_inventory(record:&IntentRecord,actual:Option<&[u8]>)->Observed{
@@ -104,6 +154,22 @@ pub(crate) fn observe_inventory(record:&IntentRecord,actual:Option<&[u8]>)->Obse
  }
  #[test]fn invalid_record(){
   let d=tempfile::tempdir().unwrap();let mut r=fixture();r.entries[0].filename="../example.zip".into();assert!(persist(d.path(),&r).is_err());assert!(load(d.path(),"../bad").is_err());assert_eq!(fs::read_dir(d.path()).unwrap().count(),0);
+ }
+ #[test]fn payload_roundtrip_and_corruption(){
+  let d=tempfile::tempdir().unwrap();let r=fixture();
+  let p=InventoryPayload{previous:Some(b"old".to_vec()),next:b"new".to_vec()};
+  let id=persist_with_inventory(d.path(),&r,&p).unwrap();
+  let (record,bytes)=load_with_inventory(d.path(),&id).unwrap();assert_eq!(record,r);assert_eq!(bytes.next,b"new");
+  assert_eq!(persist_with_inventory(d.path(),&r,&p).unwrap(),id);
+  let target=d.path().join(format!("{}.inventory",r.next_inventory_sha256));fs::write(&target,b"corrupted").unwrap();
+  assert!(load_with_inventory(d.path(),&id).is_err());
+  assert!(persist_with_inventory(d.path(),&r,&p).is_err());assert_eq!(fs::read(target).unwrap(),b"corrupted");
+ }
+ #[test]fn payload_intent_mismatch(){
+  let d=tempfile::tempdir().unwrap();let r=fixture();
+  let p=InventoryPayload{previous:None,next:b"new".to_vec()};
+  assert!(persist_with_inventory(d.path(),&r,&p).is_err());
+  assert_eq!(fs::read_dir(d.path()).unwrap().count(),0);
  }
  #[test]fn inventory_recovery(){
   let r=fixture();assert_eq!(observe_inventory(&r,Some(b"old")),Observed::Missing);
