@@ -18,14 +18,15 @@ mod publication;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-struct Settings { schema_version: u32, theme: String, display_mode: String, release_preference: String }
+struct Settings { schema_version: u32, theme: String, display_mode: String, catalog_sort: String, release_preference: String }
 impl Default for Settings {
-    fn default() -> Self { Self { schema_version: 1, theme: "kia".into(), display_mode: "icons".into(), release_preference: "stable".into() } }
+    fn default() -> Self { Self { schema_version: 1, theme: "kia".into(), display_mode: "icons".into(), catalog_sort: "alphabetical".into(), release_preference: "stable".into() } }
 }
 impl Settings {
     fn validate(&self) -> Result<(), String> {
         if self.schema_version != 1 || !["kia","hyundai_light","hyundai_dark","genesis"].contains(&self.theme.as_str())
             || !["icons","previews","list"].contains(&self.display_mode.as_str())
+            || !["updated","alphabetical","release_date"].contains(&self.catalog_sort.as_str())
             || !["stable","prerelease","commit"].contains(&self.release_preference.as_str()) {
             return Err("Unsupported settings values or schema".into());
         }
@@ -106,6 +107,12 @@ mod tests {
         fs::write(&p, b"invalid").unwrap();
         assert!(write_settings(&p, &Settings::default()).is_err());
         assert_eq!(fs::read(&p).unwrap(), b"invalid");
+    }
+    #[test] fn sort_settings_migrate() {
+        let s: Settings = serde_json::from_str(r#"{"schema_version":1,"theme":"kia","display_mode":"icons","release_preference":"stable"}"#).unwrap();
+        assert_eq!(s.catalog_sort,"alphabetical"); assert!(s.validate().is_ok());
+        let mut s=s; s.catalog_sort="updated".into();assert!(s.validate().is_ok());
+        s.catalog_sort="unknown".into();assert!(s.validate().is_err());
     }
     #[test] fn invalid_settings_rejected() {
         let mut s = Settings::default(); s.schema_version = 99; assert!(s.validate().is_err());

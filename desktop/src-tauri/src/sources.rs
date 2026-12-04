@@ -43,6 +43,7 @@ pub struct Source {
     #[serde(default)] commit_resolution: Option<CommitResolution>,
     #[serde(default)] package_commit_resolutions: std::collections::BTreeMap<String,CommitResolution>,
     #[serde(default)] default_branch: Option<String>,
+    #[serde(default)] pushed_at: Option<String>,
     #[serde(default)] inspections: std::collections::BTreeMap<String,CachedInspection>,
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -96,7 +97,7 @@ fn status_error(s:StatusCode)->String{
     match s.as_u16(){404=>"Repository unavailable or private".into(),403|429=>"GitHub access denied or API rate limited".into(),_=>format!("GitHub returned HTTP {s}")}
 }
 #[derive(Deserialize)]
-struct Repo { full_name:String, name:String, description:Option<String>, owner:Owner, default_branch:String, #[serde(default)] fork:bool, #[serde(default)] parent:Option<ParentRepo> }
+struct Repo { full_name:String, name:String, description:Option<String>, owner:Owner, default_branch:String, #[serde(default)] pushed_at:Option<String>, #[serde(default)] fork:bool, #[serde(default)] parent:Option<ParentRepo> }
 #[derive(Deserialize)]
 struct ParentRepo{full_name:String}
 #[derive(Deserialize)]
@@ -108,8 +109,8 @@ async fn discover(k:&str)->Result<Source,String>{
     let meta:Repo=serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid repository metadata: {e}"))?;
     if meta.full_name.to_ascii_lowercase()!=k{return Err("Repository identity changed; add its current URL".into())}
     let r=c.get(format!("https://api.github.com/repos/{k}/contents/Spark-Manifest.json")).header("Accept","application/vnd.github.raw+json").send().await.map_err(|e|format!("Network failure: {e}"))?;
-    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,inspections:Default::default()};
-    source.default_branch=Some(meta.default_branch.clone());
+    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,pushed_at:None,inspections:Default::default()};
+    source.default_branch=Some(meta.default_branch.clone());source.pushed_at=meta.pushed_at.clone();
     if r.status()==StatusCode::NOT_FOUND{
         source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,long_description:None,preferred_artwork:None,icon:None,tile:None,previews:vec![]});
     }else{
@@ -160,7 +161,7 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Resu
             }else{
                 if old.imported_snapshot{
                     let discovery=inspect_releases_cached(&fresh,&old);
-                    let branch=fresh.default_branch.clone();fresh=old.clone();fresh.default_branch=branch;fresh.discovery=Some(discovery);
+                    let branch=fresh.default_branch.clone();let pushed=fresh.pushed_at.clone();fresh=old.clone();fresh.default_branch=branch;fresh.pushed_at=pushed;fresh.discovery=Some(discovery);
                     fresh.warning=Some("Repository reachable; imported metadata preserved".into());
                 }
                 fresh.enabled=old.enabled;fresh.preferences=old.preferences.clone();
@@ -216,7 +217,7 @@ fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
         let (owner,name)=k.split_once('/').ok_or("Invalid repository")?;
         let name=name.to_owned();let _owner=owner.to_owned();
         let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone()}p}).collect();
-        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,inspections:Default::default()});
+        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,pushed_at:None,inspections:Default::default()});
     }
     Ok(out)
 }
@@ -335,7 +336,7 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
     if !issues.is_empty(){return Err(issues.join("; "))}
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let old=state.sources.iter_mut().find(|s|s.key==key).ok_or("Unknown repository")?;
-    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();edited.default_branch=old.default_branch.clone();edited.inspections=old.inspections.clone();edited.preferences=old.preferences.clone();edited.preferences.retain(|id,_|edited.packages.iter().any(|p|&p.id==id));
+    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();edited.default_branch=old.default_branch.clone();edited.pushed_at=old.pushed_at.clone();edited.inspections=old.inspections.clone();edited.preferences=old.preferences.clone();edited.preferences.retain(|id,_|edited.packages.iter().any(|p|&p.id==id));
     edited.discovery=old.discovery.as_ref().map(|d|{
         let mut next=classify(&edited,d.releases.clone());
         if d.status=="release_error"{next.status=d.status.clone();next.message=d.message.clone();}
