@@ -131,3 +131,27 @@ mod tests{
  #[cfg(target_os="linux")]
  #[test]fn usb_only(){let list:BlockList=serde_json::from_str(r#"{"blockdevices":[{"name":"sdb","type":"disk","tran":"usb","children":[{"name":"sdb1","type":"part","fstype":"exfat","uuid":"ABCD","mountpoints":["/media/usb"],"fssize":1000,"fsavail":500}]},{"name":"sda","type":"disk","tran":"sata","fstype":"exfat","uuid":"NO","mountpoints":["/mnt/internal"],"fssize":1000,"fsavail":500}]}"#).unwrap();assert_eq!(linux_volumes(list).len(),1);}
 }
+
+#[tauri::command]
+pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>)->Result<crate::transfer_plan::Plan,String>{
+ use crate::transfer_plan::{Existing,Lock,plan};
+ if requests.is_empty()||requests.len()>64{return Err("Select between 1 and 64 package releases".into())}
+ let preference={let p=settings.0.lock().map_err(|e|e.to_string())?;crate::read_settings(&p)?.release_preference};
+ let incoming=requests.iter().map(|r|crate::sources::transfer_candidate(&store,r,&preference)).collect::<Result<Vec<_>,_>>()?;
+ tauri::async_runtime::spawn_blocking(move||{
+  let volume=select_volume(&id,&root)?;
+  let path=Path::new(&volume.root);
+  let metadata=usb_inventory::read(path);
+  let (entries,warnings)=scan(path)?;
+  let complete=!warnings.iter().any(|w|w.contains("limited"))&&!entries.iter().any(|e|e.warning.as_deref().is_some_and(|w|w.contains("budget")||w.contains("changed")));
+  let existing:Vec<_>=entries.iter().map(|e|{
+   let a=usb_inventory::associate(&metadata,&e.filename,e.package.as_ref());
+   Existing{filename:e.filename.clone(),id:e.package.as_ref().map(|p|p.id.clone()),version:e.package.as_ref().map(|p|p.version.clone()),sha256:e.package.as_ref().map(|p|p.sha256.clone()),lock:match a.lock_state.as_str(){"locked"=>Lock::Locked,"unlocked"=>Lock::Unlocked,_=>Lock::Unknown}}
+  }).collect();
+  let current=select_volume(&id,&root)?;
+  if current.capacity!=volume.capacity{return Err("Volume changed during planning".into())}
+  let mut result=plan(&existing,&incoming,current.free,complete,metadata.status!="invalid",false);
+  result.blockers.push("Preview only: dependency, signing, coexistence and write-safety gates not yet implemented".into());
+  Ok(result)
+ }).await.map_err(|e|e.to_string())?
+}

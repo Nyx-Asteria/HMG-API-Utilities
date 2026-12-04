@@ -627,3 +627,49 @@ async fn auto_inspect_unmanifested(source:&mut Source){
     }
     discover_packages_from_inspections(source);
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct PlanRequest{pub repository:String,pub package_id:String,pub tag:String}
+pub(crate) fn transfer_candidate(store:&SourceStore,request:&PlanRequest,global_preference:&str)->Result<crate::transfer_plan::Incoming,String>{
+    use crate::transfer_plan::{Incoming,Intent};
+    let k=key(&format!("https://github.com/{}",request.repository))?;
+    let guard=store.0.lock().map_err(|e|e.to_string())?;
+    let state=read(&guard)?;
+    let s=state.sources.iter().find(|s|s.key==k&&s.enabled).ok_or("Unknown or disabled source")?;
+    let p=s.packages.iter().find(|p|p.id==request.package_id).ok_or("Unknown package")?;
+    let d=s.discovery.as_ref().ok_or("No release discovery")?;
+    if d.status=="release_error"||d.status=="mapping_error"{return Err("Refresh or correct repository metadata".into())}
+    let r=d.releases.iter().find(|r|r.tag_name==request.tag&&!r.draft).ok_or("Unknown published release")?;
+    let cache=s.inspections.get(&r.tag_name).ok_or("Inspect this release first")?;
+    if cache.assets!=r.assets||!cache.result.warnings.is_empty(){return Err("Inspection stale or incomplete".into())}
+    let id=p.internal_id.as_deref().unwrap_or(&p.id);
+    let mappings:Vec<_>=d.mappings.iter().filter(|m|m.package==p.id&&m.tag==r.tag_name).collect();
+    let mut candidates=Vec::new();
+    for a in &cache.result.assets{
+        for c in &a.candidates{
+            if c.id!=id{continue}
+            if (s.publisher_manifest||s.imported_snapshot)&&!mappings.iter().any(|m|m.asset==a.asset&&m.member.as_deref().unwrap_or("(archive root)")==c.path){continue}
+            if !cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256){continue}
+            candidates.push((a,c));
+        }
+    }
+    if candidates.is_empty(){return Err("No inspected artifact matches this package".into())}
+    let unique:HashSet<_>=candidates.iter().map(|(_,c)|(&c.version,&c.sha256)).collect();
+    if unique.len()!=1{return Err("Multiple distinct builds in this release; review manually".into())}
+    candidates.sort_by_key(|(a,c)|(if c.path=="(archive root)"{0}else if a.candidates.len()==1{1}else{2},a.asset.clone(),c.path.clone()));
+    let (a,c)=candidates[0];
+    let filename=if c.path=="(archive root)"{a.asset.clone()}else{c.path.rsplit('/').next().ok_or("Missing member filename")?.to_owned()};
+    let preference=s.preferences.get(&p.id).map(String::as_str).unwrap_or(global_preference);
+    // Historical/manual choice is always protected when preferred status is unknown.
+    let preferred=if preference=="commit"{s.package_commit_resolutions.get(&p.id).and_then(|x|if x.status=="resolved"{x.tag.clone()}else{None})}else{
+        let mut eligible:Vec<_>=d.releases.iter().filter(|r|!r.draft&&r.prerelease==(preference=="prerelease")).filter(|r|{
+            if let Some(cache)=s.inspections.get(&r.tag_name){
+                cache.result.warnings.is_empty()&&cache.assets==r.assets&&cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)&&(!(s.publisher_manifest||s.imported_snapshot)||d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name&&m.asset==a.asset&&m.member.as_deref().unwrap_or("(archive root)")==c.path))))
+            }else{d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name)}
+        }).collect();
+        eligible.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
+        eligible.first().map(|r|r.tag_name.clone())
+    };
+    Ok(Incoming{filename,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bytes:c.bytes as u64,intent:if preferred.as_deref()==Some(r.tag_name.as_str()){Intent::AddPreferred}else{Intent::AddHistorical},supersedes:None})
+}
