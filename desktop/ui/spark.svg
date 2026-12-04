@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><defs><linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c366ff"/><stop offset="1" stop-color="#438dff"/></linearGradient></defs><rect width="128" height="128" rx="25" fill="#181920"/><path d="M74 13 L30 70 H59 L49 115 L100 52 H69 Z" fill="url(#bolt)"/></svg>
