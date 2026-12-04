@@ -21,13 +21,11 @@ jobs:
           workspaces: desktop/src-tauri -> target
           shared-key: windows-x64
           cache-on-failure: true
-      - name: Frontend syntax
+      - name: Frontend syntax and tests
+        shell: bash
         run: |
-          node --check desktop/ui/app.js
-          node --check desktop/ui/versions.js
-          node desktop/tests/versions.test.js
-          node --check desktop/ui/provenance.js
-          node desktop/tests/provenance.test.js
+          for file in desktop/ui/*.js; do node --check "$file" || exit 1; done
+          for file in desktop/tests/*.test.js; do node "$file" || exit 1; done
       - name: Rust tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
       - name: Build portable executable

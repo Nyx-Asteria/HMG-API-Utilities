@@ -9,8 +9,19 @@ pub(crate) struct StagedSummary{
  pub id:String,pub version:String,pub sha256:String,pub bytes:u64,
  pub publisher_digest_verified:bool,
 }
-pub(crate) struct StagedFile{pub path:PathBuf,pub summary:StagedSummary}
+pub(crate) struct StagedFile{pub index:usize,pub path:PathBuf,pub summary:StagedSummary}
 pub(crate) struct StagedBatch{_directory:tempfile::TempDir,pub files:Vec<StagedFile>}
+impl StagedBatch{
+ // An owned batch is the only source of staged paths. Recheck bytes at handoff.
+ pub(crate) fn read_verified(&self,index:usize)->Result<Vec<u8>,String>{
+  let file=self.files.iter().find(|f|f.index==index).ok_or("Missing staged package")?;
+  verify_file(&file.path,&file.summary.sha256,file.summary.bytes)?;
+  let mut bytes=Vec::new();
+  fs::File::open(&file.path).map_err(|e|e.to_string())?.take(file.summary.bytes+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+  if bytes.len() as u64!=file.summary.bytes||digest(&bytes)!=file.summary.sha256{return Err("Staged bytes changed during handoff".into())}
+  Ok(bytes)
+ }
+}
 fn digest(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
 fn check_identity(c:&archive::Candidate,i:&Incoming,r:&ResolvedTransfer)->Result<(),String>{
  if c.id!=i.id||c.version!=i.version||c.sha256!=i.sha256||c.bytes as u64!=i.bytes||
@@ -66,7 +77,7 @@ pub(crate) async fn stage(incoming:&[Incoming],resolved:&[ResolvedTransfer],indi
    let (package,c)=archive::exact_package_bytes(&bytes,r.member.as_deref())?;
    check_identity(&c,i,r)?;
    let path=write_exact(dir.path(),index,&package,&i.sha256)?;
-   files.push(StagedFile{path,summary:StagedSummary{id:i.id.clone(),version:i.version.clone(),sha256:i.sha256.clone(),bytes:i.bytes,publisher_digest_verified}});
+   files.push(StagedFile{index,path,summary:StagedSummary{id:i.id.clone(),version:i.version.clone(),sha256:i.sha256.clone(),bytes:i.bytes,publisher_digest_verified}});
   }
  }
  // Verify all staged files again before handing ownership to any future writer.

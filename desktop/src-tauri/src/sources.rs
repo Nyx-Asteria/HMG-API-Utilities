@@ -748,7 +748,7 @@ pub(crate) struct ResolvedTransfer{
     pub(crate) repository:String,pub(crate) tag:String,pub(crate) asset:String,pub(crate) asset_sha256:String,pub(crate) member:Option<String>,
     pub(crate) id:String,pub(crate) version:String,pub(crate) sha256:String,
     #[serde(skip)] pub(crate) asset_metadata:Asset,
-    bundle:Option<crate::dependency_review::BundleKey>,
+    pub(crate) bundle:Option<crate::dependency_review::BundleKey>,
     #[serde(skip)] pub(crate) requires:Vec<Relation>,
     #[serde(skip)] pub(crate) conflicts:Vec<Relation>,
     #[serde(skip)] pub(crate) hmgapi:String,
