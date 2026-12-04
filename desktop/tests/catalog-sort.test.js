@@ -1,0 +1,17 @@
+"use strict";
+const assert=require("node:assert/strict");
+const {sort}=require("../ui/catalog-sort.js");
+const row=(name,pushed,dates,key=name)=>({s:{key,pushed_at:pushed},p:{name,id:name,dates}});
+const a=row("Alpha","2026-11-02T00:00:00Z",[{published_at:"2026-11-01T00:00:00Z"}]);
+const b=row("Beta","2026-12-01T00:00:00Z",[{published_at:"2026-10-01T00:00:00Z"}]);
+const c=row("Canvas",null,[]);
+const d=row("Delta",null,[{published_at:"2026-11-15T00:00:00Z",prerelease:true}]);
+const e=row("Echo","bad",[{published_at:"2026-12-04T00:00:00Z",draft:true}]);
+const rows=[c,b,e,d,a],history=(s,p)=>p.dates;
+const names=mode=>sort(rows,mode,history).map(x=>x.p.name);
+assert.deepEqual(names("alphabetical"),["Alpha","Beta","Canvas","Delta","Echo"]);
+assert.deepEqual(names("updated"),["Beta","Delta","Alpha","Canvas","Echo"]);
+assert.deepEqual(names("release_date"),["Delta","Alpha","Beta","Canvas","Echo"]);
+assert.equal(rows[0],c);
+assert.deepEqual(sort([row("Same",null,[],"b"),row("Same",null,[],"a")],"release_date",history).map(x=>x.s.key),["a","b"]);
+console.log("Catalog sort tests passed");
