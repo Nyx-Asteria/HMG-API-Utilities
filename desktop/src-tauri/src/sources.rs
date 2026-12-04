@@ -199,7 +199,11 @@ pub fn export_manifest_data(store:tauri::State<'_,SourceStore>,key:Option<String
 }
 #[tauri::command]
 pub async fn save_manifest_file(data:String)->Result<bool,String>{
-    decode_import(data.as_bytes())?;
+    let incoming=decode_import(data.as_bytes())?;
+    for source in &incoming {
+        let (_,issues)=distribution_rules(source);
+        if !issues.is_empty(){return Err(issues.join("; "))}
+    }
     let aggregate=serde_json::from_str::<serde_json::Value>(&data).map_err(|e|e.to_string())?.get("kind").is_some();
     tauri::async_runtime::spawn_blocking(move||{
         let Some(path)=rfd::FileDialog::new().add_filter("JSON manifest",&["json"]).set_file_name(if aggregate{"Spark-Repositories.json"}else{"Spark-Manifest.json"}).save_file() else{return Ok(false)};
@@ -293,10 +297,16 @@ async fn inspect_releases(c:&Client,k:&str,s:&Source)->Discovery {
 pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,data:String)->Result<Vec<Source>,String>{
     let mut incoming=decode_import(data.as_bytes())?;
     if incoming.len()!=1||incoming[0].key!=key{return Err("Manifest must match the selected repository".into())}
+    let (_,issues)=distribution_rules(&incoming[0]);
+    if !issues.is_empty(){return Err(issues.join("; "))}
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let old=state.sources.iter_mut().find(|s|s.key==key).ok_or("Unknown repository")?;
     let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();edited.default_branch=old.default_branch.clone();edited.inspections=old.inspections.clone();edited.preferences=old.preferences.clone();edited.preferences.retain(|id,_|edited.packages.iter().any(|p|&p.id==id));
-    edited.discovery=old.discovery.as_ref().map(|d|if d.status=="release_error"{d.clone()}else{classify(&edited,d.releases.clone())});
+    edited.discovery=old.discovery.as_ref().map(|d|{
+        let mut next=classify(&edited,d.releases.clone());
+        if d.status=="release_error"{next.status=d.status.clone();next.message=d.message.clone();}
+        next
+    });
     edited.commit_resolution=None;edited.warning=Some("Local manifest overrides applied".into());*old=edited;
     save(&p,&state)?;Ok(state.sources)
 }
@@ -467,9 +477,9 @@ fn glob(pattern:&str,name:&str)->bool{
         for i in 1..=n.len(){next[i]=if c=='*'{row[i]||next[i-1]}else{row[i-1]&&(c=='?'||c==n[i-1])};}row=next;}
     row[n.len()]
 }
-fn map_assets(s:&Source,releases:&[Release])->(Vec<AssetMapping>,Vec<String>){
-    let mut issues=Vec::new();let mut rules=Vec::new();let mut mappings=Vec::new();
-    if s.distribution.len()>256{return (mappings,vec!["Too many distribution rules".into()])}
+fn distribution_rules(s:&Source)->(Vec<Rule>,Vec<String>){
+    let mut issues=Vec::new();let mut rules=Vec::new();
+    if s.distribution.len()>256{return (rules,vec!["Too many distribution rules".into()])}
     for (i,raw) in s.distribution.iter().enumerate(){
         let rule:Rule=match serde_json::from_value(raw.clone()){Ok(r)=>r,Err(e)=>{issues.push(format!("Distribution rule {}: {e}",i+1));continue}};
         let ids:HashSet<_>=rule.packages.iter().collect();
@@ -484,6 +494,11 @@ fn map_assets(s:&Source,releases:&[Release])->(Vec<AssetMapping>,Vec<String>){
         if !valid{issues.push(format!("Distribution rule {}: invalid or missing archive member paths",i+1));continue;}
         rules.push(rule);
     }
+    (rules,issues)
+}
+fn map_assets(s:&Source,releases:&[Release])->(Vec<AssetMapping>,Vec<String>){
+    let (rules,mut issues)=distribution_rules(s);
+    let mut mappings=Vec::new();
     for release in releases{
         for asset in &release.assets{
             let matches:Vec<_>=rules.iter().filter(|r|glob(&r.asset_pattern,&asset.name)).collect();
