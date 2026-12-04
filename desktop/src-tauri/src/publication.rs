@@ -3,6 +3,7 @@
 //! Caller must own the transaction directories exclusively. Never fall back
 //! to a replace-capable rename or a copy directly to an installable filename.
 use crate::transaction::{Entry,Journal,Observed};
+use crate::transaction_journal::{IntentRecord,InventoryPayload};
 use sha2::{Digest,Sha256};
 use std::{fs,io::{self,Read,Write},path::Path};
 
@@ -16,7 +17,7 @@ fn plain(m:&fs::Metadata)->bool{
  }
  true
 }
-fn directory(p:&Path)->Result<(),String>{
+pub(crate) fn directory(p:&Path)->Result<(),String>{
  let m=fs::symlink_metadata(p).map_err(|e|e.to_string())?;
  if !m.is_dir()||!plain(&m){return Err("Not a normal transaction directory".into())}
  Ok(())
@@ -30,7 +31,7 @@ fn vacant(dir:&Path,name:&str)->Result<(),String>{
  }
  Ok(())
 }
-fn observe(path:&Path,hash:&str,size:u64)->Observed{
+pub(crate) fn observe(path:&Path,hash:&str,size:u64)->Observed{
  let m=match fs::symlink_metadata(path){
   Ok(m)=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Observed::Missing,Err(_)=>return Observed::Unreadable
  };
@@ -125,6 +126,76 @@ pub(crate) fn publish_initial_inventory(j:&Journal,stage:&Path,updates:&Path,roo
  for e in &j.entries{if observe(&updates.join(&e.filename),&e.sha256,e.bytes)!=Observed::Exact{return Err("Package changed; inventory unchanged".into())}}
  publish_verified(stage,"inventory.part",root,"SPARK-Inventory.json",expected,bytes.len() as u64,guard)
 }
+// Existing metadata is never overwritten. Move the exact old inventory into
+// the owned transaction directory, then publish the prepared replacement via
+// no-clobber rename. The brief missing-inventory state is recoverable ONLY
+// with the exact original backup and local intent/payload. No auto-delete.
+// Caller must ensure exclusive directory/volume ownership and validate schema.
+pub(crate) fn inventory_path(root:&Path)->Result<Option<std::path::PathBuf>,String>{
+ directory(root)?;
+ let mut found=None;
+ for e in fs::read_dir(root).map_err(|e|e.to_string())?{
+  let e=e.map_err(|e|e.to_string())?;
+  if e.file_name().to_string_lossy().eq_ignore_ascii_case("SPARK-Inventory.json"){
+   if found.is_some(){return Err("Ambiguous inventory filename".into())}
+   found=Some(e.path());
+  }
+ }
+ Ok(found)
+}
+pub(crate) fn verify_finals(j:&Journal,updates:&Path)->Result<(),String>{
+ directory(updates)?;
+ for e in &j.entries{
+  if observe(&updates.join(&e.filename),&e.sha256,e.bytes)!=Observed::Exact{
+   return Err("Package publication incomplete or changed; inventory unchanged".into())
+  }
+ }
+ Ok(())
+}
+pub(crate) fn commit_inventory(record:&IntentRecord,payload:&InventoryPayload,stage:&Path,updates:&Path,root:&Path,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ payload.validate(record)?;
+ let j=record.model();let next_hash=&record.next_inventory_sha256;let next_size=payload.next.len() as u64;
+ guard()?;directory(stage)?;verify_finals(&j,updates)?;
+ let backup=stage.join("inventory.previous");
+ let pending=stage.join("inventory.part");
+ let current=inventory_path(root)?;
+ let backup_state=match &payload.previous{
+  Some(b)=>observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),b.len() as u64),
+  None=>match fs::symlink_metadata(&backup){Err(e) if e.kind()==io::ErrorKind::NotFound=>Observed::Missing,_=>Observed::Different}
+ };
+ if matches!(backup_state,Observed::Different|Observed::Unreadable){return Err("Unexpected inventory backup; preserve for review".into())}
+ let pending_state=observe(&pending,next_hash,next_size);
+ if matches!(pending_state,Observed::Different|Observed::Unreadable){return Err("Unexpected pending inventory; preserve for review".into())}
+ if let Some(p)=&current{
+  if observe(p,next_hash,next_size)==Observed::Exact{
+   if payload.previous.is_some()&&backup_state!=Observed::Exact{return Err("New inventory found without original backup; review".into())}
+   return Ok(())
+  }
+ }
+ match (&payload.previous,&current,backup_state){
+  (None,None,Observed::Missing)=>{},
+  (Some(old),Some(p),Observed::Missing) if observe(p,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)==Observed::Exact=>{},
+  (Some(_),None,Observed::Exact)=>{}, // interrupted after old inventory moved
+  _=>return Err("Inventory changed or recovery state ambiguous; preserve for review".into())
+ }
+ if pending_state==Observed::Missing{create_verified(stage,"inventory.part",&payload.next,next_hash,guard)?;}
+ guard()?;verify_finals(&j,updates)?;
+ if let (Some(old),Some(path))=(&payload.previous,&current){
+  if inventory_path(root)?.as_ref()!=Some(path)||observe(path,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory changed before backup".into())}
+  vacant(stage,"inventory.previous")?;
+  guard()?;
+  rename_no_replace(path,&backup).map_err(|e|format!("Inventory backup failed: {e}"))?;
+  guard()?;
+  if observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory backup readback failed; recovery required".into())}
+  sync_dir(root)?;sync_dir(stage)?;
+ }
+ guard()?;verify_finals(&j,updates)?;
+ if let Some(old)=&payload.previous{
+  if observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory backup missing; recovery required".into())}
+ }
+ publish_verified(stage,"inventory.part",root,"SPARK-Inventory.json",next_hash,next_size,guard)?;
+ Ok(())
+}
 #[cfg(test)]
 mod tests{
  use super::*;use std::path::PathBuf;
@@ -146,6 +217,36 @@ mod tests{
   assert_eq!(fs::read(d.path().join("SPARK-Inventory.json")).unwrap(),metadata);
   assert!(publish_initial_inventory(&j,&s,&u,d.path(),metadata,&h,&mut ok).is_err());
   assert_eq!(fs::read(u.join("keep.txt")).unwrap(),b"original");
+ }
+ fn intent(j:&Journal,previous:Option<&[u8]>,next:&[u8])->(IntentRecord,InventoryPayload){
+  use crate::transaction_journal::FileIntent;
+  (IntentRecord{schema_version:1,volume_id:j.volume_id.clone(),root:j.root.clone(),capacity:j.capacity,destination_snapshot:digest(b"scan"),entries:j.entries.iter().map(|e|FileIntent{filename:e.filename.clone(),sha256:e.sha256.clone(),bytes:e.bytes,package_id:"example".into(),version:"1".into(),locked:true}).collect(),previous_inventory_sha256:previous.map(digest),next_inventory_sha256:digest(next)},InventoryPayload{previous:previous.map(|b|b.to_vec()),next:next.to_vec()})
+ }
+ #[test]fn existing_inventory_preserved_and_committed(){
+  let (d,j,s,u)=fixture();let root=d.path();let p=root.join("SPARK-Inventory.json");fs::write(&p,b"old").unwrap();
+  let (r,payload)=intent(&j,Some(b"old"),b"new");
+  assert!(commit_inventory(&r,&payload,&s,&u,root,&mut ok).is_err());assert_eq!(fs::read(&p).unwrap(),b"old");
+  stage_package(&j,0,&s,b"package",&mut ok).unwrap();publish_package(&j,0,&s,&u,&mut ok).unwrap();
+  commit_inventory(&r,&payload,&s,&u,root,&mut ok).unwrap();
+  assert_eq!(fs::read(&p).unwrap(),b"new");assert_eq!(fs::read(s.join("inventory.previous")).unwrap(),b"old");
+  commit_inventory(&r,&payload,&s,&u,root,&mut ok).unwrap();
+ }
+ #[test]fn resume_after_backup_without_overwrite(){
+  let (d,j,s,u)=fixture();let root=d.path();
+  let (r,payload)=intent(&j,Some(b"old"),b"new");
+  stage_package(&j,0,&s,b"package",&mut ok).unwrap();publish_package(&j,0,&s,&u,&mut ok).unwrap();
+  fs::write(s.join("inventory.previous"),b"old").unwrap();fs::write(s.join("inventory.part"),b"new").unwrap();
+  let p=root.join("SPARK-Inventory.json");fs::write(&p,b"foreign").unwrap();
+  assert!(commit_inventory(&r,&payload,&s,&u,root,&mut ok).is_err());assert_eq!(fs::read(&p).unwrap(),b"foreign");
+  fs::remove_file(&p).unwrap(); // simulate original backed up, no final metadata
+  commit_inventory(&r,&payload,&s,&u,root,&mut ok).unwrap();assert_eq!(fs::read(&p).unwrap(),b"new");
+  assert_eq!(fs::read(s.join("inventory.previous")).unwrap(),b"old");
+ }
+ #[test]fn missing_old_without_backup_is_not_recoverable(){
+  let (d,j,s,u)=fixture();let (r,p)=intent(&j,Some(b"old"),b"new");
+  stage_package(&j,0,&s,b"package",&mut ok).unwrap();publish_package(&j,0,&s,&u,&mut ok).unwrap();
+  assert!(commit_inventory(&r,&p,&s,&u,d.path(),&mut ok).is_err());
+  assert!(!d.path().join("SPARK-Inventory.json").exists());
  }
  #[test]fn kernel_no_clobber(){
   let (_d,_j,s,u)=fixture();let a=s.join("test.part");let b=u.join("test.zip");fs::write(&a,b"new").unwrap();fs::write(&b,b"old").unwrap();

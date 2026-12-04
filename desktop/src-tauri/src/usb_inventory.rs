@@ -56,6 +56,23 @@ pub(crate) fn append_verified(prior:Option<&[u8]>,additions:&[Build])->Result<Ve
  if bytes.len() as u64>MAX_BYTES{return Err("Next inventory exceeds 1 MiB".into())}
  Ok(bytes)
 }
+// Validate that proposed bytes are strictly an append of the transaction's
+// exact new package records, never a change to any existing lock/provenance.
+pub(crate) fn validate_transaction_inventory(r:&crate::transaction_journal::IntentRecord,p:&crate::transaction_journal::InventoryPayload)->Result<(),String>{
+ p.validate(r)?;
+ let old=match &p.previous{Some(b)=>parse(b)?,None=>Manifest{schema_version:1,builds:vec![]}};
+ let new=parse(&p.next)?;
+ if new.builds.len()!=old.builds.len()+r.entries.len(){return Err("Inventory count differs from transaction".into())}
+ for (a,b) in old.builds.iter().zip(&new.builds){
+  if serde_json::to_value(a).map_err(|e|e.to_string())?!=serde_json::to_value(b).map_err(|e|e.to_string())?{return Err("Existing inventory records changed".into())}
+ }
+ for e in &r.entries{
+  if !new.builds[old.builds.len()..].iter().any(|b|b.filename==e.filename&&b.id==e.package_id&&b.version==e.version&&b.sha256==e.sha256&&b.locked==e.locked){
+   return Err("New inventory record differs from exact transaction identity".into())
+  }
+ }
+ Ok(())
+}
 fn status(status:&str,message:impl Into<String>,manifest:Option<Manifest>)->MetadataStatus{MetadataStatus{status:status.into(),message:message.into(),manifest}}
 pub fn read(root:&Path)->MetadataStatus{
  let result=(||->Result<Option<Manifest>,String>{
