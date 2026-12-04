@@ -576,6 +576,7 @@ async function prepareInstall(items){
   report("Checking dependencies and verifying package bytes…");
   const plan=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests,verifyBytes:true});
   const technical=[...(plan.blockers||[]),...(plan.steps||[]).map(x=>x.id+" "+x.version+" · "+x.action),...(plan.staged||[]).map(x=>x.id+" "+x.version+" · Exact bytes verified locally · SHA-256 "+x.sha256+(x.publisher_digest_verified?" · Publisher asset digest matched":" · No publisher asset digest supplied"))];
+  if(plan.prepared)technical.push("Prepared exact add-only transaction · "+plan.prepared.package_count+" packages · Inventory SHA-256 "+plan.prepared.inventory_sha256);
   // Current native preview deliberately never executes a transfer.
   await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". "+(plan.staged?.length?plan.staged.length+" package ZIPs verified in temporary local storage. ":"")+"This development build is read-only; no packages were copied.",technical);
   report("Preparation complete · No USB files written");

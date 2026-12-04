@@ -74,15 +74,20 @@ pub(crate) fn validate_transaction_inventory(r:&crate::transaction_journal::Inte
  Ok(())
 }
 fn status(status:&str,message:impl Into<String>,manifest:Option<Manifest>)->MetadataStatus{MetadataStatus{status:status.into(),message:message.into(),manifest}}
-pub fn read(root:&Path)->MetadataStatus{
- let result=(||->Result<Option<Manifest>,String>{
+pub(crate) fn read_exact(root:&Path)->Result<Option<Vec<u8>>,String>{
   let mut matches=vec![];
   for e in fs::read_dir(root).map_err(|e|e.to_string())?{let e=e.map_err(|e|e.to_string())?;if e.file_name().to_string_lossy().eq_ignore_ascii_case(FILENAME){matches.push(e)}}
   if matches.is_empty(){return Ok(None)}if matches.len()!=1{return Err("Ambiguous inventory filename".into())}
-  let e=matches.pop().unwrap();let kind=e.file_type().map_err(|e|e.to_string())?;
-  if !kind.is_file()||kind.is_symlink(){return Err("Inventory is not a regular file".into())}
-  let mut b=vec![];fs::File::open(e.path()).map_err(|e|e.to_string())?.take(MAX_BYTES+1).read_to_end(&mut b).map_err(|e|e.to_string())?;parse(&b).map(Some)
- })();
+  let e=matches.pop().unwrap();let meta=fs::symlink_metadata(e.path()).map_err(|e|e.to_string())?;
+  if !meta.is_file()||meta.file_type().is_symlink(){return Err("Inventory is not a regular file".into())}
+  #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err("Inventory is a reparse point".into())}}
+  if meta.len()>MAX_BYTES{return Err("Inventory exceeds 1 MiB".into())}
+  let mut b=vec![];fs::File::open(e.path()).map_err(|e|e.to_string())?.take(MAX_BYTES+1).read_to_end(&mut b).map_err(|e|e.to_string())?;
+  if b.len() as u64!=meta.len(){return Err("Inventory changed during read".into())}
+  parse(&b)?;Ok(Some(b))
+}
+pub fn read(root:&Path)->MetadataStatus{
+ let result=read_exact(root).and_then(|bytes|bytes.as_deref().map(parse).transpose());
  match result{Ok(Some(m))=>status("present","Portable metadata parsed; origin claims are not authenticated.",Some(m)),Ok(None)=>status("missing","No portable metadata; existing builds have unknown lock state.",None),Err(e)=>status("invalid",format!("Inventory unavailable: {e}. Do not authorize destructive changes."),None)}
 }
 #[derive(Debug,Serialize)]

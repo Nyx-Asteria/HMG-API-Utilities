@@ -147,11 +147,17 @@ pub(crate) struct TransferPreview{
  resolved:Vec<crate::sources::ResolvedTransfer>,
  dependencies:Vec<crate::dependency_review::Finding>,
  staged:Vec<crate::staging::StagedSummary>,
+ prepared:Option<crate::prepared_install::PreparedSummary>,
+ #[serde(skip)] inventory_digest:Option<String>,
  #[serde(skip)] stage_allowed:bool,
  #[serde(skip)] volume:Volume,
  #[serde(skip)] snapshot:String,
 }
 // Snapshot includes all names, exact inspected package digests, and portable metadata.
+fn inventory_digest(root:&Path)->Result<Option<String>,String>{
+ use sha2::{Sha256,Digest};
+ Ok(usb_inventory::read_exact(root)?.map(|b|format!("{:x}",Sha256::digest(b))))
+}
 fn destination_snapshot(entries:&[Entry],warnings:&[String],metadata:&usb_inventory::MetadataStatus)->Result<String,String>{
  use sha2::{Sha256,Digest};
  let mut warnings=warnings.to_vec();warnings.sort();
@@ -189,25 +195,33 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   result.blockers.push("Head-unit installed packages and HMG-API version are not known; compatibility is not verified.".into());
   result.blockers.push("Preview only: signing, coexistence and write-safety gates not yet implemented".into());
   let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
-  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],stage_allowed,volume:current,snapshot})
+  let inventory_digest=if stage_allowed{inventory_digest(path)?}else{None};
+  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,inventory_digest,stage_allowed,volume:current,snapshot})
  }).await.map_err(|e|e.to_string())??;
  if verify_bytes.unwrap_or(false)&&preview.stage_allowed{
   let indices:Vec<_>=preview.plan.steps.iter().enumerate().filter(|(_,s)|s.action=="copy").map(|(i,_)|i).collect();
   if !indices.is_empty(){
-   let mut batch=crate::staging::stage(&incoming,&preview.resolved,&indices).await?;
+   let batch=crate::staging::stage(&incoming,&preview.resolved,&indices).await?;
    // Revalidate destination and inventory after network and local staging latency.
-   let volume=preview.volume.clone();let snapshot=preview.snapshot.clone();let required=preview.plan.required_bytes;
-   tauri::async_runtime::spawn_blocking(move||{
+   let volume=preview.volume.clone();let snapshot=preview.snapshot.clone();let required=preview.plan.required_bytes;let expected_inventory=preview.inventory_digest.clone();
+   let previous=tauri::async_runtime::spawn_blocking(move||{
     let now=select_volume(&destination_id,&destination_root)?;
     if !same_volume(&volume,&now){return Err("USB changed during package verification".to_owned())}
     let root=Path::new(&now.root);let metadata=usb_inventory::read(root);let (entries,warnings)=scan(root)?;
     if destination_snapshot(&entries,&warnings,&metadata)?!=snapshot{return Err("USB contents or inventory changed during verification; retry".to_owned())}
+    let previous=usb_inventory::read_exact(root)?;
+    use sha2::{Sha256,Digest};
+    if previous.as_ref().map(|b|format!("{:x}",Sha256::digest(b)))!=expected_inventory{return Err("Exact inventory bytes changed during verification".to_owned())}
     let final_volume=select_volume(&destination_id,&destination_root)?;
     if !same_volume(&now,&final_volume)||final_volume.free<required{return Err("USB changed or has insufficient space after verification".to_owned())}
-    Ok(())
+    Ok(previous)
    }).await.map_err(|e|e.to_string())??;
-   preview.staged=batch.files.drain(..).map(|f|f.summary).collect();
-   // Dropping the temporary directory removes all staged bytes. This is not a transfer.
+   // Bind real reviewed artifacts to exact inventory and transaction intent.
+   // The read-only preview validates the prepared transaction and discards it.
+   preview.staged=batch.files.iter().map(|f|crate::staging::StagedSummary{id:f.summary.id.clone(),version:f.summary.version.clone(),sha256:f.summary.sha256.clone(),bytes:f.summary.bytes,publisher_digest_verified:f.summary.publisher_digest_verified}).collect();
+   let prepared=crate::prepared_install::bind(&preview.volume,&preview.snapshot,previous,&incoming,&preview.resolved,&preview.plan,batch)?;
+   preview.prepared=Some(prepared.summary());
+   // No persistent transaction or removable-media mutation in this preview.
   }
  }
  Ok(preview)
