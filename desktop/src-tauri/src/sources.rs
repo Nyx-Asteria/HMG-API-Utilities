@@ -779,9 +779,12 @@ fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)-
     // Historical/manual choice is always protected when preferred status is unknown.
     let preferred=if preference=="commit"{s.package_commit_resolutions.get(&p.id).and_then(|x|if x.status=="resolved"{x.tag.clone()}else{None})}else{
         let mut eligible:Vec<_>=d.releases.iter().filter(|r|!r.draft&&r.prerelease==(preference=="prerelease")).filter(|r|{
-            if let Some(cache)=s.inspections.get(&r.tag_name){
-                cache.result.warnings.is_empty()&&cache_matches(s,r,cache)&&cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)&&(!(s.publisher_manifest||s.imported_snapshot)||d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name&&m.asset==a.asset&&m.member.as_deref().unwrap_or("(archive root)")==c.path))))
-            }else{d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name)}
+            if s.publisher_manifest||s.imported_snapshot{
+                // A failed inspection does not make an older declared release preferred.
+                d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name)
+            }else if let Some(cache)=s.inspections.get(&r.tag_name){
+                cache.result.warnings.is_empty()&&cache_matches(s,r,cache)&&cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)))
+            }else{false}
         }).collect();
         eligible.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
         eligible.first().map(|r|r.tag_name.clone())

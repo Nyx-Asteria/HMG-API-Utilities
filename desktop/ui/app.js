@@ -280,7 +280,13 @@ function packageReleaseHistory(s,p){
 }
 function preferredStatus(s,p){
  const pref=effectivePreference(s,p),history=packageReleaseHistory(s,p),chosen=preferredRelease(s,p);
- if(chosen)return chosen.tag_name+(chosen.prerelease?" · Prerelease":"")+(inspectedCandidates(s,p,chosen.tag_name).length?"":" · Not inspected");
+ if(s.discovery?.status==="release_error")return "Cached releases · Refresh required";
+ if(s.discovery?.status==="mapping_error")return "Review distribution mappings";
+ if(chosen){
+  const inspected=SparkSelection.uniqueCandidate(inspectedCandidates(s,p,chosen.tag_name));
+  const suffix=inspected?"":s.inspections?.[chosen.tag_name]?" · Inspection needs review":" · Not inspected";
+  return chosen.tag_name+(chosen.prerelease?" · Prerelease":"")+suffix;
+ }
  if(!history.length)return "No published package release";
  if(pref==="commit")return s.package_commit_resolutions?.[p.id]?.message||"Commit resolution pending";
  const channel=history.filter(r=>r.prerelease===(pref==="prerelease"));
@@ -291,7 +297,7 @@ function inspectedVersion(s,p,tag=chosenRelease(s,p).tag){return tag?SparkSelect
 function preferredRelease(s,p){
  const preference=effectivePreference(s,p);
  if(preference==="commit")return s.package_commit_resolutions?.[p.id]?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.package_commit_resolutions[p.id].tag)||null:null;
- return mappedReleases(s,p).find(r=>preference==="stable"?!r.prerelease:r.prerelease)||null;
+ return SparkSelection.preferredTarget(packageReleaseHistory(s,p),preference);
 }
 function chosenRelease(s,p){
  return SparkSelection.choose({history:packageReleaseHistory(s,p),preferred:preferredRelease(s,p),manual:selectedReleases.get(SparkSelection.key(s.key,p.id))});

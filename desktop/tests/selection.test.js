@@ -17,3 +17,10 @@ assert.equal(S.buildRequests([row,{...row,packageId:"other",candidate:null}]).re
 assert.equal(S.buildRequests([row,row]).requests.length,0);
 assert.equal(S.buildRequests([{...row,error:"stale"}]).requests.length,0);
 console.log("Selection and exact-candidate review tests passed");
+
+const channelHistory=[{tag_name:"v3-rc",prerelease:true},{tag_name:"v2",prerelease:false},{tag_name:"v1",prerelease:false}];
+assert.equal(S.preferredTarget(channelHistory,"stable").tag_name,"v2");
+assert.equal(S.preferredTarget(channelHistory,"prerelease").tag_name,"v3-rc");
+assert.equal(S.preferredTarget(channelHistory,"commit","missing"),null);
+assert.equal(S.preferredTarget(channelHistory.slice(0,1),"stable"),null);
+assert.equal(S.buildRequests([{...row,tag:"v2",candidate:null,error:"Inspection failed"}]).requests.length,0);
