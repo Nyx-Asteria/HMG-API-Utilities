@@ -75,8 +75,10 @@ pub fn open_repository_folder(app:tauri::AppHandle,store:tauri::State<'_,SourceS
     let dir=repository_dir(&app,&k)?;fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
     #[cfg(target_os="windows")]
     {std::process::Command::new("explorer.exe").arg(&dir).spawn().map_err(|e|e.to_string())?;Ok(())}
-    #[cfg(not(target_os="windows"))]
-    {Err("Folder opening is currently Windows-only".into())}
+    #[cfg(target_os="linux")]
+    {std::process::Command::new("xdg-open").arg(&dir).spawn().map_err(|e|format!("Unable to open folder using xdg-open: {e}"))?;Ok(())}
+    #[cfg(not(any(target_os="windows",target_os="linux")))]
+    {Err("Folder opening is not supported on this platform".into())}
 }
 #[derive(serde::Serialize)]
 pub struct Artwork{data:String,warning:Option<String>}
