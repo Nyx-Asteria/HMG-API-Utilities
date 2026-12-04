@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::PathBuf, sync::Mutex};
 use tauri::Manager;
 mod sources;
+mod artwork;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -54,7 +55,7 @@ fn main() {
         app.manage(sources::SourceStore(Mutex::new(path.with_file_name("sources.json"))));
         app.manage(Store(Mutex::new(path)));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit])
+    }).invoke_handler(tauri::generate_handler![load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork])
       .run(tauri::generate_context!()).expect("SPARK startup failed");
 }
 #[cfg(test)]
