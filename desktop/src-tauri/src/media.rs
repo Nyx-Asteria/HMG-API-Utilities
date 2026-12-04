@@ -136,6 +136,7 @@ mod tests{
 pub(crate) struct TransferPreview{
  #[serde(flatten)] plan:crate::transfer_plan::Plan,
  resolved:Vec<crate::sources::ResolvedTransfer>,
+ dependencies:Vec<crate::dependency_review::Finding>,
 }
 #[tauri::command]
 pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>)->Result<TransferPreview,String>{
@@ -156,7 +157,14 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   let current=select_volume(&id,&root)?;
   if current.capacity!=volume.capacity{return Err("Volume changed during planning".into())}
   let mut result=plan(&existing,&incoming,current.free,complete,metadata.status!="invalid",false);
-  result.blockers.push("Preview only: dependency, signing, coexistence and write-safety gates not yet implemented".into());
-  Ok(TransferPreview{plan:result,resolved})
+  let selected:Vec<_>=resolved.iter().map(|r|r.review_package()).collect();
+  let usb:Vec<_>=entries.iter().filter_map(|e|e.package.as_ref()).map(|c|crate::dependency_review::Package{
+   id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),origin:None,requires:c.requires.clone(),conflicts:c.conflicts.clone(),selected:false
+  }).collect();
+  let dependencies=crate::dependency_review::review(&selected,&usb);
+  for f in &dependencies{if f.blocking{result.blockers.push(format!("{}: {} — {}",f.owner,f.relation,f.message));}}
+  result.blockers.push("Head-unit installed packages and HMG-API version are not known; compatibility is not verified.".into());
+  result.blockers.push("Preview only: signing, coexistence and write-safety gates not yet implemented".into());
+  Ok(TransferPreview{plan:result,resolved,dependencies})
  }).await.map_err(|e|e.to_string())?
 }
