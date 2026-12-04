@@ -29,3 +29,5 @@ input{font:inherit;color:var(--text);background:var(--panel);border:1px solid va
 .catalog[data-mode=list] .package-art{padding:0;flex:0 0 180px}.catalog[data-mode=list] .package-art>.art-icon,.catalog[data-mode=list] .package-art>.art-preview{display:none}
 .catalog[data-mode=list] .package-info{text-align:left;flex:1}
 dialog .art-preview{max-width:460px}
+
+.manifest-dialog{width:min(760px,90vw);max-width:90vw;max-height:85vh;overflow:auto}.manifest-dialog textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);padding:10px;font:13px monospace;resize:vertical}.manifest-dialog input{width:100%;min-width:0}.builder-package{border:1px solid var(--line);padding:12px;margin:12px 0;display:grid;gap:8px}.builder-package h3{margin:0}.builder-art{display:grid;grid-template-columns:99px minmax(0,1fr);gap:10px;align-items:center}.builder-art>.art-preview{grid-column:1/-1;max-width:420px}.manifest-dialog summary{cursor:pointer;padding:10px 0}

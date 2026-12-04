@@ -54,7 +54,7 @@ fn main() {
         app.manage(sources::SourceStore(Mutex::new(path.with_file_name("sources.json"))));
         app.manage(Store(Mutex::new(path)));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source])
+    }).invoke_handler(tauri::generate_handler![load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest])
       .run(tauri::generate_context!()).expect("SPARK startup failed");
 }
 #[cfg(test)]
