@@ -1,0 +1,129 @@
+//! Read-only media discovery. No mounting, formatting or writes.
+use serde::{Deserialize,Serialize};
+use std::{path::{Path,PathBuf},fs,io::Read,process::Command};
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+pub struct Volume{pub id:String,pub root:String,pub label:String,pub filesystem:String,pub capacity:u64,pub free:u64}
+#[derive(Debug,Serialize)]
+pub struct Inventory{volume:Volume,entries:Vec<Entry>,warnings:Vec<String>}
+#[derive(Debug,Serialize)]
+struct Entry{filename:String,bytes:u64,package:Option<crate::archive::Candidate>,warning:Option<String>}
+fn output(mut cmd:Command)->Result<Vec<u8>,String>{
+ let r=cmd.output().map_err(|e|format!("Media discovery unavailable: {e}"))?;
+ if !r.status.success(){return Err(format!("Media discovery failed: {}",String::from_utf8_lossy(&r.stderr).chars().take(500).collect::<String>()))}
+ if r.stdout.len()>2*1024*1024{return Err("Media discovery output exceeds limit".into())}Ok(r.stdout)
+}
+#[cfg(target_os="windows")]
+fn discover()->Result<Vec<Volume>,String>{
+ use std::os::windows::process::CommandExt;
+ let mut cmd=Command::new("powershell.exe");
+ cmd.creation_flags(0x08000000).args(["-NoProfile","-NonInteractive","-Command",r#"
+ $ErrorActionPreference='Stop'
+ [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+ $rows=@(Get-Disk | Where-Object {$_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem} | ForEach-Object {
+   $disk=$_
+   Get-Partition -DiskNumber $disk.Number | Where-Object {$_.DriveLetter} | ForEach-Object {
+     $v=Get-Volume -DriveLetter $_.DriveLetter
+     if ($v.FileSystem -eq 'exFAT' -and $v.UniqueId) {
+       [pscustomobject]@{id=[string]$v.UniqueId;root=([string]$_.DriveLetter+':\');label=[string]$v.FileSystemLabel;filesystem=[string]$v.FileSystem;capacity=[uint64]$v.Size;free=[uint64]$v.SizeRemaining}
+     }
+   }
+ })
+ ConvertTo-Json -InputObject $rows -Compress
+ "#]);
+ serde_json::from_slice(&output(cmd)?).map_err(|e|format!("Invalid Windows volume response: {e}"))
+}
+#[cfg(target_os="linux")]
+#[derive(Deserialize)]
+struct BlockList{blockdevices:Vec<Block>}
+#[cfg(target_os="linux")]
+#[derive(Deserialize)]
+struct Block{
+ name:String,#[serde(rename="type")] kind:String,tran:Option<String>,fstype:Option<String>,uuid:Option<String>,label:Option<String>,
+ mountpoints:Option<Vec<Option<String>>>,#[serde(default)] children:Vec<Block>,fssize:Option<u64>,fsavail:Option<u64>
+}
+#[cfg(target_os="linux")]
+fn linux_volumes(list:BlockList)->Vec<Volume>{
+ fn visit(b:&Block,usb:bool,out:&mut Vec<Volume>){
+  let usb=usb||b.kind=="disk"&&b.tran.as_deref()==Some("usb");
+  if usb&&b.fstype.as_deref().is_some_and(|s|s.eq_ignore_ascii_case("exfat")){
+   if let (Some(uuid),Some(capacity),Some(free),Some(mounts))=(&b.uuid,b.fssize,b.fsavail,&b.mountpoints){
+    for root in mounts.iter().flatten().filter(|p|p.starts_with('/')&&*p!="/"&&*p!="/boot"&&*p!="/home"){
+     out.push(Volume{id:format!("{}:{}",b.name,uuid),root:root.clone(),label:b.label.clone().unwrap_or_default(),filesystem:"exFAT".into(),capacity,free});
+    }
+   }
+  }
+  for child in &b.children{visit(child,usb,out)}
+ }
+ let mut out=vec![];for b in &list.blockdevices{visit(b,false,&mut out)}out
+}
+#[cfg(target_os="linux")]
+fn discover()->Result<Vec<Volume>,String>{
+ let mut cmd=Command::new("lsblk");cmd.args(["--json","--bytes","--output","NAME,TYPE,TRAN,FSTYPE,UUID,LABEL,MOUNTPOINTS,FSSIZE,FSAVAIL"]);
+ let list=serde_json::from_slice(&output(cmd)?).map_err(|e|format!("Invalid lsblk response: {e}"))?;
+ Ok(linux_volumes(list))
+}
+#[cfg(not(any(target_os="windows",target_os="linux")))]
+fn discover()->Result<Vec<Volume>,String>{Err("Unsupported media platform".into())}
+fn select_volume(id:&str,root:&str)->Result<Volume,String>{
+ discover()?.into_iter().find(|v|v.id==id&&v.root==root&&v.filesystem.eq_ignore_ascii_case("exfat")).ok_or("Selected USB volume disconnected or changed".into())
+}
+fn child_dir(parent:&Path,name:&str)->Result<Option<PathBuf>,String>{
+ let mut matches=vec![];
+ for entry in fs::read_dir(parent).map_err(|e|e.to_string())?{
+  let e=entry.map_err(|e|e.to_string())?;
+  if e.file_name().to_string_lossy().eq_ignore_ascii_case(name){
+   let kind=e.file_type().map_err(|e|e.to_string())?;
+   if !kind.is_dir()||kind.is_symlink(){return Err(format!("{name} is not a normal directory"))}
+   matches.push(e.path());
+  }
+ }
+ if matches.len()>1{return Err(format!("Ambiguous directory: {name}"))}Ok(matches.pop())
+}
+fn scan(root:&Path)->Result<(Vec<Entry>,Vec<String>),String>{
+ let mut rows=vec![];let mut warnings=vec![];
+ let Some(hmg)=child_dir(root,"HMGAPI")?else{return Ok((rows,vec!["HMGAPI directory not present; no files created.".into()]))};
+ let Some(updates)=child_dir(&hmg,"updates")?else{return Ok((rows,vec!["updates directory not present; no files created.".into()]))};
+ let mut budget=0u64;
+ for item in fs::read_dir(updates).map_err(|e|e.to_string())?{
+  if rows.len()>=512{warnings.push("Inventory limited to 512 entries".into());break}
+  let item=item.map_err(|e|e.to_string())?;let filename=item.file_name().to_string_lossy().into_owned();
+  let kind=item.file_type().map_err(|e|e.to_string())?;
+  let mut row=Entry{filename,bytes:0,package:None,warning:None};
+  if !kind.is_file()||kind.is_symlink(){row.warning=Some("Not a regular file; untouched".into());rows.push(row);continue}
+  row.bytes=item.metadata().map_err(|e|e.to_string())?.len();
+  if !row.filename.to_ascii_lowercase().ends_with(".zip"){row.warning=Some("Unrecognized file; untouched".into());rows.push(row);continue}
+  if row.bytes>64*1024*1024||budget.saturating_add(row.bytes)>256*1024*1024{row.warning=Some("Inspection budget exceeded; untouched".into());rows.push(row);continue}
+  budget+=row.bytes;
+  let result=(||->Result<crate::archive::Candidate,String>{
+   let mut b=vec![];fs::File::open(item.path()).map_err(|e|e.to_string())?.take(64*1024*1024+1).read_to_end(&mut b).map_err(|e|e.to_string())?;
+   if b.len() as u64!=row.bytes{return Err("File changed during inspection".into())}
+   let i=crate::archive::inspect(&b)?;
+   if i.candidates.len()!=1||i.candidates[0].path!="(archive root)"{return Err("Not a standalone installable package".into())}
+   Ok(i.candidates.into_iter().next().unwrap())
+  })();
+  match result{Ok(p)=>row.package=Some(p),Err(e)=>row.warning=Some(e)}rows.push(row);
+ }
+ rows.sort_by(|a,b|a.filename.cmp(&b.filename));Ok((rows,warnings))
+}
+#[tauri::command]
+pub async fn list_usb_volumes()->Result<Vec<Volume>,String>{
+ tauri::async_runtime::spawn_blocking(discover).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn inspect_usb_volume(id:String,root:String)->Result<Inventory,String>{
+ tauri::async_runtime::spawn_blocking(move||{
+  let volume=select_volume(&id,&root)?;
+  let (entries,warnings)=scan(Path::new(&volume.root))?;
+  let current=select_volume(&id,&root)?;
+  if current.capacity!=volume.capacity{return Err("Volume changed during scan".into())}
+  Ok(Inventory{volume:current,entries,warnings})
+ }).await.map_err(|e|e.to_string())?
+}
+#[cfg(test)]
+mod tests{
+ use super::*;
+ #[test]fn missing_dirs_not_created(){let d=tempfile::tempdir().unwrap();assert!(scan(d.path()).unwrap().0.is_empty());assert!(!d.path().join("HMGAPI").exists());}
+ #[test]fn unknown_preserved(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();fs::write(p.join("keep.txt"),b"hello").unwrap();let (r,_)=scan(d.path()).unwrap();assert_eq!(r.len(),1);assert!(r[0].package.is_none());assert_eq!(fs::read(p.join("keep.txt")).unwrap(),b"hello");}
+ #[cfg(target_os="linux")]
+ #[test]fn usb_only(){let list:BlockList=serde_json::from_str(r#"{"blockdevices":[{"name":"sdb","type":"disk","tran":"usb","children":[{"name":"sdb1","type":"part","fstype":"exfat","uuid":"ABCD","mountpoints":["/media/usb"],"fssize":1000,"fsavail":500}]},{"name":"sda","type":"disk","tran":"sata","fstype":"exfat","uuid":"NO","mountpoints":["/mnt/internal"],"fssize":1000,"fsavail":500}]}"#).unwrap();assert_eq!(linux_volumes(list).len(),1);}
+}
