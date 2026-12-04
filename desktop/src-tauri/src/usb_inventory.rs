@@ -86,6 +86,10 @@ pub(crate) fn read_exact(root:&Path)->Result<Option<Vec<u8>>,String>{
   if b.len() as u64!=meta.len(){return Err("Inventory changed during read".into())}
   parse(&b)?;Ok(Some(b))
 }
+pub(crate) fn status_from_bytes(bytes:Option<&[u8]>)->MetadataStatus{
+ let result=bytes.map(parse).transpose();
+ match result{Ok(Some(m))=>status("present","Portable metadata parsed; origin claims are not authenticated.",Some(m)),Ok(None)=>status("missing","No portable metadata; existing builds have unknown lock state.",None),Err(e)=>status("invalid",format!("Inventory unavailable: {e}. Do not authorize destructive changes."),None)}
+}
 pub fn read(root:&Path)->MetadataStatus{
  let result=read_exact(root).and_then(|bytes|bytes.as_deref().map(parse).transpose());
  match result{Ok(Some(m))=>status("present","Portable metadata parsed; origin claims are not authenticated.",Some(m)),Ok(None)=>status("missing","No portable metadata; existing builds have unknown lock state.",None),Err(e)=>status("invalid",format!("Inventory unavailable: {e}. Do not authorize destructive changes."),None)}

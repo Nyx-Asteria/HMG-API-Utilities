@@ -7,20 +7,57 @@ use sha2::{Digest,Sha256};
 use serde::Serialize;
 fn digest(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
 #[derive(Debug,Serialize)]
-pub(crate) struct PreparedSummary{pub package_count:usize,pub inventory_sha256:String,pub inventory_bytes:usize}
+pub(crate) struct PreparedSummary{pub package_count:usize,pub inventory_sha256:String,pub inventory_bytes:usize,pub local_rehearsal_verified:bool}
 pub(crate) struct Prepared{
  pub intent:IntentRecord,pub payload:InventoryPayload,
  // Map journal ordinal to original resolver index, not download order.
  indices:Vec<usize>,batch:StagedBatch,
 }
 impl Prepared{
- pub(crate) fn summary(&self)->PreparedSummary{PreparedSummary{package_count:self.indices.len(),inventory_sha256:self.intent.next_inventory_sha256.clone(),inventory_bytes:self.payload.next.len()}}
+ pub(crate) fn summary(&self)->PreparedSummary{PreparedSummary{package_count:self.indices.len(),inventory_sha256:self.intent.next_inventory_sha256.clone(),inventory_bytes:self.payload.next.len(),local_rehearsal_verified:false}}
  pub(crate) fn read_package(&self,ordinal:usize)->Result<Vec<u8>,String>{
   let index=*self.indices.get(ordinal).ok_or("Unknown transaction package")?;
   let e=self.intent.entries.get(ordinal).ok_or("Missing transaction identity")?;
   let bytes=self.batch.read_verified(index)?;
   if bytes.len() as u64!=e.bytes||digest(&bytes)!=e.sha256{return Err("Prepared package differs from journal".into())}
   Ok(bytes)
+ }
+}
+// Exercise the same publication engine against a fresh private local tree.
+// No destination path from the selected USB or UI is passed to the writer.
+// The actual reviewed intent remains unchanged; only the rehearsal copy has
+// a synthetic destination identity and root.
+fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut impl FnMut(usize)->Result<Vec<u8>,String>)->Result<(),String>{
+ use std::{fs,io::Write,sync::atomic::AtomicBool};
+ use crate::{install_transaction::{self,Outcome},transaction_journal};
+ usb_inventory::validate_transaction_inventory(intent,payload)?;
+ let sandbox=tempfile::Builder::new().prefix("spark-rehearsal-").tempdir().map_err(|e|e.to_string())?;
+ let local=sandbox.path().join("journal");
+ let root=sandbox.path().join("destination");
+ let stage=root.join("transaction");
+ let updates=root.join("HMGAPI").join("updates");
+ for dir in [&local,&stage,&updates]{fs::create_dir_all(dir).map_err(|e|e.to_string())?;}
+ if let Some(previous)=&payload.previous{
+  let mut file=fs::OpenOptions::new().create_new(true).write(true).open(root.join(usb_inventory::FILENAME)).map_err(|e|e.to_string())?;
+  file.write_all(previous).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
+ }
+ let mut r=intent.clone();
+ r.volume_id="local-rehearsal".into();r.root=root.to_string_lossy().into_owned();
+ r.destination_snapshot=digest(b"local-rehearsal");
+ let id=transaction_journal::persist_with_inventory(&local,&r,payload)?;
+ let expected=root.canonicalize().map_err(|e|e.to_string())?;
+ let mut guard=||{
+  if root.canonicalize().map_err(|e|e.to_string())?!=expected{return Err("Local rehearsal root changed".into())}
+  Ok(())
+ };
+ let result=install_transaction::execute(&local,&id,&root,&stage,&updates,&mut guard,&usb_inventory::validate_transaction_inventory,reader,&AtomicBool::new(false),&mut |_|{})?;
+ if result!=Outcome::Complete||usb_inventory::read_exact(&root)?.as_deref()!=Some(payload.next.as_slice()){return Err("Local transaction rehearsal incomplete".into())}
+ Ok(())
+}
+impl Prepared{
+ pub(crate) fn rehearse(&self)->Result<PreparedSummary,String>{
+  rehearse_local(&self.intent,&self.payload,&mut |i|self.read_package(i))?;
+  let mut summary=self.summary();summary.local_rehearsal_verified=true;Ok(summary)
  }
 }
 pub(crate) fn bind(volume:&Volume,snapshot:&str,previous:Option<Vec<u8>>,incoming:&[Incoming],resolved:&[ResolvedTransfer],plan:&Plan,batch:StagedBatch)->Result<Prepared,String>{
@@ -53,4 +90,32 @@ pub(crate) fn bind(volume:&Volume,snapshot:&str,previous:Option<Vec<u8>>,incomin
  let prepared=Prepared{intent,payload,indices,batch};
  for n in 0..prepared.indices.len(){prepared.read_package(n)?;}
  Ok(prepared)
+}
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ fn fixture(with_prior:bool)->(IntentRecord,InventoryPayload,Vec<u8>){
+  use std::io::{Cursor,Write};
+  let mut w=zip::ZipWriter::new(Cursor::new(Vec::new()));
+  w.start_file("mod.json",zip::write::SimpleFileOptions::default()).unwrap();
+  w.write_all(br#"{"id":"example","name":"Example","version":"1.0","hmgapi":"*"}"#).unwrap();
+  let bytes=w.finish().unwrap().into_inner();
+  let (_,c)=crate::archive::exact_package_bytes(&bytes,None).unwrap();
+  let previous=if with_prior{Some(serde_json::to_vec(&usb_inventory::Manifest{schema_version:1,builds:vec![Build{filename:"old.zip".into(),id:"old".into(),version:"0.9".into(),sha256:"a".repeat(64),locked:true,provenance:None}]}).unwrap())}else{None};
+  let next=usb_inventory::append_verified(previous.as_deref(),&[Build{filename:"example.zip".into(),id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),locked:true,provenance:Some(Provenance{repository:"https://github.com/example/project".into(),release_tag:"v1.0".into(),asset:"example.zip".into(),asset_sha256:c.sha256.clone(),member:None,bundle:false})}]).unwrap();
+  let intent=IntentRecord{schema_version:1,volume_id:"not-a-real-volume".into(),root:"not-a-real-path".into(),capacity:1_000_000_000,destination_snapshot:digest(b"scan"),entries:vec![FileIntent{filename:"example.zip".into(),package_id:c.id,version:c.version,sha256:c.sha256,bytes:bytes.len() as u64,locked:true}],previous_inventory_sha256:previous.as_deref().map(digest),next_inventory_sha256:digest(&next)};
+  (intent,InventoryPayload{previous,next},bytes)
+ }
+ #[test]fn real_zip_and_inventory_rehearsal(){
+  for prior in [false,true]{let (r,p,b)=fixture(prior);rehearse_local(&r,&p,&mut |_|Ok(b.clone())).unwrap();assert_eq!(r.root,"not-a-real-path");}
+ }
+ #[test]fn rejects_changed_package(){
+  let (r,p,_)=fixture(true);assert!(rehearse_local(&r,&p,&mut |_|Ok(b"tampered".to_vec())).is_err());
+ }
+ #[test]fn rejects_changed_old_lock_even_with_matching_digest(){
+  let (mut r,mut p,b)=fixture(true);let mut m=usb_inventory::parse(&p.next).unwrap();m.builds[0].locked=false;
+  p.next=serde_json::to_vec(&m).unwrap();r.next_inventory_sha256=digest(&p.next);
+  assert!(rehearse_local(&r,&p,&mut |_|Ok(b.clone())).is_err());
+ }
 }

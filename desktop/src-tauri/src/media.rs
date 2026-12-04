@@ -175,7 +175,8 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
  let mut preview=tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
-  let metadata=usb_inventory::read(path);
+  let raw_inventory=usb_inventory::read_exact(path);
+  let metadata=match &raw_inventory{Ok(bytes)=>usb_inventory::status_from_bytes(bytes.as_deref()),Err(_)=>usb_inventory::read(path)};
   let (entries,warnings)=scan(path)?;
   let complete=!warnings.iter().any(|w|w.contains("limited"))&&!entries.iter().any(|e|e.warning.as_deref().is_some_and(|w|w.contains("budget")||w.contains("changed")));
   let existing:Vec<_>=entries.iter().map(|e|{
@@ -191,11 +192,11 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   }).collect();
   let dependencies=crate::dependency_review::review(&selected,&usb);
   for f in &dependencies{if f.blocking{result.blockers.push(format!("{}: {} — {}",f.owner,f.relation,f.message));}}
-  let stage_allowed=result.blockers.is_empty();
+  let stage_allowed=result.blockers.is_empty()&&raw_inventory.is_ok();
   result.blockers.push("Head-unit installed packages and HMG-API version are not known; compatibility is not verified.".into());
   result.blockers.push("Preview only: signing, coexistence and write-safety gates not yet implemented".into());
   let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
-  let inventory_digest=if stage_allowed{inventory_digest(path)?}else{None};
+  let inventory_digest=if stage_allowed{use sha2::{Sha256,Digest};raw_inventory?.map(|b|format!("{:x}",Sha256::digest(b)))}else{None};
   Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,inventory_digest,stage_allowed,volume:current,snapshot})
  }).await.map_err(|e|e.to_string())??;
  if verify_bytes.unwrap_or(false)&&preview.stage_allowed{
@@ -207,9 +208,8 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
    let previous=tauri::async_runtime::spawn_blocking(move||{
     let now=select_volume(&destination_id,&destination_root)?;
     if !same_volume(&volume,&now){return Err("USB changed during package verification".to_owned())}
-    let root=Path::new(&now.root);let metadata=usb_inventory::read(root);let (entries,warnings)=scan(root)?;
+    let root=Path::new(&now.root);let previous=usb_inventory::read_exact(root)?;let metadata=usb_inventory::status_from_bytes(previous.as_deref());let (entries,warnings)=scan(root)?;
     if destination_snapshot(&entries,&warnings,&metadata)?!=snapshot{return Err("USB contents or inventory changed during verification; retry".to_owned())}
-    let previous=usb_inventory::read_exact(root)?;
     use sha2::{Sha256,Digest};
     if previous.as_ref().map(|b|format!("{:x}",Sha256::digest(b)))!=expected_inventory{return Err("Exact inventory bytes changed during verification".to_owned())}
     let final_volume=select_volume(&destination_id,&destination_root)?;
@@ -220,8 +220,8 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
    // The read-only preview validates the prepared transaction and discards it.
    preview.staged=batch.files.iter().map(|f|crate::staging::StagedSummary{id:f.summary.id.clone(),version:f.summary.version.clone(),sha256:f.summary.sha256.clone(),bytes:f.summary.bytes,publisher_digest_verified:f.summary.publisher_digest_verified}).collect();
    let prepared=crate::prepared_install::bind(&preview.volume,&preview.snapshot,previous,&incoming,&preview.resolved,&preview.plan,batch)?;
-   preview.prepared=Some(prepared.summary());
-   // No persistent transaction or removable-media mutation in this preview.
+   preview.prepared=Some(tauri::async_runtime::spawn_blocking(move||prepared.rehearse()).await.map_err(|e|e.to_string())??);
+   // Rehearsal uses private temporary storage only; no USB mutation.
   }
  }
  Ok(preview)
