@@ -526,7 +526,7 @@ pub async fn inspect_release_assets(store:tauri::State<'_,SourceStore>,key:Strin
     for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")){
         if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
         count+=1;budget=budget.saturating_add(a.size);
-        let result=async{
+        let result:Result<InspectedAsset,String>=async{
             let url=validate_asset_url(&k,&tag,a)?;
             let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
             if !r.status().is_success(){return Err(format!("Asset HTTP {}",r.status()))}
