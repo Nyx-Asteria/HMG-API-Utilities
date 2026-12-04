@@ -1,0 +1,559 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/lemoyneiv/brake-indicator-gen5w",
+  "packages": [
+    {
+      "id": "brake-indicator-gen5w",
+      "internalId": "brake-indicator-gen5w",
+      "name": "Brake Light Indicator",
+      "author": "lemoyneiv",
+      "description": "See when your brake lights illuminate, even during regenerative braking!",
+      "longDescription": "Adds a small brake-light indicator to the Gen5W status bar. It estimates brake-lamp state from HMG-API vehicle readings, including regenerative braking, and supports optional direct brake-lamp readings using a compatible OBD-II adapter on supported vehicles.\n\nInferred status is an estimate, not a direct measurement of the physical lamps. Requires HMG-API 1.0.0 or newer.",
+      "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/brake-indicator-gen5w/artwork/icon.png",
+      "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/lemoyneiv/brake-indicator-gen5w/artwork/tile.png",
+      "previews": []
+    }
+  ],
+  "distribution": [
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.10.4.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.10.4-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.10.4.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.10.3.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.10.3-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.10.3.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.10.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.10.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.10.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.9.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.9.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.9.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.8.1.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.8.1-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.8.1.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.8.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.8.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.8.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.14.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.14-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.14.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.13.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.13-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.13.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.12.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.12-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.12.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.11.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.11-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.11.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.10.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.10-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.10.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.9.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.9-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.9.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.8.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.8-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.8.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.7.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.7-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.7.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.6.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.6-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.6.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.5.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.5-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.5.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.4.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.4-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.4.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.3.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.3-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.3.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.2.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.2-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.2.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.1.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.1-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.1.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.7.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.7.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.6.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.6.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.6.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.5.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.5.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.5.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.4.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.4.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.4.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.3.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.3.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.3.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.2.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.2.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.2.0.zip"
+        }
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.1.0.hmgapi.zip",
+      "format": "standalone",
+      "packages": [
+        "brake-indicator-gen5w"
+      ]
+    },
+    {
+      "assetPattern": "brake-indicator-gen5w-v0.1.0-hmgapi-usb.zip",
+      "format": "wrapper",
+      "packages": [
+        "brake-indicator-gen5w"
+      ],
+      "members": [
+        {
+          "package": "brake-indicator-gen5w",
+          "path": "HMGAPI/updates/brake-indicator-gen5w-v0.1.0.zip"
+        }
+      ]
+    }
+  ]
+}
