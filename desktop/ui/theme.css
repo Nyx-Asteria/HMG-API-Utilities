@@ -142,3 +142,5 @@ footer{padding:10px 24px}
 .store-section summary{font-weight:600}.store-section[open]{padding-bottom:14px}.store-status{font-size:12px;margin:0}
 .choice-dialog select{display:block;width:100%;margin-top:16px}
 .install-result{max-height:80vh;overflow:auto}.install-result details{overflow-wrap:anywhere}.install-result summary{color:var(--accent);cursor:pointer}
+
+.source-import-review{max-height:80vh;overflow:auto}.manifest-import-list{max-height:260px;overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);overflow-wrap:anywhere}.manifest-import-list p{font-size:13px;padding:8px;margin:0}.manifest-import-list p+p{border-top:1px solid var(--line)}
