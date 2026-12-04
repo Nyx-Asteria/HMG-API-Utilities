@@ -1,4 +1,4 @@
-use std::{fs,io::Write,path::{Path,PathBuf},time::{Duration,SystemTime}};
+use std::{fs,io::Write,path::{Path,PathBuf},time::Duration};
 use reqwest::{Client,Url};
 use sha2::{Sha256,Digest};
 use base64::{Engine as _,engine::general_purpose::STANDARD};
@@ -6,9 +6,7 @@ use tauri::Manager;
 use crate::sources::{SourceStore,key,artwork_branch};
 
 const MAX_BYTES:usize=4*1024*1024;
-const MAX_CACHE_BYTES:u64=64*1024*1024;
-const MAX_CACHE_FILES:usize=256;
-const TTL:Duration=Duration::from_secs(24*60*60);
+
 fn image_url(k:&str,branch:Option<&str>,path:&str)->Result<Url,String>{
     if path.len()>2048||path.is_empty(){return Err("Invalid artwork path length".into())}
     if let Ok(u)=Url::parse(path){
@@ -36,43 +34,84 @@ fn validate_image(b:&[u8])->Result<&'static str,String>{
     Ok(mime)
 }
 fn as_data(b:&[u8])->Result<String,String>{Ok(format!("data:{};base64,{}",validate_image(b)?,STANDARD.encode(b)))}
-fn read_cache(path:&Path)->Option<(Vec<u8>,bool)>{
+fn safe_component(s:&str)->String{
+    // Always suffix a digest, avoiding reserved Windows device names, case collisions,
+    // trailing dots and unsafe path components.
+    let clean:String=s.chars().take(64).map(|c|if c.is_ascii_alphanumeric()||c=='-'||c=='_'{c}else{'_'}).collect();
+    let hash=format!("{:x}",Sha256::digest(s.as_bytes()));
+    format!("{clean}-{}",&hash[..10])
+}
+fn repository_dir(app:&tauri::AppHandle,k:&str)->Result<PathBuf,String>{
+    let (owner,repo)=k.split_once('/').ok_or("Invalid repository identity")?;
+    Ok(app.path().document_dir().map_err(|e|e.to_string())?.join("SPARK").join("Repositories").join(safe_component(owner)).join(safe_component(repo)))
+}
+fn read_library(path:&Path)->Option<Vec<u8>>{
     let meta=fs::metadata(path).ok()?;
     if !meta.is_file()||meta.len()>MAX_BYTES as u64{return None}
-    let fresh=meta.modified().ok().and_then(|x|SystemTime::now().duration_since(x).ok()).is_some_and(|age|age<TTL);
-    let b=fs::read(path).ok()?;if validate_image(&b).is_ok(){Some((b,fresh))}else{None}
+    let b=fs::read(path).ok()?;if validate_image(&b).is_ok(){Some(b)}else{None}
 }
-fn save_cache(dir:&Path,path:&Path,b:&[u8])->Result<(),String>{
+fn write_managed(path:&Path,b:&[u8])->Result<(),String>{
+    let dir=path.parent().ok_or("Missing library directory")?;
     fs::create_dir_all(dir).map_err(|e|e.to_string())?;
     let mut f=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
-    f.write_all(b).map_err(|e|e.to_string())?;f.persist(path).map_err(|e|e.to_string())?;
-    let mut entries:Vec<_>=fs::read_dir(dir).map_err(|e|e.to_string())?.filter_map(Result::ok).filter_map(|x|{let p=x.path();if p.extension()?.to_str()?!="img"{return None}let m=x.metadata().ok()?;if !m.is_file(){return None}Some((m.modified().unwrap_or(SystemTime::UNIX_EPOCH),m.len(),p))}).collect();
-    entries.sort_by_key(|x|x.0);
-    let mut total:u64=entries.iter().map(|x|x.1).sum();let mut count=entries.len();
-    for (_,size,p) in entries{if total<=MAX_CACHE_BYTES&&count<=MAX_CACHE_FILES{break}if p!=path&&fs::remove_file(p).is_ok(){total=total.saturating_sub(size);count-=1;}}
-    Ok(())
+    f.write_all(b).and_then(|_|f.as_file().sync_all()).map_err(|e|e.to_string())?;
+    f.persist(path).map_err(|e|e.to_string())?;Ok(())
+}
+fn artwork_file(dir:&Path,id:&str,ext:&str)->PathBuf{dir.join(format!("{id}.{ext}"))}
+fn existing_artwork(dir:&Path,id:&str)->Option<Vec<u8>>{
+    for ext in ["png","jpg","webp"]{if let Some(b)=read_library(&artwork_file(dir,id,ext)){return Some(b)}}None
+}
+#[tauri::command]
+pub fn sync_repository_manifest(app:tauri::AppHandle,store:tauri::State<'_,SourceStore>,repository:String)->Result<(),String>{
+    let k=key(&format!("https://github.com/{repository}"))?;
+    let data=crate::sources::repository_manifest_json(&store,&k)?;
+    // The library copy is managed by SPARK; author exports remain separate.
+    write_managed(&repository_dir(&app,&k)?.join("Spark-Manifest.json"),data.as_bytes())
+}
+#[tauri::command]
+pub fn open_repository_folder(app:tauri::AppHandle,store:tauri::State<'_,SourceStore>,repository:String)->Result<(),String>{
+    let k=key(&format!("https://github.com/{repository}"))?;
+    artwork_branch(&store,&k)?;
+    let dir=repository_dir(&app,&k)?;fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+    #[cfg(target_os="windows")]
+    {std::process::Command::new("explorer.exe").arg(&dir).spawn().map_err(|e|e.to_string())?;Ok(())}
+    #[cfg(not(target_os="windows"))]
+    {Err("Folder opening is currently Windows-only".into())}
 }
 #[derive(serde::Serialize)]
 pub struct Artwork{data:String,warning:Option<String>}
 #[tauri::command]
-pub async fn load_artwork(app:tauri::AppHandle,store:tauri::State<'_,SourceStore>,repository:String,path:String)->Result<Artwork,String>{
+pub async fn load_artwork(app:tauri::AppHandle,store:tauri::State<'_,SourceStore>,repository:String,package_id:String,kind:String,path:String,refresh:bool)->Result<Artwork,String>{
     let k=key(&format!("https://github.com/{repository}"))?;
     let branch=artwork_branch(&store,&k)?;
     let url=image_url(&k,branch.as_deref(),path.trim())?;
-    let dir:PathBuf=app.path().app_cache_dir().map_err(|e|e.to_string())?.join("artwork");
-    let id=format!("{:x}",Sha256::digest(url.as_str().as_bytes()));
-    let file=dir.join(format!("{id}.img"));
-    let cached=read_cache(&file);
-    if let Some((b,true))=&cached{return Ok(Artwork{data:as_data(b)?,warning:None})}
+    if !["icon","tile","preview"].contains(&kind.as_str())||package_id.is_empty()||package_id.len()>128{return Err("Invalid artwork identity".into())}
+    let dir=repository_dir(&app,&k)?.join("Assets").join(safe_component(&package_id));
+    let hash=format!("{:x}",Sha256::digest(url.as_str().as_bytes()));
+    let id=format!("{kind}-{}",&hash[..16]);
+    let cached=existing_artwork(&dir,&id);
+    if !refresh{if let Some(b)=&cached{return Ok(Artwork{data:as_data(b)?,warning:None})}}
+    // Recover previously validated AppData artwork on demand without deleting old files.
+    if cached.is_none()&&!refresh{
+        let legacy=app.path().app_cache_dir().map_err(|e|e.to_string())?.join("artwork").join(format!("{hash}.img"));
+        if let Some(b)=read_library(&legacy){
+            let ext=match validate_image(&b)?{"image/png"=>"png","image/jpeg"=>"jpg",_=>"webp"};
+            let warning=write_managed(&artwork_file(&dir,&id,ext),&b).err();
+            return Ok(Artwork{data:as_data(&b)?,warning})
+        }
+    }
     let fetch=async{
         let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
         let mut r=c.get(url).send().await.map_err(|e|e.to_string())?;
         if !r.status().is_success(){return Err(format!("Artwork HTTP {}",r.status()))}
         let mut b=Vec::new();while let Some(chunk)=r.chunk().await.map_err(|e|e.to_string())?{if b.len()+chunk.len()>MAX_BYTES{return Err("Artwork exceeds 4 MiB".into())}b.extend_from_slice(&chunk);}
-        let data=as_data(&b)?;let warning=save_cache(&dir,&file,&b).err().map(|e|format!("Artwork cache write failed: {e}"));
+        let data=as_data(&b)?;
+        let ext=match validate_image(&b)?{"image/png"=>"png","image/jpeg"=>"jpg",_=>"webp"};
+        let warning=write_managed(&artwork_file(&dir,&id,ext),&b).err().map(|e|format!("Artwork library write failed: {e}"));
+        if warning.is_none(){for old in ["png","jpg","webp"]{if old!=ext{let _=fs::remove_file(artwork_file(&dir,&id,old));}}}
         Ok(Artwork{data,warning})
     }.await;
-    match fetch{Ok(a)=>Ok(a),Err(e)=>if let Some((b,_))=cached{Ok(Artwork{data:as_data(&b)?,warning:Some(format!("Cached artwork — {e}"))})}else{Err(e)}}
+    match fetch{Ok(a)=>Ok(a),Err(e)=>if let Some(b)=cached{Ok(Artwork{data:as_data(&b)?,warning:Some(format!("Cached artwork — {e}"))})}else{Err(e)}}
 }
 #[cfg(test)]
 mod tests{

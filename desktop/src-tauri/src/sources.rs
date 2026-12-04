@@ -399,3 +399,5 @@ pub(crate) fn artwork_branch(store:&SourceStore,k:&str)->Result<Option<String>,S
     let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown artwork repository")?;
     Ok(s.default_branch.clone())
 }
+
+pub(crate) fn repository_manifest_json(store:&SourceStore,k:&str)->Result<String,String>{let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let s=state.sources.iter().find(|s|s.key==k).ok_or("Unknown repository")?;serde_json::to_string_pretty(&manifest_for(s)).map_err(|e|e.to_string())}
