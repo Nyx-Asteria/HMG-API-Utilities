@@ -187,7 +187,7 @@ function drawSources(){
   const toggle=el("button");toggle.className="source-toggle";toggle.type="button";
   const arrow=el("span","▸");arrow.className="source-arrow";arrow.setAttribute("aria-hidden","true");
   const identity=el("span");identity.className="source-identity";
-  identity.append(el("strong",s.name),el("small",s.key+" · "+s.packages.length+" packages · "+(s.imported_snapshot?"Local/imported manifest":s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
+  identity.append(el("strong",s.name),el("small",s.key+" · "+s.packages.length+" packages · "+(s.manifest_origin?"Linked manifest":s.imported_snapshot?"Local/imported manifest":s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
   const icons=el("span");icons.className="source-indicators";
   const warnings=s.discovery?.warnings||[];
   if(warnings.length||s.warning)icons.append(diagnosticIcon("warning","Warnings: "+[...warnings,...(s.warning?[s.warning]:[])].join("; ")));
@@ -210,6 +210,7 @@ function drawSources(){
   for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}]]){
    const b=el("button",label);b.disabled=sourceBusy;b.onclick=()=>sourceAction(command,params);buttons.append(b);
   }
+  if(s.manifest_origin){const linked=el("button","Refresh manifest");linked.disabled=sourceBusy;linked.onclick=()=>sourceAction("refresh_linked_manifest",{key:s.key});buttons.append(linked);body.append(el("p","Manifest origin: "+s.manifest_origin));}
   const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);const inspectBtn=el("button","Inspect local ZIP");inspectBtn.disabled=sourceBusy;inspectBtn.onclick=inspectArchive;buttons.append(inspectBtn);
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
@@ -217,7 +218,7 @@ function drawSources(){
 }
 async function sourceAction(command,params){
  if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
- try{sources=await invoke(command,params);if(command==="refresh_source"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
+ try{sources=await invoke(command,params);if(command==="refresh_source"||command==="refresh_linked_manifest"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source"||command==="refresh_linked_manifest")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
  catch(e){$("source-status").textContent=String(e);}
  finally{sourceBusy=false;drawSources();}
 }
@@ -246,14 +247,14 @@ $("source-form").addEventListener("submit",async e=>{
   if(!added.length){status.textContent="All repositories in this manifest are already configured.";return;}
   const accepted=await reviewImport(incoming);
   if(!accepted){status.textContent="Add canceled";return;}
-  sources=await invoke("import_manifest",{data});await syncLibrary();
+  sources=await invoke("import_manifest",{data,origin:target.url});await syncLibrary();
   // Preserve existing import trust policy: import never implicitly enables a source.
   // Metadata discovery is deliberately separate from enabling or downloading packages.
   field.value="";status.textContent=added.length+" "+(added.length===1?"repository":"repositories")+" added disabled. Enable and refresh to use.";
  }catch(e){status.textContent=String(e);}
  finally{sourceBusy=false;drawSources();}
 });
-$("refresh-all").onclick=async()=>{if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources])sources=await invoke("refresh_source",{key:s.key});artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Refresh complete";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
+$("refresh-all").onclick=async()=>{if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources]){if(!s.enabled)continue;sources=await invoke("refresh_source",{key:s.key,metadataOnly:true});}artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Enabled publisher metadata refreshed";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
 (async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
 
 function confirmAction(title,message,action){

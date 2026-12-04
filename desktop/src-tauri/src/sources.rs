@@ -38,6 +38,7 @@ pub struct Source {
     packages: Vec<Package>, distribution: Vec<serde_json::Value>,
     warning: Option<String>,
     #[serde(default)] imported_snapshot: bool,
+    #[serde(default,skip_serializing_if="Option::is_none")] manifest_origin: Option<String>,
     #[serde(default)] discovery: Option<Discovery>,
     #[serde(default)] preferences: std::collections::BTreeMap<String,String>,
     #[serde(default)] commit_resolution: Option<CommitResolution>,
@@ -109,7 +110,7 @@ async fn discover(k:&str)->Result<Source,String>{
     let meta:Repo=serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid repository metadata: {e}"))?;
     if meta.full_name.to_ascii_lowercase()!=k{return Err("Repository identity changed; add its current URL".into())}
     let r=c.get(format!("https://api.github.com/repos/{k}/contents/Spark-Manifest.json")).header("Accept","application/vnd.github.raw+json").send().await.map_err(|e|format!("Network failure: {e}"))?;
-    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,pushed_at:None,inspections:Default::default()};
+    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,manifest_origin:None,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,pushed_at:None,inspections:Default::default()};
     source.default_branch=Some(meta.default_branch.clone());source.pushed_at=meta.pushed_at.clone();
     if r.status()==StatusCode::NOT_FOUND{
         source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,long_description:None,preferred_artwork:None,icon:None,tile:None,previews:vec![]});
@@ -139,7 +140,7 @@ pub async fn add_source(store:tauri::State<'_,SourceStore>,url:String)->Result<V
     state.sources.push(source);save(&p,&state)?;Ok(state.sources)
 }
 #[tauri::command]
-pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Result<Vec<Source>,String>{
+pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String,metadata_only:Option<bool>)->Result<Vec<Source>,String>{
     let k=self::key(&format!("https://github.com/{key}"))?;
     let old={
         let p=store.0.lock().map_err(|e|e.to_string())?;
@@ -167,7 +168,7 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Resu
                 fresh.enabled=old.enabled;fresh.preferences=old.preferences.clone();
                 fresh.inspections.clear();fresh.commit_resolution=None;fresh.package_commit_resolutions.clear();
                 retain_matching_inspections(&mut fresh,&old);
-                auto_inspect_latest(&mut fresh).await;
+                if !metadata_only.unwrap_or(false){auto_inspect_latest(&mut fresh).await;}
                 fresh.preferences.retain(|id,_|fresh.packages.iter().any(|p|&p.id==id));
                 fresh
             }
@@ -217,7 +218,7 @@ fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
         let (owner,name)=k.split_once('/').ok_or("Invalid repository")?;
         let name=name.to_owned();let _owner=owner.to_owned();
         let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone()}p}).collect();
-        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,pushed_at:None,inspections:Default::default()});
+        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,manifest_origin:None,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,pushed_at:None,inspections:Default::default()});
     }
     Ok(out)
 }
@@ -261,21 +262,84 @@ pub async fn open_manifest_file()->Result<Option<String>,String>{
 }
 #[tauri::command]
 pub async fn fetch_manifest_url(url:String)->Result<String,String>{
-    let u=Url::parse(url.trim()).map_err(|e|e.to_string())?;
-    if u.scheme()!="https" || u.host_str().is_none() || !u.username().is_empty() || u.password().is_some() || u.port().is_some() || u.fragment().is_some(){return Err("Enter a direct HTTPS manifest URL".into())}
+    let u=manifest_url(&url)?;
     let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(25)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
     let r=c.get(u).send().await.map_err(|e|e.to_string())?;
     if !r.status().is_success(){return Err(format!("Manifest request returned HTTP {}",r.status()))}
     let b=body(r).await?;decode_import(&b)?;String::from_utf8(b).map_err(|e|e.to_string())
 }
+fn manifest_url(url:&str)->Result<Url,String>{
+ let u=Url::parse(url.trim()).map_err(|e|e.to_string())?;
+ if u.scheme()!="https" || u.host_str().is_none() || !u.username().is_empty() || u.password().is_some() || u.port().is_some() || u.fragment().is_some(){return Err("Enter a direct HTTPS manifest URL".into())}
+ Ok(u)
+}
+const COMMUNITY_MANIFEST:&str="https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Spark-Repositories.json";
 #[tauri::command]
 pub fn preview_manifest(data:String)->Result<Vec<Source>,String>{decode_import(data.as_bytes())}
 #[tauri::command]
-pub fn import_manifest(store:tauri::State<'_,SourceStore>,data:String)->Result<Vec<Source>,String>{
-    let incoming=decode_import(data.as_bytes())?;
+pub fn import_manifest(store:tauri::State<'_,SourceStore>,data:String,origin:Option<String>)->Result<Vec<Source>,String>{
+    let mut incoming=decode_import(data.as_bytes())?;
+    let origin=origin.as_deref().map(manifest_url).transpose()?.map(|u|u.to_string());
+    for s in &mut incoming{
+     let (_,issues)=distribution_rules(s);
+     if !issues.is_empty(){return Err(issues.join("; "))}
+     s.manifest_origin=origin.clone();
+    }
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     for s in incoming{if !state.sources.iter().any(|old|old.key==s.key){state.sources.push(s)}}
     save(&p,&state)?;Ok(state.sources)
+}
+// Explicitly opt in to refresh an existing imported snapshot from its saved
+// URL. Locally edited sources have no origin and cannot be replaced here.
+// Never add/remove repositories or change enable state during refresh.
+fn merge_linked_manifest(old:&Source,mut fresh:Source)->Result<Source,String>{
+ if !old.imported_snapshot||old.manifest_origin.is_none()||old.key!=fresh.key{return Err("Manifest origin or repository identity mismatch".into())}
+ let (_,issues)=distribution_rules(&fresh);
+ if !issues.is_empty(){return Err(issues.join("; "))}
+ fresh.enabled=old.enabled;fresh.name=old.name.clone();fresh.manifest_origin=old.manifest_origin.clone();
+ fresh.default_branch=old.default_branch.clone();fresh.pushed_at=old.pushed_at.clone();
+ fresh.preferences=old.preferences.clone();fresh.preferences.retain(|id,_|fresh.packages.iter().any(|p|&p.id==id));
+ fresh.discovery=old.discovery.as_ref().map(|d|{
+  let mut next=classify(&fresh,d.releases.clone());
+  if d.status=="release_error"{next.status=d.status.clone();next.message=d.message.clone();}
+  next
+ });
+ retain_matching_inspections(&mut fresh,old);
+ fresh.warning=Some("Linked manifest refreshed; publisher release verification remains independent".into());
+ Ok(fresh)
+}
+#[tauri::command]
+pub async fn refresh_linked_manifest(store:tauri::State<'_,SourceStore>,key:String)->Result<Vec<Source>,String>{
+ let old={
+  let p=store.0.lock().map_err(|e|e.to_string())?;
+  read(&p)?.sources.into_iter().find(|s|s.key==key).ok_or("Unknown repository")?
+ };
+ let url=old.manifest_origin.clone().ok_or("No linked manifest URL; local metadata is preserved")?;
+ let data=fetch_manifest_url(url).await?;
+ let fresh=decode_import(data.as_bytes())?.into_iter().find(|s|s.key==key).ok_or("Repository missing from linked manifest; existing source preserved")?;
+ let next=merge_linked_manifest(&old,fresh)?;
+ let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
+ let current=state.sources.iter_mut().find(|s|s.key==key).ok_or("Repository no longer configured")?;
+ if serde_json::to_vec(current).map_err(|e|e.to_string())?!=serde_json::to_vec(&old).map_err(|e|e.to_string())?{return Err("Repository changed during manifest refresh; retry".into())}
+ *current=next;save(&p,&state)?;Ok(state.sources)
+}
+// Opt-in migration for pre-link imports: only attach the community origin
+// when the stored manifest is exactly equivalent to the current catalog entry.
+// Local corrections and publisher manifests remain independent.
+#[tauri::command]
+pub async fn link_community_snapshots(store:tauri::State<'_,SourceStore>)->Result<Vec<Source>,String>{
+ let data=fetch_manifest_url(COMMUNITY_MANIFEST.into()).await?;
+ let incoming=decode_import(data.as_bytes())?;
+ let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
+ for old in &mut state.sources{
+  if !old.imported_snapshot||old.manifest_origin.is_some()||old.warning.as_deref()==Some("Local manifest overrides applied"){continue}
+  if let Some(new)=incoming.iter().find(|s|s.key==old.key){
+   if serde_json::to_value(manifest_for(old)).map_err(|e|e.to_string())?==serde_json::to_value(manifest_for(new)).map_err(|e|e.to_string())?{
+    old.manifest_origin=Some(COMMUNITY_MANIFEST.into());
+   }
+  }
+ }
+ save(&p,&state)?;Ok(state.sources)
 }
 #[cfg(test)]
 mod import_tests{
@@ -286,6 +350,14 @@ mod import_tests{
         let m=manifest_for(&s[0]);let bytes=serde_json::to_vec(&m).unwrap();let again=decode_import(&bytes).unwrap();
         assert_eq!(again[0].packages[0].icon.as_deref(),Some("assets/icon.png"));assert_eq!(again[0].distribution,s[0].distribution);
         let a=Aggregate{schema_version:1,kind:"spark-repositories".into(),repositories:vec![m.clone(),m]};assert!(decode_import(&serde_json::to_vec(&a).unwrap()).is_err());
+    }
+    #[test]fn linked_refresh_preserves_enable_and_rejects_local_override(){
+      let mut old=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"one","name":"Old"}]}"#).unwrap().remove(0);
+      let new=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"one","name":"New"}]}"#).unwrap().remove(0);
+      assert!(merge_linked_manifest(&old,new.clone()).is_err());
+      old.manifest_origin=Some(COMMUNITY_MANIFEST.into());old.enabled=true;old.preferences.insert("one".into(),"stable".into());
+      let next=merge_linked_manifest(&old,new).unwrap();
+      assert!(next.enabled);assert_eq!(next.packages[0].name,"New");assert_eq!(next.manifest_origin,old.manifest_origin);assert_eq!(next.preferences,old.preferences);
     }
     #[test]fn missing_source(){assert!(decode_import(br#"{"schemaVersion":1,"packages":[{"id":"a","name":"A"}]}"#).is_err());}
 }
