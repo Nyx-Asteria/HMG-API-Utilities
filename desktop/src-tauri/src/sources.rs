@@ -40,6 +40,7 @@ pub struct Source {
     #[serde(default)] preferences: std::collections::BTreeMap<String,String>,
     #[serde(default)] commit_resolution: Option<CommitResolution>,
     #[serde(default)] default_branch: Option<String>,
+    #[serde(default)] inspections: std::collections::BTreeMap<String,CachedInspection>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State { sources: Vec<Source> }
@@ -104,7 +105,7 @@ async fn discover(k:&str)->Result<Source,String>{
     let meta:Repo=serde_json::from_slice(&body(r).await?).map_err(|e|format!("Invalid repository metadata: {e}"))?;
     if meta.full_name.to_ascii_lowercase()!=k{return Err("Repository identity changed; add its current URL".into())}
     let r=c.get(format!("https://api.github.com/repos/{k}/contents/Spark-Manifest.json")).header("Accept","application/vnd.github.raw+json").send().await.map_err(|e|format!("Network failure: {e}"))?;
-    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None};
+    let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None,inspections:Default::default()};
     source.default_branch=Some(meta.default_branch.clone());
     if r.status()==StatusCode::NOT_FOUND{
         source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,icon:None,tile:None,previews:vec![]});
@@ -138,7 +139,7 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Resu
     let result=discover(&k).await;
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let existing=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository no longer configured")?;
-    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.default_branch=s.default_branch.clone();existing.discovery=Some(inspect_releases_cached(&s,existing));existing.commit_resolution=None;existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;s.preferences=existing.preferences.clone();s.preferences.retain(|id,_|s.packages.iter().any(|p|&p.id==id));if let Some(d)=&s.discovery{if d.status=="release_error"{if let Some(old)=&existing.discovery{let mut cached=d.clone();cached.releases=old.releases.clone();cached.message=format!("{} — showing cached releases",cached.message);s.discovery=Some(cached);}}}*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
+    match result{Ok(mut s)=>{if existing.imported_snapshot {existing.default_branch=s.default_branch.clone();existing.discovery=Some(inspect_releases_cached(&s,existing));existing.inspections.clear();existing.commit_resolution=None;existing.warning=Some("Repository reachable; imported metadata preserved".into());}else{s.enabled=existing.enabled;s.preferences=existing.preferences.clone();s.preferences.retain(|id,_|s.packages.iter().any(|p|&p.id==id));if let Some(d)=&s.discovery{if d.status=="release_error"{if let Some(old)=&existing.discovery{let mut cached=d.clone();cached.releases=old.releases.clone();cached.message=format!("{} — showing cached releases",cached.message);s.discovery=Some(cached);}}}*existing=s}},Err(e)=>existing.warning=Some(format!("Cached metadata — {e}"))}
     save(&p,&state)?;Ok(state.sources)
 }
 #[tauri::command]
@@ -179,7 +180,7 @@ fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
         let (owner,name)=k.split_once('/').ok_or("Invalid repository")?;
         let name=name.to_owned();let _owner=owner.to_owned();
         let packages=m.packages.into_iter().map(|mut p|{if p.author.is_none(){p.author=m.author.clone()}p}).collect();
-        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None});
+        out.push(Source{key:k,name,enabled:false,publisher_manifest:false,packages,distribution:m.distribution,warning:Some("Imported metadata — not verified against repository".into()),imported_snapshot:true,discovery:None,preferences:Default::default(),commit_resolution:None,default_branch:None,inspections:Default::default()});
     }
     Ok(out)
 }
@@ -252,7 +253,7 @@ mod import_tests{
 struct Discovery { status:String, message:String, releases:Vec<Release>, warnings:Vec<String>, #[serde(default)] mappings:Vec<AssetMapping> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Release { tag_name:String, #[serde(default)] name:Option<String>, #[serde(default)] body:Option<String>, #[serde(default)] published_at:Option<String>, prerelease:bool, draft:bool, assets:Vec<Asset> }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Asset { name:String, size:u64, #[serde(default)] digest:Option<String>, #[serde(default)] browser_download_url:Option<String> }
 fn classify(source:&Source,releases:Vec<Release>)->Discovery {
     let mut warnings=Vec::new();
@@ -292,7 +293,7 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
     if incoming.len()!=1||incoming[0].key!=key{return Err("Manifest must match the selected repository".into())}
     let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
     let old=state.sources.iter_mut().find(|s|s.key==key).ok_or("Unknown repository")?;
-    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();edited.default_branch=old.default_branch.clone();edited.preferences=old.preferences.clone();edited.preferences.retain(|id,_|edited.packages.iter().any(|p|&p.id==id));
+    let mut edited=incoming.remove(0);edited.enabled=old.enabled;edited.name=old.name.clone();edited.default_branch=old.default_branch.clone();edited.inspections=old.inspections.clone();edited.preferences=old.preferences.clone();edited.preferences.retain(|id,_|edited.packages.iter().any(|p|&p.id==id));
     edited.discovery=old.discovery.as_ref().map(|d|if d.status=="release_error"{d.clone()}else{classify(&edited,d.releases.clone())});
     edited.commit_resolution=None;edited.warning=Some("Local manifest overrides applied".into());*old=edited;
     save(&p,&state)?;Ok(state.sources)
@@ -482,11 +483,11 @@ mod mapping_tests{
  }
 }
 
-#[derive(Clone,Debug,Serialize)]
+#[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct InspectedAsset{asset:String,tag:String,asset_sha256:String,publisher_digest_verified:bool,format:String,candidates:Vec<crate::archive::Candidate>,warnings:Vec<String>}
-#[derive(Debug,Serialize)]
+#[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct ReleaseInspection{assets:Vec<InspectedAsset>,preferred:Vec<PreferredCandidate>,warnings:Vec<String>}
-#[derive(Debug,Serialize)]
+#[derive(Clone,Debug,Serialize,Deserialize)]
 struct PreferredCandidate{id:String,version:String,sha256:String,asset:String,path:String,format:String}
 fn preferred_candidates(assets:&[InspectedAsset])->(Vec<PreferredCandidate>,Vec<String>){
     let mut groups:std::collections::BTreeMap<(String,String),Vec<(&InspectedAsset,&crate::archive::Candidate)>>=Default::default();
@@ -541,10 +542,20 @@ pub async fn inspect_release_assets(store:tauri::State<'_,SourceStore>,key:Strin
     if count==0{warnings.push("No eligible ZIP assets found".into());}
     let (preferred,issues)=preferred_candidates(&inspected);warnings.extend(issues);
     if !warnings.is_empty(){warnings.push("Inspection incomplete or ambiguous; do not treat preferred candidates as an approved transfer plan.".into());}
-    Ok(ReleaseInspection{assets:inspected,preferred,warnings})
+    let result=ReleaseInspection{assets:inspected,preferred,warnings};
+    let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;
+    let s=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository removed during inspection")?;
+    let current=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag)).ok_or("Release removed during inspection")?;
+    if current.assets!=assets{return Err("Release assets changed during inspection; retry after refresh".into())}
+    s.inspections.insert(tag.clone(),CachedInspection{assets,result:result.clone()});
+    while s.inspections.len()>30{let victim=s.inspections.keys().find(|x|*x!=&tag).cloned();if let Some(v)=victim{s.inspections.remove(&v);}else{break}}
+    save(&p,&state)?;Ok(result)
 }
 #[cfg(test)]
 mod release_inspection_tests{
  use super::*;
  #[test]fn asset_origin(){let mut a=Asset{name:"x.zip".into(),size:1,digest:None,browser_download_url:Some("https://github.com/A/B/releases/download/v1/x.zip".into())};assert!(validate_asset_url("a/b","v1",&a).is_ok());a.browser_download_url=Some("https://example.com/x.zip".into());assert!(validate_asset_url("a/b","v1",&a).is_err());}
 }
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct CachedInspection{assets:Vec<Asset>,result:ReleaseInspection}

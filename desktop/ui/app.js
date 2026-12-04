@@ -181,7 +181,14 @@ $("import-url").onclick=()=>{const d=makeDialog("Import manifest URL"),input=el(
 
 function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_preference;}
 function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
-function mappedReleases(s,p){return orderedReleases(s).filter(r=>(s.discovery?.mappings||[]).some(m=>m.package===p.id&&m.tag===r.tag_name));}
+function inspectedCandidates(s,p,tag){
+ const result=s.inspections?.[tag]?.result;if(!result||result.warnings?.length)return [];
+ const mappings=(s.discovery?.mappings||[]).filter(m=>m.package===p.id&&m.tag===tag);
+ const id=p.internalId||p.id;
+ return (result.assets||[]).flatMap(a=>(a.candidates||[]).filter(c=>c.id===id&&(s.publisher_manifest||s.imported_snapshot?mappings.some(m=>m.asset===a.asset&&(m.member?m.member===c.path:c.path==="(archive root)")):true)).map(c=>({asset:a.asset,candidate:c,assetHash:a.asset_sha256}))).filter(x=>(result.preferred||[]).some(y=>y.id===x.candidate.id&&y.version===x.candidate.version&&y.sha256===x.candidate.sha256));
+}
+function mappedReleases(s,p){return orderedReleases(s).filter(r=>s.inspections?.[r.tag_name]?inspectedCandidates(s,p,r.tag_name).length>0:(s.discovery?.mappings||[]).some(m=>m.package===p.id&&m.tag===r.tag_name));}
+function inspectedVersion(s,p){const r=preferredRelease(s,p);if(!r)return null;const candidates=inspectedCandidates(s,p,r.tag_name);const versions=[...new Set(candidates.map(x=>x.candidate.version))];return versions.length===1?versions[0]:null;}
 function preferredRelease(s,p){
  const preference=effectivePreference(s,p);
  if(preference==="commit")return s.commit_resolution?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.commit_resolution.tag)||null:null;
@@ -217,7 +224,7 @@ function openPackageDetails(s,p){
    details.append(el("h3","Declared package assets"));
    if(!mappings.length)details.append(el("p","No matching distribution mapping for this package and release."));
    for(const m of mappings)details.append(el("p",m.asset+" · "+m.format+(m.member?" · "+m.member:"")));
-   const inspect=el("button","Inspect published ZIP assets");inspect.onclick=()=>inspectPublished(current.key,r.tag_name,inspect);details.append(inspect,el("p","Inspection downloads ZIP bytes into memory only. No USB writes are enabled."));
+   const cached=current.inspections?.[r.tag_name]?.result;if(cached){details.append(el("h3","Saved inspection"),el("p",cached.warnings?.length?"Inspection incomplete or ambiguous":"Inspection metadata available"));for(const x of inspectedCandidates(current,p,r.tag_name))details.append(el("p",x.candidate.id+" · "+x.candidate.version+" · "+x.asset),...relationDetails(x.candidate));for(const w of cached.warnings||[])details.append(el("p","⚠ "+w));}const inspect=el("button",cached?"Reinspect published ZIP assets":"Inspect published ZIP assets");inspect.onclick=()=>inspectPublished(current.key,r.tag_name,inspect);details.append(inspect,el("p","Inspection downloads ZIP bytes into memory only. No USB writes are enabled."));
   }
   versions.onchange=show;show();
  }
@@ -248,7 +255,7 @@ function selectionWarnings(s,p){
  const same=all.filter(x=>x.s.key+"/"+x.p.id!==k&&identity(x).toLowerCase()===(p.internalId||p.id).toLowerCase());
  if(same.length)out.push("Potential package ID collision: "+same.map(x=>x.s.key).join(", "));
  if(!selected.has(k))return out;
- function evaluate(x,range){return SparkVersions.satisfies(preferredRelease(x.s,x.p)?.tag_name,range);}
+ function evaluate(x,range){return SparkVersions.satisfies(inspectedVersion(x.s,x.p)||preferredRelease(x.s,x.p)?.tag_name,range);}
  function scoped(owner,target,r){return SparkProvenance.scope({repository:owner.s.key},{repository:target.s.key},r);}
  function describe(r){return r.id+(r.version?" "+r.version:"")+(r.repository?" from "+r.repository:"")+(r.bundled?" in the same bundle":"");}
  for(const raw of p.requires||[]){
@@ -276,7 +283,7 @@ function selectionWarnings(s,p){
 
 async function inspectPublished(key,tag,button){
  button.disabled=true;const old=button.textContent;button.textContent="Inspecting ZIP assets…";
- try{const result=await invoke("inspect_release_assets",{key,tag});const d=makeDialog("Published asset inspection · "+tag);
+ try{const result=await invoke("inspect_release_assets",{key,tag});sources=await invoke("list_sources");drawSources();const d=makeDialog("Published asset inspection · "+tag);
  for(const a of result.assets){d.append(el("h3",a.asset),el("p",a.format+" · "+(a.publisher_digest_verified?"Publisher asset digest matched":"No publisher digest supplied")));for(const c of a.candidates)d.append(el("p",c.name+" · "+c.version+" · "+c.id+" · "+c.path),el("p","SHA-256: "+c.sha256),...relationDetails(c));for(const w of a.warnings)d.append(el("p","⚠ "+w));}
  d.append(el("h3","Preferred equivalent distributions"));for(const c of result.preferred)d.append(el("p",c.id+" "+c.version+" → "+c.asset+" · "+c.path));for(const w of result.warnings)d.append(el("p","⚠ "+w));d.append(el("p","Results are structural inspection only; signatures and transfer eligibility are not verified."));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();
  }catch(e){const d=makeDialog("Inspection failed");d.append(el("p",String(e)));const close=el("button","Close");close.onclick=()=>d.close();d.append(close);d.showModal();}finally{button.disabled=false;button.textContent=old;}
