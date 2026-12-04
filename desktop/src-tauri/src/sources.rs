@@ -143,7 +143,12 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String)->Resu
         read(&p)?.sources.into_iter().find(|s|s.key==k).ok_or("Repository no longer configured")?
     };
     let next=match discover(&k).await{
-        Err(e)=>{let mut s=old.clone();s.warning=Some(format!("Cached metadata — {e}"));s.commit_resolution=None;s.package_commit_resolutions.clear();s},
+        Err(e)=>{
+            let mut s=old.clone();let message=format!("Cached metadata — {e}");
+            s.warning=Some(message.clone());
+            if let Some(d)=&mut s.discovery{d.status="release_error".into();d.message=message;}
+            s.commit_resolution=None;s.package_commit_resolutions.clear();s
+        },
         Ok(mut fresh)=>{
             if fresh.discovery.as_ref().is_some_and(|d|d.status=="release_error"){
                 let mut s=old.clone();let message=fresh.discovery.as_ref().unwrap().message.clone();
@@ -593,6 +598,9 @@ pub async fn inspect_release_assets(store:tauri::State<'_,SourceStore>,key:Strin
     let s=state.sources.iter_mut().find(|s|s.key==k).ok_or("Repository removed during inspection")?;
     let current=s.discovery.as_ref().and_then(|d|d.releases.iter().find(|r|r.tag_name==tag)).ok_or("Release removed during inspection")?;
     if current.assets!=assets||inspection_scope(s,&tag)!=scope{return Err("Release assets or mappings changed during inspection; retry after refresh".into())}
+    // Declared package identity must also match the actual member's mod.json.
+    let mut result=result;
+    validate_declared_identities(s,scope.as_deref(),&mut result);
     s.inspections.insert(tag.clone(),CachedInspection{assets,scope,result:result.clone()});
     while s.inspections.len()>30{let victim=s.inspections.keys().find(|x|*x!=&tag).cloned();if let Some(v)=victim{s.inspections.remove(&v);}else{break}}
     discover_packages_from_inspections(s);
@@ -630,6 +638,18 @@ fn retain_matching_inspections(s:&mut Source,old:&Source){
     }
 }
 
+fn validate_declared_identities(s:&Source,scope:Option<&[AssetMapping]>,result:&mut ReleaseInspection){
+    if let Some(mappings)=scope{
+        for m in mappings{
+            let Some(p)=s.packages.iter().find(|p|p.id==m.package)else{continue};
+            let id=p.internal_id.as_deref().unwrap_or(&p.id);
+            let path=m.member.as_deref().unwrap_or("(archive root)");
+            if !result.assets.iter().any(|a|a.asset==m.asset&&a.candidates.iter().any(|c|c.path==path&&c.id==id)){
+                result.warnings.push(format!("{}: declared package {} does not match inspected identity at {}",m.asset,id,path));
+            }
+        }
+    }
+}
 async fn inspect_assets(k:&str,tag:&str,assets:&[Asset],scope:Option<&[AssetMapping]>)->Result<ReleaseInspection,String>{
     use sha2::{Sha256,Digest};
     const MAX:u64=64*1024*1024;
@@ -701,7 +721,7 @@ async fn auto_inspect_latest(source:&mut Source){
         if source.inspections.get(&r.tag_name).is_some_and(|c|cache_matches(source,r,c)&&c.result.warnings.is_empty()){continue}
         let scope=inspection_scope(source,&r.tag_name);
         match inspect_assets(&source.key,&r.tag_name,&r.assets,scope.as_deref()).await{
-            Ok(result)=>{source.inspections.insert(r.tag_name.clone(),CachedInspection{assets:r.assets.clone(),scope,result});},
+            Ok(mut result)=>{validate_declared_identities(source,scope.as_deref(),&mut result);source.inspections.insert(r.tag_name.clone(),CachedInspection{assets:r.assets.clone(),scope,result});},
             Err(e)=>{if let Some(d)=&mut source.discovery{d.warnings.push(format!("Automatic inspection {}: {e}",r.tag_name));}}
         }
     }
