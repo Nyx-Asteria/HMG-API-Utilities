@@ -1,0 +1,79 @@
+//! Portable metadata is advisory until the file identity and exact digest match.
+//! This module does not write anything to removable media.
+use serde::{Deserialize,Serialize};
+use std::{collections::HashSet,fs,io::Read,path::Path};
+pub const FILENAME:&str="SPARK-Inventory.json";
+const MAX_BYTES:u64=1024*1024;
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct Provenance{
+ pub repository:String,pub release_tag:String,pub asset:String,pub asset_sha256:String,
+ #[serde(default)]pub member:Option<String>,
+ #[serde(default)]pub bundle:bool,
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct Build{
+ pub filename:String,pub id:String,pub version:String,pub sha256:String,pub locked:bool,
+ #[serde(default)]pub provenance:Option<Provenance>,
+}
+#[derive(Debug,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct Manifest{pub schema_version:u32,pub builds:Vec<Build>}
+#[derive(Debug,Serialize)]
+pub struct MetadataStatus{pub status:String,pub message:String,pub manifest:Option<Manifest>}
+fn hash(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())}
+fn component(s:&str)->bool{!s.is_empty()&&s.len()<=255&&s!="."&&s!=".."&&!s.ends_with('.')&&!s.ends_with(' ')&&!s.chars().any(|c|c.is_control()||"/\\:<>|\"?*".contains(c))}
+fn field(s:&str)->bool{!s.trim().is_empty()&&s.len()<=256&&!s.chars().any(char::is_control)}
+fn identity(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))}
+fn validate(m:&Manifest)->Result<(),String>{
+ if m.schema_version!=1||m.builds.len()>512{return Err("Unsupported inventory schema or build count".into())}
+ let mut names=HashSet::new();
+ for b in &m.builds{
+  if !component(&b.filename)||!b.filename.to_ascii_lowercase().ends_with(".zip")||!identity(&b.id)||!field(&b.version)||!hash(&b.sha256)||!names.insert(b.filename.to_ascii_lowercase()){return Err("Invalid or duplicate inventory build".into())}
+  if let Some(p)=&b.provenance{
+   crate::sources::key(&p.repository)?;
+   if !field(&p.release_tag)||!component(&p.asset)||!hash(&p.asset_sha256){return Err("Invalid asset provenance".into())}
+   if let Some(member)=&p.member{if member.len()>512||!member.split('/').all(component){return Err("Invalid archive member provenance".into())}}
+   if p.bundle&&p.member.is_none(){return Err("Bundle provenance requires a member path".into())}
+  }
+ }Ok(())
+}
+fn parse(bytes:&[u8])->Result<Manifest,String>{
+ if bytes.len() as u64>MAX_BYTES{return Err("Inventory exceeds 1 MiB".into())}
+ let m:Manifest=serde_json::from_slice(bytes).map_err(|e|format!("Invalid inventory: {e}"))?;validate(&m)?;Ok(m)
+}
+fn status(status:&str,message:impl Into<String>,manifest:Option<Manifest>)->MetadataStatus{MetadataStatus{status:status.into(),message:message.into(),manifest}}
+pub fn read(root:&Path)->MetadataStatus{
+ let result=(||->Result<Option<Manifest>,String>{
+  let mut matches=vec![];
+  for e in fs::read_dir(root).map_err(|e|e.to_string())?{let e=e.map_err(|e|e.to_string())?;if e.file_name().to_string_lossy().eq_ignore_ascii_case(FILENAME){matches.push(e)}}
+  if matches.is_empty(){return Ok(None)}if matches.len()!=1{return Err("Ambiguous inventory filename".into())}
+  let e=matches.pop().unwrap();let kind=e.file_type().map_err(|e|e.to_string())?;
+  if !kind.is_file()||kind.is_symlink(){return Err("Inventory is not a regular file".into())}
+  let mut b=vec![];fs::File::open(e.path()).map_err(|e|e.to_string())?.take(MAX_BYTES+1).read_to_end(&mut b).map_err(|e|e.to_string())?;parse(&b).map(Some)
+ })();
+ match result{Ok(Some(m))=>status("present","Portable metadata parsed; origin claims are not authenticated.",Some(m)),Ok(None)=>status("missing","No portable metadata; existing builds have unknown lock state.",None),Err(e)=>status("invalid",format!("Inventory unavailable: {e}. Do not authorize destructive changes."),None)}
+}
+#[derive(Debug,Serialize)]
+pub struct Association{pub lock_state:String,pub provenance:Option<Provenance>,pub warning:Option<String>}
+pub fn associate(m:&MetadataStatus,filename:&str,c:Option<&crate::archive::Candidate>)->Association{
+ let unknown=|warning:Option<String>|Association{lock_state:"unknown".into(),provenance:None,warning};
+ let Some(c)=c else{return unknown(None)};
+ let Some(manifest)=&m.manifest else{return unknown(None)};
+ let Some(b)=manifest.builds.iter().find(|b|b.filename.eq_ignore_ascii_case(filename))else{return unknown(Some("No matching inventory record".into()))};
+ if b.id!=c.id||b.version!=c.version||b.sha256!=c.sha256{return unknown(Some("Inventory identity or hash mismatch; preserve file".into()))}
+ Association{lock_state:if b.locked{"locked"}else{"unlocked"}.into(),provenance:b.provenance.clone(),warning:None}
+}
+#[cfg(test)]
+mod tests{
+ use super::*;
+ fn fixture()->Manifest{Manifest{schema_version:1,builds:vec![Build{filename:"example.zip".into(),id:"example".into(),version:"1.0".into(),sha256:"a".repeat(64),locked:true,provenance:None}]}}
+ fn candidate()->crate::archive::Candidate{crate::archive::Candidate{path:"(archive root)".into(),id:"example".into(),name:"Example".into(),version:"1.0".into(),hmgapi:"*".into(),sha256:"a".repeat(64),bytes:100,authors:vec![],requires:vec![],conflicts:vec![]}}
+ #[test]fn exact_lock(){let m=status("present","",Some(fixture()));let mut c=candidate();assert_eq!(associate(&m,"EXAMPLE.zip",Some(&c)).lock_state,"locked");c.sha256="b".repeat(64);assert_eq!(associate(&m,"example.zip",Some(&c)).lock_state,"unknown");}
+ #[test]fn missing_metadata_preserved(){let d=tempfile::tempdir().unwrap();assert_eq!(read(d.path()).status,"missing");assert!(!d.path().join(FILENAME).exists());}
+ #[test]fn corrupt_metadata_preserved(){let d=tempfile::tempdir().unwrap();let p=d.path().join(FILENAME);fs::write(&p,b"invalid").unwrap();assert_eq!(read(d.path()).status,"invalid");assert_eq!(fs::read(p).unwrap(),b"invalid");}
+ #[test]fn duplicate_case_rejected(){let mut m=fixture();let mut b=m.builds[0].clone();b.filename="EXAMPLE.ZIP".into();m.builds.push(b);assert!(validate(&m).is_err());}
+ #[test]fn traversal_rejected(){let mut m=fixture();m.builds[0].filename="../example.zip".into();assert!(validate(&m).is_err());}
+ #[test]fn roundtrip(){let m=fixture();assert!(parse(&serde_json::to_vec(&m).unwrap()).is_ok());}
+}

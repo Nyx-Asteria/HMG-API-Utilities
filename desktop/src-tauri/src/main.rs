@@ -6,6 +6,8 @@ mod sources;
 mod artwork;
 mod archive;
 mod relations;
+mod media;
+mod usb_inventory;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -57,7 +59,7 @@ fn main() {
         app.manage(sources::SourceStore(Mutex::new(path.with_file_name("sources.json"))));
         app.manage(Store(Mutex::new(path)));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets])
+    }).invoke_handler(tauri::generate_handler![load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_volume])
       .run(tauri::generate_context!()).expect("SPARK startup failed");
 }
 #[cfg(test)]
