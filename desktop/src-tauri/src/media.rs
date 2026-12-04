@@ -132,12 +132,18 @@ mod tests{
  #[test]fn usb_only(){let list:BlockList=serde_json::from_str(r#"{"blockdevices":[{"name":"sdb","type":"disk","tran":"usb","children":[{"name":"sdb1","type":"part","fstype":"exfat","uuid":"ABCD","mountpoints":["/media/usb"],"fssize":1000,"fsavail":500}]},{"name":"sda","type":"disk","tran":"sata","fstype":"exfat","uuid":"NO","mountpoints":["/mnt/internal"],"fssize":1000,"fsavail":500}]}"#).unwrap();assert_eq!(linux_volumes(list).len(),1);}
 }
 
+#[derive(Debug,Serialize)]
+pub(crate) struct TransferPreview{
+ #[serde(flatten)] plan:crate::transfer_plan::Plan,
+ resolved:Vec<crate::sources::ResolvedTransfer>,
+ dependencies:Vec<crate::dependency_review::Finding>,
+}
 #[tauri::command]
-pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>)->Result<crate::transfer_plan::Plan,String>{
+pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>)->Result<TransferPreview,String>{
  use crate::transfer_plan::{Existing,Lock,plan};
  if requests.is_empty()||requests.len()>64{return Err("Select between 1 and 64 package releases".into())}
  let preference={let p=settings.0.lock().map_err(|e|e.to_string())?;crate::read_settings(&p)?.release_preference};
- let incoming=requests.iter().map(|r|crate::sources::transfer_candidate(&store,r,&preference)).collect::<Result<Vec<_>,_>>()?;
+ let (incoming,resolved)=crate::sources::transfer_candidates(&store,&requests,&preference)?;
  tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
@@ -151,7 +157,14 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   let current=select_volume(&id,&root)?;
   if current.capacity!=volume.capacity{return Err("Volume changed during planning".into())}
   let mut result=plan(&existing,&incoming,current.free,complete,metadata.status!="invalid",false);
-  result.blockers.push("Preview only: dependency, signing, coexistence and write-safety gates not yet implemented".into());
-  Ok(result)
+  let selected:Vec<_>=resolved.iter().map(|r|r.review_package()).collect();
+  let usb:Vec<_>=entries.iter().filter_map(|e|e.package.as_ref()).map(|c|crate::dependency_review::Package{
+   id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),origin:None,requires:c.requires.clone(),conflicts:c.conflicts.clone(),selected:false
+  }).collect();
+  let dependencies=crate::dependency_review::review(&selected,&usb);
+  for f in &dependencies{if f.blocking{result.blockers.push(format!("{}: {} — {}",f.owner,f.relation,f.message));}}
+  result.blockers.push("Head-unit installed packages and HMG-API version are not known; compatibility is not verified.".into());
+  result.blockers.push("Preview only: signing, coexistence and write-safety gates not yet implemented".into());
+  Ok(TransferPreview{plan:result,resolved,dependencies})
  }).await.map_err(|e|e.to_string())?
 }

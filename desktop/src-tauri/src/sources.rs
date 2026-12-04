@@ -731,11 +731,42 @@ async fn auto_inspect_latest(source:&mut Source){
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct PlanRequest{pub repository:String,pub package_id:String,pub tag:String}
-pub(crate) fn transfer_candidate(store:&SourceStore,request:&PlanRequest,global_preference:&str)->Result<crate::transfer_plan::Incoming,String>{
-    use crate::transfer_plan::{Incoming,Intent};
-    let k=key(&format!("https://github.com/{}",request.repository))?;
+#[derive(Debug,Serialize)]
+pub(crate) struct ResolvedTransfer{
+    repository:String,tag:String,asset:String,asset_sha256:String,member:Option<String>,
+    id:String,version:String,sha256:String,
+    bundle:Option<crate::dependency_review::BundleKey>,
+    #[serde(skip)] pub(crate) requires:Vec<Relation>,
+    #[serde(skip)] pub(crate) conflicts:Vec<Relation>,
+    #[serde(skip)] pub(crate) hmgapi:String,
+}
+impl ResolvedTransfer{
+ pub(crate) fn review_package(&self)->crate::dependency_review::Package{
+  use crate::dependency_review::{Package,Origin};
+  Package{id:self.id.clone(),version:self.version.clone(),sha256:self.sha256.clone(),
+   origin:Some(Origin{repository:self.repository.clone(),bundle:self.bundle.clone(),member:self.member.clone()}),
+   requires:self.requires.clone(),conflicts:self.conflicts.clone(),selected:true}
+ }
+}
+pub(crate) fn transfer_candidates(store:&SourceStore,requests:&[PlanRequest],global_preference:&str)->Result<(Vec<crate::transfer_plan::Incoming>,Vec<ResolvedTransfer>),String>{
     let guard=store.0.lock().map_err(|e|e.to_string())?;
     let state=read(&guard)?;
+    let mut choices=Vec::new();let mut seen=HashSet::new();
+    for request in requests{
+        let key=key(&format!("https://github.com/{}",request.repository))?;
+        if !seen.insert((key,request.package_id.clone())){return Err("Duplicate package selection".into())}
+        let alternatives=transfer_candidate(&state,request,global_preference).map_err(|e|format!("{}/{} @ {}: {e}",request.repository,request.package_id,request.tag))?;
+        choices.push(alternatives);
+    }
+    let review_choices:Vec<Vec<_>>=choices.iter().map(|xs|xs.iter().map(|(_,r)|r.review_package()).collect()).collect();
+    let picks=crate::dependency_review::bundle_choices(&review_choices);
+    let mut incoming=Vec::new();let mut resolved=Vec::new();
+    for (mut options,pick) in choices.into_iter().zip(picks){let (i,r)=options.swap_remove(pick);incoming.push(i);resolved.push(r);}
+    Ok((incoming,resolved))
+}
+fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)->Result<Vec<(crate::transfer_plan::Incoming,ResolvedTransfer)>,String>{
+    use crate::transfer_plan::{Incoming,Intent};
+    let k=key(&format!("https://github.com/{}",request.repository))?;
     let s=state.sources.iter().find(|s|s.key==k&&s.enabled).ok_or("Unknown or disabled source")?;
     let p=s.packages.iter().find(|p|p.id==request.package_id).ok_or("Unknown package")?;
     let d=s.discovery.as_ref().ok_or("No release discovery")?;
@@ -758,18 +789,32 @@ pub(crate) fn transfer_candidate(store:&SourceStore,request:&PlanRequest,global_
     let unique:HashSet<_>=candidates.iter().map(|(_,c)|(&c.version,&c.sha256)).collect();
     if unique.len()!=1{return Err("Multiple distinct builds in this release; review manually".into())}
     candidates.sort_by_key(|(a,c)|(if c.path=="(archive root)"{0}else if a.candidates.len()==1{1}else{2},a.asset.clone(),c.path.clone()));
-    let (a,c)=candidates[0];
-    let filename=if c.path=="(archive root)"{a.asset.clone()}else{c.path.rsplit('/').next().ok_or("Missing member filename")?.to_owned()};
     let preference=s.preferences.get(&p.id).map(String::as_str).unwrap_or(global_preference);
     // Historical/manual choice is always protected when preferred status is unknown.
     let preferred=if preference=="commit"{s.package_commit_resolutions.get(&p.id).and_then(|x|if x.status=="resolved"{x.tag.clone()}else{None})}else{
         let mut eligible:Vec<_>=d.releases.iter().filter(|r|!r.draft&&r.prerelease==(preference=="prerelease")).filter(|r|{
-            if let Some(cache)=s.inspections.get(&r.tag_name){
-                cache.result.warnings.is_empty()&&cache_matches(s,r,cache)&&cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)&&(!(s.publisher_manifest||s.imported_snapshot)||d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name&&m.asset==a.asset&&m.member.as_deref().unwrap_or("(archive root)")==c.path))))
-            }else{d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name)}
+            if s.publisher_manifest||s.imported_snapshot{
+                // A failed inspection does not make an older declared release preferred.
+                d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name)
+            }else if let Some(cache)=s.inspections.get(&r.tag_name){
+                cache.result.warnings.is_empty()&&cache_matches(s,r,cache)&&cache.result.assets.iter().any(|a|a.candidates.iter().any(|c|c.id==id&&cache.result.preferred.iter().any(|x|x.id==c.id&&x.version==c.version&&x.sha256==c.sha256)))
+            }else{false}
         }).collect();
         eligible.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
         eligible.first().map(|r|r.tag_name.clone())
     };
-    Ok(Incoming{filename,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bytes:c.bytes as u64,intent:if preferred.as_deref()==Some(r.tag_name.as_str()){Intent::AddPreferred}else{Intent::AddHistorical},supersedes:None})
+    let mut alternatives=Vec::new();
+    for (a,c) in candidates{
+        let filename=if c.path=="(archive root)"{a.asset.clone()}else{c.path.rsplit('/').next().ok_or("Missing member filename")?.to_owned()};
+        let member=if c.path=="(archive root)"{None}else{Some(c.path.clone())};
+        let distinct:HashSet<_>=a.candidates.iter().map(|x|&x.id).collect();
+        let declared_bundle=if s.publisher_manifest||s.imported_snapshot{mappings.iter().any(|m|m.asset==a.asset&&m.format=="bundle"&&m.member==member)}else{a.format=="bundle candidate"};
+        let bundle=if declared_bundle&&member.is_some()&&distinct.len()>1{
+            Some(crate::dependency_review::BundleKey{repository:k.clone(),tag:r.tag_name.clone(),asset:a.asset.clone(),asset_sha256:a.asset_sha256.clone()})
+        }else{None};
+        let origin=ResolvedTransfer{repository:k.clone(),tag:r.tag_name.clone(),asset:a.asset.clone(),asset_sha256:a.asset_sha256.clone(),member,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bundle,
+            requires:p.requires.iter().chain(&c.requires).cloned().collect(),conflicts:p.conflicts.iter().chain(&c.conflicts).cloned().collect(),hmgapi:c.hmgapi.clone()};
+        alternatives.push((Incoming{filename,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bytes:c.bytes as u64,intent:if preferred.as_deref()==Some(r.tag_name.as_str()){Intent::AddPreferred}else{Intent::AddHistorical},supersedes:None},origin));
+    }
+    Ok(alternatives)
 }
