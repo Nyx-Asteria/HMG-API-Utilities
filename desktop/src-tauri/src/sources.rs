@@ -165,11 +165,14 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String,metada
                     let branch=fresh.default_branch.clone();let pushed=fresh.pushed_at.clone();fresh=old.clone();fresh.default_branch=branch;fresh.pushed_at=pushed;fresh.discovery=Some(discovery);
                     fresh.warning=Some("Repository reachable; imported metadata preserved".into());
                 }
-                fresh.enabled=old.enabled;fresh.preferences=old.preferences.clone();
-                fresh.inspections.clear();fresh.commit_resolution=None;fresh.package_commit_resolutions.clear();
-                retain_matching_inspections(&mut fresh,&old);
+                restore_refresh_cache(&mut fresh,&old);
                 if !metadata_only.unwrap_or(false){auto_inspect_latest(&mut fresh).await;}
-                fresh.preferences.retain(|id,_|fresh.packages.iter().any(|p|&p.id==id));
+                // Generated package IDs can temporarily disappear when a release
+                // changes and needs reinspection. Keep their preferences until
+                // they can be rediscovered; only declared lists are authoritative.
+                if fresh.publisher_manifest||fresh.imported_snapshot{
+                    fresh.preferences.retain(|id,_|fresh.packages.iter().any(|p|&p.id==id));
+                }
                 fresh
             }
         }
@@ -685,6 +688,52 @@ pub async fn inspect_release_assets(store:tauri::State<'_,SourceStore>,key:Strin
 #[cfg(test)]
 mod release_inspection_tests{
  use super::*;
+ fn zip(entries:&[(&str,&[u8])])->Vec<u8>{
+  use std::io::{Cursor,Write};
+  let mut writer=zip::ZipWriter::new(Cursor::new(Vec::new()));
+  for (name,bytes) in entries{writer.start_file(*name,zip::write::SimpleFileOptions::default()).unwrap();writer.write_all(bytes).unwrap();}
+  writer.finish().unwrap().into_inner()
+ }
+ fn generated_fixture()->(Source,Release,CachedInspection){
+  use sha2::{Sha256,Digest};
+  let one=zip(&[("mod.json",br#"{"id":"one","name":"One","version":"1.0","hmgapi":">=1.0"}"#)]);
+  let two=zip(&[("mod.json",br#"{"id":"two","name":"Two","version":"1.0","hmgapi":">=1.0"}"#)]);
+  let bundle=zip(&[("HMGAPI/updates/one.zip",&one),("HMGAPI/updates/two.zip",&two)]);
+  let inspected=crate::archive::inspect(&bundle).unwrap();
+  assert_eq!(inspected.candidates.len(),2);
+  let asset=Asset{name:"bundle.zip".into(),size:bundle.len() as u64,digest:Some(format!("sha256:{:x}",Sha256::digest(&bundle))),browser_download_url:Some("https://github.com/a/b/releases/download/v1/bundle.zip".into())};
+  let release=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![asset]};
+  let assets=vec![InspectedAsset{asset:"bundle.zip".into(),tag:"v1".into(),asset_sha256:format!("{:x}",Sha256::digest(&bundle)),publisher_digest_verified:true,format:inspected.format,candidates:inspected.candidates,warnings:vec![]}];
+  let (preferred,warnings)=preferred_candidates(&assets);assert!(warnings.is_empty());
+  let cache=CachedInspection{assets:release.assets.clone(),scope:None,result:ReleaseInspection{assets,preferred,warnings}};
+  let mut source=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"b","name":"Repository fallback"}]}"#).unwrap().remove(0);
+  source.imported_snapshot=false;source.enabled=true;
+  source.discovery=Some(classify(&source,vec![release.clone()]));
+  (source,release,cache)
+ }
+ #[test]fn metadata_only_refresh_rebuilds_two_generated_packages_without_download(){
+  let (mut fresh,release,cache)=generated_fixture();
+  let mut old=fresh.clone();old.inspections.insert(release.tag_name.clone(),cache);
+  discover_packages_from_inspections(&mut old);assert_eq!(old.packages.len(),2);
+  old.preferences.insert("two".into(),"prerelease".into());
+  // The synchronous helper is exactly the metadata-only refresh path;
+  // it has no client, async runtime, or archive download operation.
+  restore_refresh_cache(&mut fresh,&old);
+  assert_eq!(fresh.packages.iter().map(|p|p.id.as_str()).collect::<Vec<_>>(),vec!["one","two"]);
+  assert_eq!(fresh.preferences.get("two").map(String::as_str),Some("prerelease"));
+  assert_eq!(fresh.inspections.len(),1);
+  assert_eq!(fresh.discovery.as_ref().unwrap().status,"inspection_discovered");
+ }
+ #[test]fn changed_release_does_not_reconstruct_from_stale_inspection(){
+  let (mut fresh,mut release,cache)=generated_fixture();
+  let mut old=fresh.clone();old.inspections.insert(release.tag_name.clone(),cache);
+  discover_packages_from_inspections(&mut old);old.preferences.insert("two".into(),"commit".into());
+  release.assets[0].size+=1;fresh.discovery=Some(classify(&fresh,vec![release]));
+  restore_refresh_cache(&mut fresh,&old);
+  assert!(fresh.inspections.is_empty());assert_eq!(fresh.packages[0].id,"b");
+  assert_eq!(fresh.preferences.get("two").map(String::as_str),Some("commit"));
+ }
+
  #[test]fn asset_origin(){let mut a=Asset{name:"x.zip".into(),size:1,digest:None,browser_download_url:Some("https://github.com/A/B/releases/download/v1/x.zip".into())};assert!(validate_asset_url("a/b","v1",&a).is_ok());a.browser_download_url=Some("https://example.com/x.zip".into());assert!(validate_asset_url("a/b","v1",&a).is_err());}
 }
 
@@ -711,6 +760,15 @@ fn retain_matching_inspections(s:&mut Source,old:&Source){
             if cache_matches(s,&r,c)&&c.result.warnings.is_empty(){s.inspections.insert(r.tag_name.clone(),c.clone());}
         }
     }
+}
+
+// Shared refresh step: reconstruct generated package identities from only
+// still-matching, successful cached inspections, even when no ZIP is fetched.
+fn restore_refresh_cache(fresh:&mut Source,old:&Source){
+    fresh.enabled=old.enabled;fresh.preferences=old.preferences.clone();
+    fresh.inspections.clear();fresh.commit_resolution=None;fresh.package_commit_resolutions.clear();
+    retain_matching_inspections(fresh,old);
+    discover_packages_from_inspections(fresh);
 }
 
 fn validate_declared_identities(s:&Source,scope:Option<&[AssetMapping]>,result:&mut ReleaseInspection){
