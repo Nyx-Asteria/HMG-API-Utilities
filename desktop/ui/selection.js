@@ -23,7 +23,7 @@ const SparkSelection=(()=>{
  function rank(x){return x.candidate.path==="(archive root)"?0:x.memberCount===1?1:2;}
  function cmp(a,b){return a<b?-1:a>b?1:0;}
  function buildRequests(rows){
-  if(!rows.length||rows.length>64)return {requests:[],blockers:["Select between 1 and 64 packages."]};
+  if(!rows.length||rows.length>256)return {requests:[],blockers:["Select between 1 and 256 packages."]};
   const requests=[],blockers=[],seen=new Set();
   for(const row of rows){
    const k=key(row.repository,row.packageId);

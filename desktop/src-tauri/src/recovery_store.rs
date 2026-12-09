@@ -71,6 +71,19 @@ impl AppRecovery{
   if !base.same_volume(&held)||held.same_volume(destination){return Err("Recovery directory crosses filesystem boundary".into())}
   Ok(held)
  }
+ // Hold the same local store lock through the entire execution callback.
+ // This serializes same-process operations; other processes are not locked.
+ pub(crate) fn with_stored<T>(&self,destination:&crate::destination::HeldDirectory,id:&str,run:impl FnOnce(&Path,&StoredTransaction)->Result<T,String>)->Result<T,String>{
+  let _lock=self.lock.lock().map_err(|_|"Recovery store lock unavailable")?;
+  destination.check()?;
+  // Loading must not create a store on a missing path.
+  let dir=crate::destination::HeldDirectory::open(&self.base.join("InstallRecovery"))?;
+  if dir.same_volume(destination){return Err("Local recovery storage is on selected destination filesystem".into())}
+  let stored=load(dir.path(),id)?;
+  dir.check()?;destination.check()?;
+  let result=run(dir.path(),&stored)?;
+  dir.check()?;Ok(result)
+ }
  pub(crate) fn save(&self,destination:&crate::destination::HeldDirectory,intent:&IntentRecord,payload:&InventoryPayload,reader:&mut impl FnMut(usize)->Result<Vec<u8>,String>)->Result<StoredTransaction,String>{
   let _lock=self.lock.lock().map_err(|_|"Recovery store lock unavailable")?;
   destination.check()?;payload.validate(intent)?;

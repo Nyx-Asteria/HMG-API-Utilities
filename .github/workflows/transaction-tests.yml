@@ -4,6 +4,7 @@ on:
     branches: ['main']
     paths:
       - 'desktop/src-tauri/src/transaction.rs'
+      - 'desktop/src-tauri/src/limits.rs'
       - '.github/workflows/transaction-tests.yml'
   workflow_dispatch:
 permissions:
@@ -19,6 +20,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Test isolated transaction state
-        run: rustc --edition=2021 --test desktop/src-tauri/src/transaction.rs -o transaction-tests.exe
+        shell: bash
+        run: |
+          printf '%s\n' '#[path = "desktop/src-tauri/src/limits.rs"] mod limits;' '#[path = "desktop/src-tauri/src/transaction.rs"] mod transaction;' > transaction-state-harness.rs
+          rustc --edition=2021 --test transaction-state-harness.rs -o transaction-tests.exe
       - name: Run fixtures
         run: ./transaction-tests.exe

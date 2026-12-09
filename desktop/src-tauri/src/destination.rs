@@ -111,6 +111,15 @@ pub(crate) struct Destination{root:HeldDirectory,hmg:Option<HeldDirectory>,updat
 impl Destination{
  pub(crate) fn root(&self)->&HeldDirectory{&self.root}
  pub(crate) fn updates(&self)->Option<&HeldDirectory>{self.updates.as_ref()}
+ // Only after a fresh snapshot is approved; never adopt a directory that
+ // appeared since the original review.
+ pub(crate) fn ensure_updates(&mut self)->Result<(),String>{
+  self.check()?;
+  if self.hmg.is_none(){self.hmg=Some(self.root.create_child("HMGAPI")?);}
+  self.check()?;
+  if self.updates.is_none(){self.updates=Some(self.hmg.as_ref().ok_or("Missing HMGAPI directory")?.create_child("updates")?);}
+  self.check()
+ }
  pub(crate) fn open(root:&Path)->Result<Self,String>{
   let root=HeldDirectory::open(root)?;
   let hmg=child(&root.path,"HMGAPI")?.map(|p|HeldDirectory::open(&p)).transpose()?;
@@ -168,5 +177,20 @@ mod tests{
   if fs::rename(p.join("updates"),p.join("previous")).is_ok(){
    fs::create_dir(p.join("updates")).unwrap();assert!(d.check().is_err());
   }else{d.check().unwrap();}
+ }
+}
+
+#[cfg(test)]
+mod creation_tests{
+ use super::*;
+ #[test]fn empty_destination_creates_only_expected_layout(){
+  let t=tempfile::tempdir().unwrap();let mut d=Destination::open(t.path()).unwrap();
+  assert!(d.updates().is_none());d.ensure_updates().unwrap();d.check().unwrap();
+  assert!(t.path().join("HMGAPI/updates").is_dir());d.ensure_updates().unwrap();
+ }
+ #[test]fn changed_layout_not_adopted(){
+  let t=tempfile::tempdir().unwrap();let mut d=Destination::open(t.path()).unwrap();
+  fs::create_dir(t.path().join("HMGAPI")).unwrap();assert!(d.ensure_updates().is_err());
+  assert!(!t.path().join("HMGAPI/updates").exists());
  }
 }

@@ -15,7 +15,10 @@ fn paths(root:&Path,stage:&Path,updates:&Path)->Result<(),String>{
  let root=root.canonicalize().map_err(|e|e.to_string())?;
  let stage=stage.canonicalize().map_err(|e|e.to_string())?;
  let updates=updates.canonicalize().map_err(|e|e.to_string())?;
- if updates!=root.join("HMGAPI").join("updates")||stage==root||!stage.starts_with(&root)||stage.starts_with(root.join("HMGAPI")){
+ let rel=updates.strip_prefix(&root).map_err(|_|"Updates outside destination root")?;
+ let parts:Vec<_>=rel.components().map(|c|c.as_os_str().to_string_lossy().into_owned()).collect();
+ let stage_rel=stage.strip_prefix(&root).map_err(|_|"Stage outside destination root")?;
+ if parts.len()!=2||!parts[0].eq_ignore_ascii_case("HMGAPI")||!parts[1].eq_ignore_ascii_case("updates")||stage_rel.components().count()!=1||stage_rel.to_string_lossy().eq_ignore_ascii_case("HMGAPI"){
   return Err("Unexpected transaction directory layout".into())
  }
  Ok(())

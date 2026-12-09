@@ -253,3 +253,48 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
  }
  Ok(preview)
 }
+
+
+// Native fresh-install adapter. Deliberately NOT registered as IPC until
+// explicit review/approval, exclusion and real media testing are in place.
+pub(crate) fn execute_fresh(
+ recovery:&crate::recovery_store::AppRecovery,id:&str,root:&str,recovery_id:&str,
+ canceled:&std::sync::atomic::AtomicBool,progress:&mut impl FnMut(crate::install_transaction::Progress)
+)->Result<crate::install_transaction::Outcome,String>{
+ use crate::{destination::Destination,owned_stage::OwnedStage,install_transaction};
+ use std::sync::atomic::Ordering;
+ let volume=select_volume(id,root)?;
+ let path=Path::new(&volume.root);
+ let mut destination=Destination::open(path)?;
+ // Keep a separate held root for local-store exclusion while mutating the
+ // Destination layout only after validating the original exact snapshot.
+ let local_guard=crate::destination::HeldDirectory::open(path)?;
+ recovery.with_stored(&local_guard,recovery_id,|local,stored|{
+  let intent=&stored.intent;
+  if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Prepared transaction belongs to a different USB volume".into())}
+  usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
+  destination.check()?;local_guard.check()?;
+  let previous=usb_inventory::read_exact(path)?;
+  if previous!=stored.payload.previous{return Err("USB inventory changed after preparation; review again".into())}
+  let metadata=usb_inventory::status_from_bytes(previous.as_deref());
+  let (entries,warnings)=scan(path)?;
+  if destination_snapshot(&entries,&warnings,&metadata)?!=intent.destination_snapshot{return Err("USB contents changed after preparation; review again".into())}
+  // A fresh execution never adopts any existing target, even exact bytes.
+  if intent.entries.iter().any(|e|entries.iter().any(|x|x.filename.eq_ignore_ascii_case(&e.filename))){return Err("Prepared target already exists; preserved".into())}
+  let required=intent.entries.iter().try_fold(2*1024*1024u64,|a,e|a.checked_add(e.bytes)).ok_or("Transfer size overflow")?;
+  let now=select_volume(id,root)?;
+  if !same_volume(&volume,&now)||now.free<required{return Err("USB changed or insufficient free space".into())}
+  if canceled.load(Ordering::Acquire){return Ok(install_transaction::Outcome::Paused)}
+  // Refuse an existing stage before creating the installation layout.
+  // Recovery will use a separate, explicitly reviewed path.
+  let stage_name=format!("SPARK-TXN-{}",stored.id);
+  for entry in fs::read_dir(path).map_err(|e|e.to_string())?{
+   if entry.map_err(|e|e.to_string())?.file_name().to_string_lossy().eq_ignore_ascii_case(&stage_name){return Err("Transaction stage already exists; use recovery review".into())}
+  }
+  destination.ensure_updates()?;
+  let stage=OwnedStage::create(&destination,stored)?;
+  let updates=destination.updates().ok_or("Missing updates directory")?;
+  let mut guard=||{local_guard.check()?;stage.check(&destination)?;stage.review_entries(stored)};
+  install_transaction::execute_held(local,&stored.id,destination.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)
+ })
+}
