@@ -34,6 +34,29 @@ impl OwnedStage{
   let bytes=marker(&self.id);
   publication::relative_verify(&self.held,MARKER,&digest(&bytes),bytes.len() as u64)
  }
+ // Retain a small marker receipt. Only the exact old inventory backup
+ // can be reclaimed here; never recursively delete a directory.
+ pub(crate) fn compact_completed(&self,destination:&Destination,stored:&StoredTransaction)->Result<(),String>{
+  if !stored.completed()?{return Err("Transaction not durably completed".into())}
+  self.check(destination)?;self.review_entries(stored)?;
+  let updates=destination.updates().ok_or("Missing completed updates directory")?;
+  for e in &stored.intent.entries{publication::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}
+  publication::relative_verify(destination.root(),"SPARK-Inventory.json",&stored.intent.next_inventory_sha256,stored.payload.next.len() as u64)?;
+  // No pending object is eligible for cleanup, even if its bytes match.
+  for entry in fs::read_dir(self.path()).map_err(|e|e.to_string())?{
+   let n=entry.map_err(|e|e.to_string())?.file_name();
+   if n!=MARKER&&n!="inventory.previous"{return Err("Unexpected completed stage contents; preserved".into())}
+  }
+  if let Some(old)=&stored.payload.previous{
+   let hash=stored.intent.previous_inventory_sha256.as_deref().ok_or("Missing previous inventory digest")?;
+   match fs::symlink_metadata(self.path().join("inventory.previous")){
+    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+    Err(e)=>return Err(e.to_string()),
+    Ok(_)=>publication::relative_remove_verified(&self.held,"inventory.previous",hash,old.len() as u64,&mut ||{self.check(destination)?;self.review_entries(stored)})?
+   }
+  }
+  self.check(destination)
+ }
  pub(crate) fn path(&self)->&Path{self.held.path()}
  pub(crate) fn held(&self)->&HeldDirectory{&self.held}
  // Reject unknown stage entries before execution. Never clean them up.
@@ -70,6 +93,28 @@ mod tests{
   drop(stage);
   fs::write(t.path().join(name(&stored.id).unwrap()).join(MARKER),b"wrong").unwrap();
   assert!(OwnedStage::reopen(&d,&stored).is_err());
+ }
+ #[test]fn compact_only_verified_completed_backup(){
+  let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();
+  let mut stored=fixture(local.path());stored.payload.previous=Some(b"old".to_vec());
+  stored.intent.previous_inventory_sha256=Some(digest(b"old"));
+  let stored=recovery_store::persist(local.path(),&stored.intent,&stored.payload,&mut |_|Ok(b"package".to_vec())).unwrap();
+  let mut d=Destination::open(t.path()).unwrap();d.ensure_updates().unwrap();
+  let stage=OwnedStage::create(&d,&stored).unwrap();
+  fs::write(d.updates().unwrap().path().join("a.zip"),b"package").unwrap();
+  fs::write(d.root().path().join("SPARK-Inventory.json"),b"new").unwrap();
+  fs::write(stage.path().join("inventory.previous"),b"old").unwrap();
+  assert!(stage.compact_completed(&d,&stored).is_err());
+  recovery_store::mark_complete(local.path(),&stored.id).unwrap();
+  fs::write(stage.path().join("foreign"),b"keep").unwrap();
+  assert!(stage.compact_completed(&d,&stored).is_err());
+  assert!(stage.path().join("inventory.previous").exists());
+  fs::remove_file(stage.path().join("foreign")).unwrap();
+  stage.compact_completed(&d,&stored).unwrap();
+  assert!(!stage.path().join("inventory.previous").exists());
+  assert!(stage.path().join(MARKER).exists());
+  stage.compact_completed(&d,&stored).unwrap();
+  assert_eq!(fs::read(d.updates().unwrap().path().join("a.zip")).unwrap(),b"package");
  }
  #[test]fn existing_unmarked_directory_is_never_adopted(){
   let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();let stored=fixture(local.path());

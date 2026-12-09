@@ -477,6 +477,19 @@ pub async fn list_usb_recovery(id:String,root:String,recovery:tauri::State<'_,st
    if rows.len()>=64{return Err("Too many transaction directories; manual review required".into())}
    let result=recovery.with_stored(d.root(),rid,|_,stored|{
     let stage=crate::owned_stage::OwnedStage::reopen(&d,stored)?;
+    if stored.completed()?{
+     if stored.intent.volume_id!=volume.id||stored.intent.root!=volume.root||stored.intent.capacity!=volume.capacity{return Err("Completion belongs to another volume".into())}
+     stage.check(&d)?;stage.review_entries(stored)?;
+     let updates=d.updates().ok_or("Missing completed updates directory")?;
+     for e in &stored.intent.entries{crate::publication::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}
+     // The inventory can legitimately advance in a later installation.
+     let metadata=usb_inventory::read_exact(d.root().path())?.ok_or("Missing current inventory")?;
+     let current=usb_inventory::parse(&metadata)?;
+     for e in &stored.intent.entries{
+      if !current.builds.iter().any(|b|b.filename==e.filename&&b.id==e.package_id&&b.version==e.version&&b.sha256==e.sha256&&b.locked==e.locked){return Err("Completed inventory record changed".into())}
+     }
+     return Ok("Verified complete")
+    }
     let (state,_)=review_resume(&volume,&d,stored,&stage)?;
     Ok(if state==crate::transaction::Recovery::Complete{"Verified complete"}else{"Ready for recovery"})
    });

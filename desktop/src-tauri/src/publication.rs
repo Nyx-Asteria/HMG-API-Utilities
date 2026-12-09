@@ -150,6 +150,11 @@ mod windows_relative{
   if (if directory{!meta.is_dir()}else{!meta.is_file()})||meta.file_attributes()&0x400!=0{return Err("Not a normal transaction object".into())}
   Ok(file)
  }
+ pub(super) fn delete(file:&fs::File)->Result<(),String>{
+  let mut status=IoStatus{status:0,information:0};
+  let mut remove:u8=1;
+  nt_result(unsafe{NtSetInformationFile(file.as_raw_handle(),&mut status,(&mut remove as *mut u8).cast(),1,13)})
+ }
  pub(super) fn rename(file:&fs::File,to:&HeldDirectory,name:&str)->Result<(),String>{
   leaf(name)?;
   // FILE_RENAME_INFORMATION: ReplaceIfExists=false, held root handle,
@@ -229,6 +234,29 @@ pub(crate) fn relative_publish(stage:&crate::destination::HeldDirectory,part:&st
  guard()?;stage.check()?;target.check()?;
  relative_verify(target,name,hash,size)?;
  relative_sync(stage)?;relative_sync(target)
+}
+
+// Only for exact transaction-owned files after a verified completion record.
+// Linux unlinkat is name-relative, not an atomic compare-and-unlink.
+#[cfg(any(target_os="linux",windows))]
+pub(crate) fn relative_remove_verified(dir:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ leaf(name)?;guard()?;dir.check()?;
+ #[cfg(windows)]{
+  let file=windows_relative::open(dir,name,false,true)?;
+  verify_open_file(&file,hash,size)?;
+  guard()?;dir.check()?;windows_relative::delete(&file)?;drop(file);
+ }
+ #[cfg(target_os="linux")]{
+  use std::{ffi::CString,os::{fd::AsRawFd,unix::fs::MetadataExt}};
+  let file=relative_open(dir,name,false)?;verify_open_file(&file,hash,size)?;
+  let original=file.metadata().map_err(|e|e.to_string())?;
+  guard()?;dir.check()?;
+  let current=relative_open(dir,name,false)?.metadata().map_err(|e|e.to_string())?;
+  if original.dev()!=current.dev()||original.ino()!=current.ino()||original.len()!=current.len(){return Err("Cleanup object changed".into())}
+  let leaf=CString::new(name).map_err(|_|"NUL filename")?;
+  if unsafe{libc::unlinkat(dir.file().as_raw_fd(),leaf.as_ptr(),0)}!=0{return Err(io::Error::last_os_error().to_string())}
+ }
+ guard()?;dir.check()?;vacant(dir.path(),name)?;relative_sync(dir)
 }
 
 fn create_verified(dir:&Path,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
