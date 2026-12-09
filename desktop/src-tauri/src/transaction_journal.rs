@@ -52,9 +52,10 @@ fn encode(record:&IntentRecord)->Result<Vec<u8>,String>{
 }
 // Caller supplies a trusted local application directory, never a USB root.
 // No directory creation here; local adapter must establish ownership first.
-fn check_directory(dir:&Path)->Result<(),String>{
+pub(crate) fn check_directory(dir:&Path)->Result<(),String>{
  let m=fs::symlink_metadata(dir).map_err(|e|e.to_string())?;
  if !m.is_dir()||m.file_type().is_symlink(){return Err("Journal directory is not a normal directory".into())}
+ #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err("Journal directory is a reparse point".into())}}
  Ok(())
 }
 pub(crate) fn load(dir:&Path,id:&str)->Result<IntentRecord,String>{

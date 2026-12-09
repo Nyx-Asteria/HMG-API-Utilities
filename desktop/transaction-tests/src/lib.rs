@@ -12,3 +12,6 @@ mod install_transaction;
 
 #[path = "../../src-tauri/src/destination.rs"]
 mod destination;
+
+#[path = "../../src-tauri/src/recovery_store.rs"]
+mod recovery_store;

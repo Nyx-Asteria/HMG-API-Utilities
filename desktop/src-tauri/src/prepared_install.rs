@@ -55,8 +55,17 @@ fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut imp
  Ok(())
 }
 impl Prepared{
+ pub(crate) fn persist_local(&self,dir:&std::path::Path)->Result<crate::recovery_store::StoredTransaction,String>{
+  usb_inventory::validate_transaction_inventory(&self.intent,&self.payload)?;
+  crate::recovery_store::persist(dir,&self.intent,&self.payload,&mut |i|self.read_package(i))
+ }
  pub(crate) fn rehearse(&self)->Result<PreparedSummary,String>{
-  rehearse_local(&self.intent,&self.payload,&mut |i|self.read_package(i))?;
+  // Exercise durable recovery storage as part of the existing local-only
+  // preview. Do not accumulate persistent transactions from previews.
+  let local=tempfile::Builder::new().prefix("spark-recovery-test-").tempdir().map_err(|e|e.to_string())?;
+  let stored=self.persist_local(local.path())?;let id=stored.id.clone();drop(stored);
+  let reopened=crate::recovery_store::load(local.path(),&id)?;
+  rehearse_local(&reopened.intent,&reopened.payload,&mut |i|reopened.read_package(i))?;
   let mut summary=self.summary();summary.local_rehearsal_verified=true;Ok(summary)
  }
 }
