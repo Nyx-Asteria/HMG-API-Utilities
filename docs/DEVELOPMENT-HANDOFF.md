@@ -353,3 +353,7 @@ Windows foundation run 48381713890 at ad439b7d72b575b6563cdbcebaafd0c5247e0d2a p
 
 ### USB session log naming clarification
 Owner supplied concrete example: `NCPU_Logs/NCPU_Session_XXX_Long.log`. Recognize package-specific export folders and session-specific filenames, pairing Short and Long variants by package and session identifier (e.g. `NCPU_Logs/NCPU_Session_001_Short.log` and `NCPU_Logs/NCPU_Session_001_Long.log`). The latter is an illustrative counterpart, not a verified emitted file. Present sessions grouped within each package rather than flattening all short/full logs. Preserve original path, name and bytes; case-insensitive recognition for FAT/exFAT and legacy exports, without silently merging ambiguous duplicate matches. Do not require exactly three digits or assume all package prefixes/folder names until shared portfolio conventions are confirmed. Legacy and unpaired logs remain visible; HMG-API car reports and unknown logs remain separate. Documentation only, no runtime changes.
+
+
+### Flat package log folder layout (owner clarification)
+All session Short/Long files reside directly in their package's single export folder, e.g. NCPU_Logs/NCPU_Session_001_Short.log and NCPU_Logs/NCPU_Session_001_Long.log. No nested per-session directories. Session grouping is a virtual viewer presentation only; discovery and ZIP exports preserve the actual flat package-folder layout. Other package prefixes remain illustrative until confirmed. No runtime changes.
