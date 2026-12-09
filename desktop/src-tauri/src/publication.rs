@@ -76,8 +76,76 @@ fn rename_no_replace(from:&Path,to:&Path)->io::Result<()>{
 #[cfg(not(any(target_os="linux",windows)))]
 fn rename_no_replace(_from:&Path,_to:&Path)->io::Result<()>{Err(io::Error::new(io::ErrorKind::Unsupported,"No safe publication primitive"))}
 
+
+// All names here are single portable leaf components, never paths.
+fn leaf(name:&str)->Result<(),String>{
+ if name.is_empty()||name.len()>255||!name.is_ascii()||name=="."||name==".."||name.ends_with('.')||name.ends_with(' ')||name.bytes().any(|b|b<32||b==127||b"/\\:<>|\"?*".contains(&b)){return Err("Unsafe transaction filename".into())}
+ let stem=name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+ if matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL")||(stem.len()==4&&(stem.starts_with("COM")||stem.starts_with("LPT"))&&stem.as_bytes()[3].is_ascii_digit()){return Err("Reserved transaction filename".into())}
+ Ok(())
+}
+#[cfg(target_os="linux")]
+fn relative_open(dir:&crate::destination::HeldDirectory,name:&str,create:bool)->Result<fs::File,String>{
+ use std::{ffi::CString,os::fd::{AsRawFd,FromRawFd}};
+ leaf(name)?;
+ let name=CString::new(name).map_err(|_|"NUL filename")?;
+ let flags=libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_NONBLOCK|if create{libc::O_RDWR|libc::O_CREAT|libc::O_EXCL}else{libc::O_RDONLY};
+ let fd=unsafe{libc::openat(dir.file().as_raw_fd(),name.as_ptr(),flags,0o600)};
+ if fd<0{return Err(io::Error::last_os_error().to_string())}
+ let f=unsafe{fs::File::from_raw_fd(fd)};
+ let m=f.metadata().map_err(|e|e.to_string())?;
+ if !m.is_file(){return Err("Not a regular transaction file".into())}
+ Ok(f)
+}
+#[cfg(target_os="linux")]
+fn relative_rename(from:&crate::destination::HeldDirectory,old:&str,to:&crate::destination::HeldDirectory,new:&str)->Result<(),String>{
+ use std::{ffi::CString,os::fd::AsRawFd};
+ leaf(old)?;leaf(new)?;
+ if !from.same_volume(to){return Err("Cross-volume publication refused".into())}
+ let a=CString::new(old).map_err(|_|"NUL filename")?;let b=CString::new(new).map_err(|_|"NUL filename")?;
+ let r=unsafe{libc::renameat2(from.file().as_raw_fd(),a.as_ptr(),to.file().as_raw_fd(),b.as_ptr(),libc::RENAME_NOREPLACE)};
+ if r==0{Ok(())}else{Err(io::Error::last_os_error().to_string())}
+}
+// Windows publication remains on the existing no-replace adapter until
+// a native root-relative create/open and rename implementation is validated.
+#[cfg(target_os="linux")]
+fn relative_verify(dir:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64)->Result<(),String>{
+ let f=relative_open(dir,name,false)?;
+ if f.metadata().map_err(|e|e.to_string())?.len()!=size{return Err("Relative file size mismatch".into())}
+ let mut reader=f.take(size.saturating_add(1));let mut h=Sha256::new();let mut total=0u64;let mut buf=[0u8;65536];
+ loop{let n=reader.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break}total+=n as u64;h.update(&buf[..n]);}
+ if total!=size||format!("{:x}",h.finalize())!=hash{return Err("Relative file hash mismatch".into())}
+ Ok(())
+}
+#[cfg(target_os="linux")]
+fn relative_create(dir:&crate::destination::HeldDirectory,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ leaf(name)?;
+ if bytes.is_empty()||bytes.len() as u64>MAX||digest(bytes)!=hash{return Err("Staging bytes do not match reviewed digest".into())}
+ guard()?;dir.check()?;vacant(dir.path(),name)?;
+ let mut f=relative_open(dir,name,true)?;
+ f.write_all(bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;drop(f);
+ guard()?;dir.check()?;relative_verify(dir,name,hash,bytes.len() as u64)?;
+ dir.file().sync_all().map_err(|e|e.to_string())
+}
+#[cfg(target_os="linux")]
+fn relative_publish(stage:&crate::destination::HeldDirectory,part:&str,target:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ leaf(part)?;leaf(name)?;
+ guard()?;stage.check()?;target.check()?;vacant(target.path(),name)?;
+ relative_verify(stage,part,hash,size)?;
+ guard()?;stage.check()?;target.check()?;
+ relative_rename(stage,part,target,name)?;
+ guard()?;stage.check()?;target.check()?;
+ relative_verify(target,name,hash,size)?;
+ stage.file().sync_all().and_then(|_|target.file().sync_all()).map_err(|e|e.to_string())
+}
+
 fn create_verified(dir:&Path,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  if bytes.is_empty()||bytes.len() as u64>MAX||digest(bytes)!=hash{return Err("Staging bytes do not match reviewed digest".into())}
+ #[cfg(target_os="linux")]{
+  let held=crate::destination::HeldDirectory::open(dir)?;
+  return relative_create(&held,name,bytes,hash,guard)
+ }
+ #[cfg(not(target_os="linux"))]{
  guard()?;vacant(dir,name)?;
  let path=dir.join(name);
  let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(|e|e.to_string())?;
@@ -86,8 +154,15 @@ fn create_verified(dir:&Path,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnM
  guard()?;
  if observe(&path,hash,bytes.len() as u64)!=Observed::Exact{return Err("Staging readback failed".into())}
  sync_dir(dir)
+ }
 }
 fn publish_verified(stage:&Path,part:&str,target:&Path,name:&str,hash:&str,size:u64,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ #[cfg(target_os="linux")]{
+  let source=crate::destination::HeldDirectory::open(stage)?;
+  let destination=crate::destination::HeldDirectory::open(target)?;
+  return relative_publish(&source,part,&destination,name,hash,size,guard)
+ }
+ #[cfg(not(target_os="linux"))]{
  guard()?;directory(stage)?;vacant(target,name)?;
  let src=stage.join(part);let dst=target.join(name);
  if observe(&src,hash,size)!=Observed::Exact{return Err("Staged bytes not exact; preserve for review".into())}
@@ -97,6 +172,7 @@ fn publish_verified(stage:&Path,part:&str,target:&Path,name:&str,hash:&str,size:
  if observe(&dst,hash,size)!=Observed::Exact{return Err("Publication occurred but readback failed; recovery required".into())}
  sync_dir(stage)?;sync_dir(target)?;
  Ok(())
+ }
 }
 fn entry(j:&Journal,index:usize)->Result<&Entry,String>{
  if !j.validate(){return Err("Invalid transaction".into())}
@@ -184,6 +260,13 @@ pub(crate) fn commit_inventory(record:&IntentRecord,payload:&InventoryPayload,st
   if inventory_path(root)?.as_ref()!=Some(path)||observe(path,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory changed before backup".into())}
   vacant(stage,"inventory.previous")?;
   guard()?;
+  #[cfg(target_os="linux")]{
+   let source=crate::destination::HeldDirectory::open(root)?;
+   let target=crate::destination::HeldDirectory::open(stage)?;
+   let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid inventory filename")?;
+   relative_publish(&source,name,&target,"inventory.previous",record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64,guard)?;
+  }
+  #[cfg(not(target_os="linux"))]
   rename_no_replace(path,&backup).map_err(|e|format!("Inventory backup failed: {e}"))?;
   guard()?;
   if observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory backup readback failed; recovery required".into())}
@@ -268,5 +351,31 @@ mod tests{
  #[test]fn symlink_stage_rejected(){
   let (d,j,s,_u)=fixture();let link=d.path().join("link");std::os::unix::fs::symlink(&s,&link).unwrap();
   assert!(stage_package(&j,0,&link,b"package",&mut ok).is_err());assert_eq!(fs::read_dir(s).unwrap().count(),0);
+ }
+}
+
+#[cfg(all(test,target_os="linux"))]
+mod relative_tests{
+ use super::*;use crate::destination::HeldDirectory;
+ #[test]fn relative_rename_uses_original_directory_not_replaced_path(){
+  let t=tempfile::tempdir().unwrap();let src=t.path().join("src");let dst=t.path().join("dst");
+  fs::create_dir(&src).unwrap();fs::create_dir(&dst).unwrap();fs::write(src.join("x.part"),b"exact").unwrap();
+  let a=HeldDirectory::open(&src).unwrap();let b=HeldDirectory::open(&dst).unwrap();
+  fs::rename(&dst,t.path().join("old")).unwrap();fs::create_dir(&dst).unwrap();
+  assert!(b.check().is_err());
+  relative_rename(&a,"x.part",&b,"x.zip").unwrap();
+  assert_eq!(fs::read(t.path().join("old/x.zip")).unwrap(),b"exact");assert!(!dst.join("x.zip").exists());
+ }
+ #[test]fn relative_open_rejects_symlinks_and_existing_files(){
+  use std::os::unix::fs::symlink;
+  let t=tempfile::tempdir().unwrap();let dir=HeldDirectory::open(t.path()).unwrap();
+  fs::write(t.path().join("original"),b"old").unwrap();symlink(t.path().join("original"),t.path().join("link")).unwrap();
+  assert!(relative_open(&dir,"link",false).is_err());assert!(relative_open(&dir,"original",true).is_err());
+  assert!(relative_open(&dir,"../outside",true).is_err());assert_eq!(fs::read(t.path().join("original")).unwrap(),b"old");
+ }
+ #[test]fn relative_rename_never_clobbers(){
+  let t=tempfile::tempdir().unwrap();let dir=HeldDirectory::open(t.path()).unwrap();
+  fs::write(t.path().join("a"),b"new").unwrap();fs::write(t.path().join("b"),b"old").unwrap();
+  assert!(relative_rename(&dir,"a",&dir,"b").is_err());assert_eq!(fs::read(t.path().join("b")).unwrap(),b"old");assert_eq!(fs::read(t.path().join("a")).unwrap(),b"new");
  }
 }

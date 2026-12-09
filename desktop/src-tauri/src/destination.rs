@@ -48,6 +48,8 @@ impl HeldDirectory{
   let file=open_dir(path)?;let original=identity(&file)?;
   let held=Self{path:path.to_owned(),file,original};held.check()?;Ok(held)
  }
+ pub(crate) fn file(&self)->&File{&self.file}
+ pub(crate) fn path(&self)->&Path{&self.path}
  pub(crate) fn check(&self)->Result<(),String>{
   if identity(&self.file)?!=self.original{return Err("Held directory identity changed".into())}
   crate::publication::directory(&self.path)?;
@@ -55,7 +57,7 @@ impl HeldDirectory{
   if identity(&current)?!=self.original{return Err("Destination directory replaced or remounted".into())}
   Ok(())
  }
- fn same_volume(&self,other:&Self)->bool{self.original.volume==other.original.volume}
+ pub(crate) fn same_volume(&self,other:&Self)->bool{self.original.volume==other.original.volume}
 }
 fn child(parent:&Path,name:&str)->Result<Option<PathBuf>,String>{
  let mut found=None;
