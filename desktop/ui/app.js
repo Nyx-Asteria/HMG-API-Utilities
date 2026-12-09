@@ -364,9 +364,9 @@ function preferredStatus(s,p){
 }
 function inspectedVersion(s,p,tag=chosenRelease(s,p).tag){return tag?SparkSelection.uniqueCandidate(inspectedCandidates(s,p,tag))?.candidate.version||null:null;}
 function preferredRelease(s,p){
- const preference=effectivePreference(s,p);
- if(preference==="commit")return s.package_commit_resolutions?.[p.id]?.status==="resolved"?mappedReleases(s,p).find(r=>r.tag_name===s.package_commit_resolutions[p.id].tag)||null:null;
- return SparkSelection.preferredTarget(packageReleaseHistory(s,p),preference);
+ const preference=effectivePreference(s,p),history=packageReleaseHistory(s,p);
+ const resolved=s.package_commit_resolutions?.[p.id];
+ return SparkSelection.preferredTarget(history,preference,resolved?.status==="resolved"?resolved.tag:null);
 }
 function chosenRelease(s,p){
  return SparkSelection.choose({history:packageReleaseHistory(s,p),preferred:preferredRelease(s,p),manual:selectedReleases.get(SparkSelection.key(s.key,p.id))});
@@ -550,7 +550,7 @@ async function prepareInstall(items){
    let source=sources.find(x=>x.key===item.repository&&x.enabled),pkg=source?.packages.find(p=>p.id===item.packageId);
    if(!source||!pkg)throw Error("A selected package is no longer enabled.");
    if(["release_error","mapping_error"].includes(source.discovery?.status))throw Error(pkg.name+": refresh or correct repository metadata.");
-   if(!item.explicit&&effectivePreference(source,pkg)==="commit"&&!source.package_commit_resolutions?.[pkg.id]){
+   if(!item.explicit&&packageReleaseHistory(source,pkg).length>1&&effectivePreference(source,pkg)==="commit"&&!source.package_commit_resolutions?.[pkg.id]){
     report("Resolving "+pkg.name+"…");sources=await invoke("resolve_latest_by_commit",{key:source.key,packageId:pkg.id});source=sources.find(x=>x.key===item.repository);pkg=source?.packages.find(p=>p.id===item.packageId);if(!source||!pkg)throw Error("Package changed during resolution.");drawSources();
    }
    const history=packageReleaseHistory(source,pkg);
@@ -613,6 +613,12 @@ async function prepareInstall(items){
      }
     }
    }
+   return;
+  }
+  if(experimental){
+   hideInstallProgress();
+   report("Installation not performed · No USB files written");
+   await installResult("No packages installed","No packages were copied to USB. Review the installation details and try again.",technical);
    return;
   }
   // Ordinary preview deliberately never executes a transfer.

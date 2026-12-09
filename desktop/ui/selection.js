@@ -11,6 +11,7 @@ const SparkSelection=(()=>{
  // Declared history establishes the preferred target, even if its inspection fails.
  // Never silently choose an older target just because the newest is not ready.
  function preferredTarget(history,preference,resolvedTag){
+  if(history.length===1)return history[0];
   if(preference==="commit")return history.find(r=>r.tag_name===resolvedTag)||null;
   return history.find(r=>r.prerelease===(preference==="prerelease"))||null;
  }

@@ -22,5 +22,9 @@ const channelHistory=[{tag_name:"v3-rc",prerelease:true},{tag_name:"v2",prerelea
 assert.equal(S.preferredTarget(channelHistory,"stable").tag_name,"v2");
 assert.equal(S.preferredTarget(channelHistory,"prerelease").tag_name,"v3-rc");
 assert.equal(S.preferredTarget(channelHistory,"commit","missing"),null);
-assert.equal(S.preferredTarget(channelHistory.slice(0,1),"stable"),null);
+for(const preference of ["stable","prerelease","commit"]){
+ assert.equal(S.preferredTarget(channelHistory.slice(0,1),preference).tag_name,"v3-rc");
+ assert.equal(S.preferredTarget([{tag_name:"v1",prerelease:false}],preference).tag_name,"v1");
+ assert.equal(S.preferredTarget([],preference),null);
+}
 assert.equal(S.buildRequests([{...row,tag:"v2",candidate:null,error:"Inspection failed"}]).requests.length,0);

@@ -934,8 +934,8 @@ fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)-
     candidates.sort_by_key(|(a,c)|(if c.path=="(archive root)"{0}else if a.candidates.len()==1{1}else{2},a.asset.clone(),c.path.clone()));
     let preference=s.preferences.get(&p.id).map(String::as_str).unwrap_or(global_preference);
     // Historical/manual choice is always protected when preferred status is unknown.
-    let preferred=if preference=="commit"{s.package_commit_resolutions.get(&p.id).and_then(|x|if x.status=="resolved"{x.tag.clone()}else{None})}else{
-        let mut eligible:Vec<_>=d.releases.iter().filter(|r|!r.draft&&r.prerelease==(preference=="prerelease")).filter(|r|{
+    let preferred={
+        let mut eligible:Vec<_>=d.releases.iter().filter(|r|!r.draft).filter(|r|{
             if s.publisher_manifest||s.imported_snapshot{
                 // A failed inspection does not make an older declared release preferred.
                 d.mappings.iter().any(|m|m.package==p.id&&m.tag==r.tag_name)
@@ -944,7 +944,7 @@ fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)-
             }else{false}
         }).collect();
         eligible.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
-        eligible.first().map(|r|r.tag_name.clone())
+        if eligible.len()==1{Some(eligible[0].tag_name.clone())}else if preference=="commit"{s.package_commit_resolutions.get(&p.id).and_then(|x|if x.status=="resolved"{x.tag.clone()}else{None})}else{eligible.into_iter().find(|r|r.prerelease==(preference=="prerelease")).map(|r|r.tag_name.clone())}
     };
     let mut alternatives=Vec::new();
     for (a,c) in candidates{
