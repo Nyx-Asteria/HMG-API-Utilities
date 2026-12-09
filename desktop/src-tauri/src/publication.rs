@@ -7,7 +7,7 @@ use crate::transaction_journal::{IntentRecord,InventoryPayload};
 use sha2::{Digest,Sha256};
 use std::{fs,io::{self,Read,Write},path::Path};
 
-const MAX:u64=64*1024*1024;
+const MAX:u64=crate::limits::PACKAGE;
 fn digest(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
 fn plain(m:&fs::Metadata)->bool{
  if m.file_type().is_symlink(){return false}

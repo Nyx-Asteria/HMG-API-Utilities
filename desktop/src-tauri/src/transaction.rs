@@ -33,13 +33,13 @@ fn valid_name(s:&str)->bool{
 impl Journal{
  pub(crate) fn validate(&self)->bool{
   let mut names=HashSet::new();let mut total=0u64;
-  if self.volume_id.is_empty()||self.root.is_empty()||self.capacity==0||self.entries.is_empty()||self.entries.len()>64{return false}
+  if self.volume_id.is_empty()||self.root.is_empty()||self.capacity==0||self.entries.is_empty()||self.entries.len()>crate::limits::PACKAGES{return false}
   for e in &self.entries{
-   if !valid_name(&e.filename)||!names.insert(e.filename.to_ascii_lowercase())||e.bytes==0||e.bytes>64*1024*1024||
+   if !valid_name(&e.filename)||!names.insert(e.filename.to_ascii_lowercase())||e.bytes==0||e.bytes>crate::limits::PACKAGE||
     e.sha256.len()!=64||!e.sha256.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return false}
    total=match total.checked_add(e.bytes){Some(n)=>n,None=>return false};
   }
-  total<=256*1024*1024
+  total<=crate::limits::BATCH
  }
 }
 pub(crate) fn recover(j:&Journal,volume_id:&str,root:&str,capacity:u64,

@@ -4,11 +4,11 @@ use sha2::{Digest,Sha256};
 use zip::ZipArchive;
 use crate::relations::Relation;
 
-const MAX_ARCHIVE:u64=64*1024*1024;
-const MAX_TOTAL:u64=256*1024*1024;
-const MAX_ENTRIES:usize=4096;
+const MAX_ARCHIVE:u64=crate::limits::RELEASE;
+const MAX_TOTAL:u64=crate::limits::EXPANDED;
+const MAX_ENTRIES:usize=32768;
 const MAX_METADATA:u64=128*1024;
-const MAX_MEMBERS:usize=32;
+const MAX_MEMBERS:usize=crate::limits::PACKAGES;
 #[derive(Deserialize)]
 struct Metadata{id:String,name:String,version:String,hmgapi:String,#[serde(default)] authors:Vec<String>,#[serde(default)] requires:Vec<Relation>,#[serde(default)] conflicts:Vec<Relation>}
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -43,11 +43,26 @@ fn standalone(bytes:&[u8],path:&str)->Result<Option<Candidate>,String>{
     let mut z=ZipArchive::new(Cursor::new(bytes)).map_err(|e|format!("Invalid ZIP: {e}"))?;
     let files=inventory(&mut z)?;
     if !files.iter().any(|n|n=="mod.json"){return Ok(None)}
+    if bytes.len() as u64>crate::limits::PACKAGE{return Err("Standalone package exceeds 256 MiB limit".into())}
     let meta:Metadata=serde_json::from_slice(&read_member(&mut z,"mod.json",MAX_METADATA)?).map_err(|e|format!("Invalid mod.json: {e}"))?;
     if meta.id.trim().is_empty()||meta.name.trim().is_empty()||meta.version.trim().is_empty()||meta.hmgapi.trim().is_empty(){return Err("Incomplete mod.json identity".into())}
     if meta.requires.len()>256||meta.conflicts.len()>256||!meta.requires.iter().chain(&meta.conflicts).all(Relation::validate){return Err("Invalid mod.json dependency or conflict declaration".into())}
     // Read all members for decompression/CRC validation, with bounded total size.
-    for f in files{let _=read_member(&mut z,&f,MAX_TOTAL)?;}
+    // Stream decompression/CRC checks into a bounded scratch buffer. Do
+    // not allocate an entire expanded member (potentially several GiB).
+    let mut remaining=MAX_TOTAL;let mut buf=[0u8;65536];
+    for name in files{
+        let mut member=z.by_name(&name).map_err(|e|e.to_string())?;
+        let declared=member.size();let mut actual=0u64;
+        loop{
+            let n=member.read(&mut buf).map_err(|e|format!("Invalid archive member {name}: {e}"))?;
+            if n==0{break}
+            actual=actual.checked_add(n as u64).ok_or("Expanded size overflow")?;
+            remaining=remaining.checked_sub(n as u64).ok_or("Expanded archive exceeds inspection limit")?;
+            if actual>declared{return Err("Expanded member exceeds declared size".into())}
+        }
+        if actual!=declared{return Err("Expanded member size mismatch".into())}
+    }
     Ok(Some(Candidate{path:path.into(),id:meta.id,name:meta.name,version:meta.version,hmgapi:meta.hmgapi,sha256:format!("{:x}",Sha256::digest(bytes)),bytes:bytes.len(),authors:meta.authors,requires:meta.requires,conflicts:meta.conflicts}))
 }
 fn wrapper_path(name:&str)->bool{
@@ -58,7 +73,7 @@ pub(crate) fn inspect(bytes:&[u8])->Result<Inspection,String>{
     inspect_selected(bytes,None)
 }
 pub(crate) fn inspect_selected(bytes:&[u8],declared:Option<&[String]>)->Result<Inspection,String>{
-    if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds 64 MiB inspection limit".into())}
+    if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds 512 MiB inspection limit".into())}
     if declared.is_none_or(|p|p.is_empty()){
         if let Some(c)=standalone(bytes,"(archive root)")?{return Ok(Inspection{format:"standalone candidate".into(),candidates:vec![c],warnings:vec!["Structural recognition only; publisher signature and compatibility not verified.".into()]})}
         if declared.is_some(){return Err("Declared standalone archive has no root mod.json".into())}
@@ -78,7 +93,7 @@ pub(crate) fn inspect_selected(bytes:&[u8],declared:Option<&[String]>)->Result<I
     if paths.len()>MAX_MEMBERS{return Err("Too many nested candidate packages".into())}
     let mut candidates=Vec::new();let mut warnings=vec!["Structural recognition only; publisher signature and compatibility not verified.".into()];
     let mut ids=HashSet::new();
-    for name in paths{let b=read_member(&mut z,name,MAX_ARCHIVE)?;match standalone(&b,name){
+    for name in paths{let b=read_member(&mut z,name,crate::limits::PACKAGE)?;match standalone(&b,name){
         Ok(Some(c))=>{if !ids.insert(c.id.to_ascii_lowercase()){warnings.push(format!("Duplicate package identity: {}",c.id));}candidates.push(c);},
         Ok(None)=>warnings.push(format!("{name}: no root mod.json")),
         Err(e)=>warnings.push(format!("{name}: {e}"))
@@ -88,13 +103,13 @@ pub(crate) fn inspect_selected(bytes:&[u8],declared:Option<&[String]>)->Result<I
 }
 // Extract one exact, already-reviewed member without repackaging the signed ZIP.
 pub(crate) fn exact_package_bytes(bytes:&[u8],member:Option<&str>)->Result<(Vec<u8>,Candidate),String>{
-    if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds 64 MiB inspection limit".into())}
+    if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds 512 MiB inspection limit".into())}
     let package=if let Some(name)=member{
         let mut z=ZipArchive::new(Cursor::new(bytes)).map_err(|e|e.to_string())?;
         let files=inventory(&mut z)?;
         if !safe_path(name)||!files.iter().any(|x|x==name){return Err("Reviewed archive member missing or unsafe".into())}
-        read_member(&mut z,name,MAX_ARCHIVE)?
-    }else{bytes.to_vec()};
+        read_member(&mut z,name,crate::limits::PACKAGE)?
+    }else{if bytes.len() as u64>crate::limits::PACKAGE{return Err("Standalone package exceeds 256 MiB limit".into())}bytes.to_vec()};
     let candidate=standalone(&package,"(archive root)")?.ok_or("Reviewed package no longer has root mod.json")?;
     Ok((package,candidate))
 }

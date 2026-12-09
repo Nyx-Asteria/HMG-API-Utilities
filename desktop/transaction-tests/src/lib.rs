@@ -18,3 +18,6 @@ mod recovery_store;
 
 #[path = "../../src-tauri/src/owned_stage.rs"]
 mod owned_stage;
+
+#[path = "../../src-tauri/src/limits.rs"]
+mod limits;

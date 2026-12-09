@@ -100,10 +100,10 @@ fn scan(root:&Path)->Result<(Vec<Entry>,Vec<String>),String>{
   if !kind.is_file()||kind.is_symlink(){row.warning=Some("Not a regular file; untouched".into());rows.push(row);continue}
   row.bytes=item.metadata().map_err(|e|e.to_string())?.len();
   if !row.filename.to_ascii_lowercase().ends_with(".zip"){row.warning=Some("Unrecognized file; untouched".into());rows.push(row);continue}
-  if row.bytes>64*1024*1024||budget.saturating_add(row.bytes)>256*1024*1024{row.warning=Some("Inspection budget exceeded; untouched".into());rows.push(row);continue}
+  if row.bytes>crate::limits::PACKAGE||budget.saturating_add(row.bytes)>crate::limits::BATCH{row.warning=Some("Inspection budget exceeded; untouched".into());rows.push(row);continue}
   budget+=row.bytes;
   let result=(||->Result<crate::archive::Candidate,String>{
-   let mut b=vec![];fs::File::open(item.path()).map_err(|e|e.to_string())?.take(64*1024*1024+1).read_to_end(&mut b).map_err(|e|e.to_string())?;
+   let mut b=vec![];fs::File::open(item.path()).map_err(|e|e.to_string())?.take(crate::limits::PACKAGE+1).read_to_end(&mut b).map_err(|e|e.to_string())?;
    if b.len() as u64!=row.bytes{return Err("File changed during inspection".into())}
    let i=crate::archive::inspect(&b)?;
    if i.candidates.len()!=1||i.candidates[0].path!="(archive root)"{return Err("Not a standalone installable package".into())}
@@ -178,7 +178,7 @@ pub async fn prepare_usb_recovery(store:tauri::State<'_,crate::sources::SourceSt
 }
 async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::Store,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:bool,recovery:Option<std::sync::Arc<crate::recovery_store::AppRecovery>>)->Result<TransferPreview,String>{
  use crate::transfer_plan::{Existing,Lock,plan};
- if requests.is_empty()||requests.len()>64{return Err("Select between 1 and 64 package releases".into())}
+ if requests.is_empty()||requests.len()>crate::limits::PACKAGES{return Err("Select between 1 and 256 package releases".into())}
  let preference={let p=settings.0.lock().map_err(|e|e.to_string())?;crate::read_settings(&p)?.release_preference};
  let (incoming,resolved)=crate::sources::transfer_candidates(store,&requests,&preference)?;
  let planning_incoming=incoming.clone();

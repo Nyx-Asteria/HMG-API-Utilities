@@ -20,7 +20,7 @@ fn package_path(dir:&Path,hash:&str)->Result<PathBuf,String>{
  Ok(dir.join(format!("{hash}.package")))
 }
 fn read_exact(dir:&Path,hash:&str,size:u64)->Result<Vec<u8>,String>{
- if size==0||size>64*1024*1024{return Err("Invalid local package size".into())}
+ if size==0||size>crate::limits::PACKAGE{return Err("Invalid local package size".into())}
  transaction_journal::check_directory(dir)?;
  let path=package_path(dir,hash)?;
  let m=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
@@ -31,7 +31,7 @@ fn read_exact(dir:&Path,hash:&str,size:u64)->Result<Vec<u8>,String>{
  Ok(b)
 }
 fn store_exact(dir:&Path,hash:&str,size:u64,bytes:&[u8])->Result<(),String>{
- if bytes.len() as u64!=size||size==0||size>64*1024*1024||digest(bytes)!=hash{return Err("Package bytes differ from reviewed intent".into())}
+ if bytes.len() as u64!=size||size==0||size>crate::limits::PACKAGE||digest(bytes)!=hash{return Err("Package bytes differ from reviewed intent".into())}
  let path=package_path(dir,hash)?;
  let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
  tmp.write_all(bytes).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
@@ -47,7 +47,7 @@ fn store_exact(dir:&Path,hash:&str,size:u64,bytes:&[u8])->Result<(),String>{
 // In-process serialization covers quota admission and all persistent writes.
 // Cross-process exclusion remains a prerequisite for live execution.
 pub(crate) struct AppRecovery{base:PathBuf,lock:std::sync::Mutex<()>}
-const QUOTA:u64=2*1024*1024*1024;
+const QUOTA:u64=crate::limits::RECOVERY;
 const MAX_OBJECTS:usize=4096;
 impl AppRecovery{
  pub(crate) fn new(base:PathBuf)->Self{Self{base,lock:std::sync::Mutex::new(())}}
@@ -92,7 +92,7 @@ fn check_quota(dir:&Path,intent:&IntentRecord,payload:&InventoryPayload,limit:u6
  // Conservative admission: include all incoming bytes even if some already
  // exist, plus inventory and intent overhead and one temporary package.
  let bytes=intent.entries.iter().try_fold(0u64,|a,e|a.checked_add(e.bytes)).ok_or("Recovery size overflow")?;
- let extra=bytes.checked_add(payload.next.len() as u64).and_then(|n|n.checked_add(payload.previous.as_ref().map_or(0,|b|b.len() as u64))).and_then(|n|n.checked_add(128*1024+64*1024*1024)).ok_or("Recovery size overflow")?;
+ let extra=bytes.checked_add(payload.next.len() as u64).and_then(|n|n.checked_add(payload.previous.as_ref().map_or(0,|b|b.len() as u64))).and_then(|n|n.checked_add(crate::limits::INTENT+crate::limits::PACKAGE)).ok_or("Recovery size overflow")?;
  if total.checked_add(extra).is_none_or(|n|n>limit)||count+intent.entries.len()+4>MAX_OBJECTS{return Err("Local recovery storage limit reached; existing transactions preserved".into())}
  Ok(())
 }

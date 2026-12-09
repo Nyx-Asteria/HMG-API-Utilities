@@ -783,7 +783,7 @@ fn validate_declared_identities(s:&Source,scope:Option<&[AssetMapping]>,result:&
         }
     }
 }
-pub(crate) const MAX_RELEASE_ASSET:u64=64*1024*1024;
+pub(crate) const MAX_RELEASE_ASSET:u64=crate::limits::RELEASE;
 pub(crate) fn release_asset_client()->Result<Client,String>{
     Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::custom(|attempt|{
         let u=attempt.url();
@@ -808,7 +808,7 @@ async fn inspect_assets(k:&str,tag:&str,assets:&[Asset],scope:Option<&[AssetMapp
     let mut inspected=Vec::new();let mut warnings=Vec::new();let mut count=0;let mut budget=0u64;
     for a in assets.iter().filter(|a|a.name.to_ascii_lowercase().ends_with(".zip")&&scope.is_none_or(|m|m.iter().any(|x|x.asset==a.name))){
         let declared=scope.map(|m|m.iter().filter(|x|x.asset==a.name).filter_map(|x|x.member.clone()).collect::<Vec<_>>());
-        if a.size>MAX||count>=12||budget.saturating_add(a.size)>128*1024*1024{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
+        if a.size>MAX||count>=64||budget.saturating_add(a.size)>crate::limits::BATCH{warnings.push(format!("{}: inspection budget exceeded",a.name));continue}
         count+=1;budget=budget.saturating_add(a.size);
         let result:Result<InspectedAsset,String>=async{
             let (b,digest,verified)=download_release_asset(&c,k,tag,a).await?;

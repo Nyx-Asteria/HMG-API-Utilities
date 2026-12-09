@@ -9,6 +9,7 @@ on:
       - 'desktop/src-tauri/src/install_transaction.rs'
       - 'desktop/src-tauri/src/destination.rs'
       - 'desktop/src-tauri/src/recovery_store.rs'
+      - 'desktop/src-tauri/src/limits.rs'
       - 'desktop/src-tauri/src/owned_stage.rs'
       - 'desktop/transaction-tests/**'
       - '.github/workflows/journal-tests.yml'

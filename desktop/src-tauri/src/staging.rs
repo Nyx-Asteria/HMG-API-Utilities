@@ -3,7 +3,7 @@ use crate::{sources::{ResolvedTransfer,release_asset_client,download_release_ass
 use serde::Serialize;
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,fs,io::{Read,Write},path::{Path,PathBuf}};
-const MAX_BATCH:u64=256*1024*1024;
+const MAX_BATCH:u64=crate::limits::BATCH;
 #[derive(Debug,Serialize)]
 pub(crate) struct StagedSummary{
  pub id:String,pub version:String,pub sha256:String,pub bytes:u64,
@@ -49,7 +49,7 @@ fn write_exact(dir:&Path,index:usize,bytes:&[u8],expected:&str)->Result<PathBuf,
  Ok(path)
 }
 pub(crate) async fn stage(incoming:&[Incoming],resolved:&[ResolvedTransfer],indices:&[usize])->Result<StagedBatch,String>{
- if incoming.len()!=resolved.len()||indices.len()>64{return Err("Invalid staging selection".into())}
+ if incoming.len()!=resolved.len()||indices.len()>crate::limits::PACKAGES{return Err("Invalid staging selection".into())}
  let mut groups:BTreeMap<(String,String,String),Vec<usize>>=BTreeMap::new();
  let mut total=0u64;let mut seen=std::collections::HashSet::new();
  for &index in indices{
@@ -58,14 +58,14 @@ pub(crate) async fn stage(incoming:&[Incoming],resolved:&[ResolvedTransfer],indi
   total=total.checked_add(i.bytes).ok_or("Staging size overflow")?;
   groups.entry((r.repository.clone(),r.tag.clone(),r.asset.clone())).or_default().push(index);
  }
- if total>MAX_BATCH{return Err("Selected packages exceed 256 MiB local staging limit".into())}
+ if total>MAX_BATCH{return Err("Selected packages exceed 2 GiB local staging limit".into())}
  let mut downloads=0u64;
  for group in groups.values(){
   let r=&resolved[group[0]];
   downloads=downloads.checked_add(r.asset_metadata.size).ok_or("Download size overflow")?;
   if group.iter().any(|&n|resolved[n].asset_sha256!=r.asset_sha256||resolved[n].asset_metadata!=r.asset_metadata){return Err("Inconsistent reviewed archive identity".into())}
  }
- if downloads>MAX_BATCH{return Err("Selected archives exceed 256 MiB download limit".into())}
+ if downloads>MAX_BATCH{return Err("Selected archives exceed 2 GiB download limit".into())}
  let dir=tempfile::Builder::new().prefix("spark-verify-").tempdir().map_err(|e|e.to_string())?;
  let client=release_asset_client()?;let mut files=Vec::new();
  for ((repo,tag,_),group) in groups{

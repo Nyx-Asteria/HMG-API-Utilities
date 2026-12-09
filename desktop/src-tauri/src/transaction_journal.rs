@@ -5,7 +5,7 @@ use crate::transaction::{Entry,Journal,Observed};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use std::{fs,io::{Read,Write},path::Path};
-const LIMIT:u64=128*1024;
+const LIMIT:u64=crate::limits::INTENT;
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn hash(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
