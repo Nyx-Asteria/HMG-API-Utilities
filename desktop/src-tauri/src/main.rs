@@ -93,8 +93,9 @@ fn main() {
         let path = app.path().app_config_dir()?.join("settings.json");
         app.manage(sources::SourceStore(Mutex::new(path.with_file_name("sources.json"))));
         app.manage(Store(Mutex::new(path)));
+        app.manage(std::sync::Arc::new(recovery_store::AppRecovery::new(app.path().app_local_data_dir()?)));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![paste_url_text, window_control, load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::refresh_linked_manifest, sources::link_community_snapshots, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_volume, media::preview_usb_transfer])
+    }).invoke_handler(tauri::generate_handler![paste_url_text, window_control, load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::refresh_linked_manifest, sources::link_community_snapshots, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_volume, media::preview_usb_transfer, media::prepare_usb_recovery])
       .run(tauri::generate_context!()).expect("SPARK startup failed");
 }
 #[cfg(test)]

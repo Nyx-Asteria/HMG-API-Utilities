@@ -43,6 +43,59 @@ fn store_exact(dir:&Path,hash:&str,size:u64,bytes:&[u8])->Result<(),String>{
  if read_exact(dir,hash,size)?!=bytes{return Err("Stored package collision".into())}
  sync(dir)
 }
+// A bounded application-owned store. Ordinary previews never open it.
+// In-process serialization covers quota admission and all persistent writes.
+// Cross-process exclusion remains a prerequisite for live execution.
+pub(crate) struct AppRecovery{base:PathBuf,lock:std::sync::Mutex<()>}
+const QUOTA:u64=2*1024*1024*1024;
+const MAX_OBJECTS:usize=4096;
+impl AppRecovery{
+ pub(crate) fn new(base:PathBuf)->Self{Self{base,lock:std::sync::Mutex::new(())}}
+ fn open(&self,destination:&crate::destination::HeldDirectory)->Result<crate::destination::HeldDirectory,String>{
+  // The app derives base from its native application data directory.
+  // Never create a recovery directory on the selected removable volume.
+  let mut ancestor=self.base.as_path();
+  while !ancestor.exists(){ancestor=ancestor.parent().ok_or("Missing local application directory ancestor")?;}
+  let existing=crate::destination::HeldDirectory::open(ancestor)?;
+  if existing.same_volume(destination){return Err("Local recovery storage is on the selected destination filesystem".into())}
+  fs::create_dir_all(&self.base).map_err(|e|e.to_string())?;
+  let base=crate::destination::HeldDirectory::open(&self.base)?;
+  if base.same_volume(destination){return Err("Local recovery storage is on the selected destination filesystem".into())}
+  let path=self.base.join("InstallRecovery");
+  let held=match fs::symlink_metadata(&path){
+   Ok(_)=>crate::destination::HeldDirectory::open(&path)?,
+   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>base.create_child("InstallRecovery")?,
+   Err(e)=>return Err(e.to_string())
+  };
+  base.check()?;held.check()?;
+  if !base.same_volume(&held)||held.same_volume(destination){return Err("Recovery directory crosses filesystem boundary".into())}
+  Ok(held)
+ }
+ pub(crate) fn save(&self,destination:&crate::destination::HeldDirectory,intent:&IntentRecord,payload:&InventoryPayload,reader:&mut impl FnMut(usize)->Result<Vec<u8>,String>)->Result<StoredTransaction,String>{
+  let _lock=self.lock.lock().map_err(|_|"Recovery store lock unavailable")?;
+  destination.check()?;payload.validate(intent)?;
+  let dir=self.open(destination)?;
+  check_quota(dir.path(),intent,payload,QUOTA)?;
+  let result=persist(dir.path(),intent,payload,reader)?;
+  dir.check()?;destination.check()?;Ok(result)
+ }
+}
+fn check_quota(dir:&Path,intent:&IntentRecord,payload:&InventoryPayload,limit:u64)->Result<(),String>{
+ let mut total=0u64;let mut count=0usize;
+ for entry in fs::read_dir(dir).map_err(|e|e.to_string())?{
+  let entry=entry.map_err(|e|e.to_string())?;
+  let m=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
+  if !plain(&m){return Err("Unexpected recovery store object; preserved".into())}
+  total=total.checked_add(m.len()).ok_or("Recovery storage size overflow")?;
+  count+=1;if count>MAX_OBJECTS{return Err("Recovery storage object limit reached; review required".into())}
+ }
+ // Conservative admission: include all incoming bytes even if some already
+ // exist, plus inventory and intent overhead and one temporary package.
+ let bytes=intent.entries.iter().try_fold(0u64,|a,e|a.checked_add(e.bytes)).ok_or("Recovery size overflow")?;
+ let extra=bytes.checked_add(payload.next.len() as u64).and_then(|n|n.checked_add(payload.previous.as_ref().map_or(0,|b|b.len() as u64))).and_then(|n|n.checked_add(128*1024+64*1024*1024)).ok_or("Recovery size overflow")?;
+ if total.checked_add(extra).is_none_or(|n|n>limit)||count+intent.entries.len()+4>MAX_OBJECTS{return Err("Local recovery storage limit reached; existing transactions preserved".into())}
+ Ok(())
+}
 pub(crate) struct StoredTransaction{dir:PathBuf,pub id:String,pub intent:IntentRecord,pub payload:InventoryPayload}
 impl StoredTransaction{
  pub(crate) fn read_package(&self,index:usize)->Result<Vec<u8>,String>{
@@ -76,6 +129,21 @@ mod tests{
   let p=InventoryPayload{previous:Some(b"old".to_vec()),next:b"new".to_vec()};
   let r=IntentRecord{schema_version:1,volume_id:"test".into(),root:"/test".into(),capacity:1024*1024,destination_snapshot:digest(b"snapshot"),entries:bytes.iter().enumerate().map(|(i,b)|FileIntent{filename:format!("p{i}.zip"),sha256:digest(b),bytes:b.len() as u64,package_id:format!("p{i}"),version:"1".into(),locked:i==1}).collect(),previous_inventory_sha256:p.previous.as_deref().map(digest),next_inventory_sha256:digest(&p.next)};
   (r,p,bytes)
+ }
+ #[test]fn quota_admission_preserves_existing_objects(){
+  let t=tempfile::tempdir().unwrap();let(r,p,_)=fixture();
+  fs::write(t.path().join("foreign"),b"keep").unwrap();
+  assert!(check_quota(t.path(),&r,&p,1).is_err());
+  assert!(check_quota(t.path(),&r,&p,QUOTA).is_ok());
+  assert_eq!(fs::read(t.path().join("foreign")).unwrap(),b"keep");
+ }
+ #[test]fn same_filesystem_store_rejected(){
+  let t=tempfile::tempdir().unwrap();let dest=t.path().join("usb");fs::create_dir(&dest).unwrap();
+  let base=t.path().join("app");fs::create_dir(&base).unwrap();
+  let held=crate::destination::HeldDirectory::open(&dest).unwrap();
+  let store=AppRecovery::new(base.clone());let(r,p,b)=fixture();
+  assert!(store.save(&held,&r,&p,&mut |i|Ok(b[i].clone())).is_err());
+  assert!(!base.join("InstallRecovery").exists());
  }
  #[test]fn restart_reloads_exact_bytes_without_original_download(){
   let t=tempfile::tempdir().unwrap();let(r,p,b)=fixture();
