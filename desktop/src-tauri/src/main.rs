@@ -17,6 +17,7 @@ mod transaction_journal;
 mod publication;
 mod install_transaction;
 mod prepared_install;
+mod destination;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]

@@ -9,3 +9,6 @@ mod publication;
 
 #[path = "../../src-tauri/src/install_transaction.rs"]
 mod install_transaction;
+
+#[path = "../../src-tauri/src/destination.rs"]
+mod destination;

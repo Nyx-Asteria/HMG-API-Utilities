@@ -1,0 +1,135 @@
+//! Held directory identity checks for removable-media preparation.
+//! Read-only: these checks do not grant write authority. In particular a
+//! check followed by a path-based write is not an atomic handle-relative write.
+use std::{fs::{self,File,OpenOptions},path::{Path,PathBuf}};
+#[derive(Debug,PartialEq,Eq)]
+struct Identity{volume:u64,object:u64}
+#[cfg(target_os="linux")]
+fn open_dir(path:&Path)->Result<File,String>{
+ use std::os::unix::fs::OpenOptionsExt;
+ OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(path).map_err(|e|e.to_string())
+}
+#[cfg(target_os="linux")]
+fn identity(file:&File)->Result<Identity,String>{
+ use std::os::unix::fs::MetadataExt;
+ let m=file.metadata().map_err(|e|e.to_string())?;
+ if !m.is_dir(){return Err("Expected a directory handle".into())}
+ Ok(Identity{volume:m.dev(),object:m.ino()})
+}
+#[cfg(windows)]
+fn open_dir(path:&Path)->Result<File,String>{
+ use std::os::windows::fs::OpenOptionsExt;
+ // BACKUP_SEMANTICS permits directory handles; OPEN_REPARSE_POINT prevents
+ // following the final component. Share read/write, not delete.
+ OpenOptions::new().read(true).share_mode(3).custom_flags(0x02000000|0x00200000).open(path).map_err(|e|e.to_string())
+}
+#[cfg(windows)]
+fn identity(file:&File)->Result<Identity,String>{
+ use std::os::windows::io::AsRawHandle;
+ #[repr(C)]
+ struct Info{attributes:u32,creation:[u32;2],access:[u32;2],write:[u32;2],serial:u32,size_high:u32,size_low:u32,links:u32,index_high:u32,index_low:u32}
+ #[link(name="kernel32")]
+ extern "system"{fn GetFileInformationByHandle(handle:*mut std::ffi::c_void,info:*mut Info)->i32;}
+ let mut info=std::mem::MaybeUninit::<Info>::uninit();
+ if unsafe{GetFileInformationByHandle(file.as_raw_handle(),info.as_mut_ptr())}==0{return Err(std::io::Error::last_os_error().to_string())}
+ let info=unsafe{info.assume_init()};
+ if info.attributes&0x10==0||info.attributes&0x400!=0{return Err("Not a normal directory handle".into())}
+ Ok(Identity{volume:info.serial as u64,object:((info.index_high as u64)<<32)|info.index_low as u64})
+}
+#[cfg(not(any(target_os="linux",windows)))]
+fn open_dir(_: &Path)->Result<File,String>{Err("Unsupported destination identity platform".into())}
+#[cfg(not(any(target_os="linux",windows)))]
+fn identity(_: &File)->Result<Identity,String>{Err("Unsupported destination identity platform".into())}
+#[derive(Debug)]
+pub(crate) struct HeldDirectory{path:PathBuf,file:File,original:Identity}
+impl HeldDirectory{
+ pub(crate) fn open(path:&Path)->Result<Self,String>{
+  crate::publication::directory(path)?;
+  let file=open_dir(path)?;let original=identity(&file)?;
+  let held=Self{path:path.to_owned(),file,original};held.check()?;Ok(held)
+ }
+ pub(crate) fn check(&self)->Result<(),String>{
+  if identity(&self.file)?!=self.original{return Err("Held directory identity changed".into())}
+  crate::publication::directory(&self.path)?;
+  let current=open_dir(&self.path)?;
+  if identity(&current)?!=self.original{return Err("Destination directory replaced or remounted".into())}
+  Ok(())
+ }
+ fn same_volume(&self,other:&Self)->bool{self.original.volume==other.original.volume}
+}
+fn child(parent:&Path,name:&str)->Result<Option<PathBuf>,String>{
+ let mut found=None;
+ for entry in fs::read_dir(parent).map_err(|e|e.to_string())?{
+  let entry=entry.map_err(|e|e.to_string())?;
+  if entry.file_name().to_string_lossy().eq_ignore_ascii_case(name){
+   if found.is_some(){return Err(format!("Ambiguous destination directory: {name}"))}
+   crate::publication::directory(&entry.path())?;
+   found=Some(entry.path());
+  }
+ }
+ Ok(found)
+}
+// Retain every existing component. If a component was absent, reject a newly
+// appearing one during preparation instead of silently adopting its contents.
+#[derive(Debug)]
+pub(crate) struct Destination{root:HeldDirectory,hmg:Option<HeldDirectory>,updates:Option<HeldDirectory>}
+impl Destination{
+ pub(crate) fn open(root:&Path)->Result<Self,String>{
+  let root=HeldDirectory::open(root)?;
+  let hmg=child(&root.path,"HMGAPI")?.map(|p|HeldDirectory::open(&p)).transpose()?;
+  let updates=match &hmg{Some(h)=>child(&h.path,"updates")?.map(|p|HeldDirectory::open(&p)).transpose()?,None=>None};
+  let d=Self{root,hmg,updates};d.check()?;Ok(d)
+ }
+ pub(crate) fn check(&self)->Result<(),String>{
+  self.root.check()?;
+  let hmg=child(&self.root.path,"HMGAPI")?;
+  if hmg.as_deref()!=self.hmg.as_ref().map(|d|d.path.as_path()){return Err("HMGAPI directory layout changed".into())}
+  if let Some(h)=&self.hmg{
+   h.check()?;if !self.root.same_volume(h){return Err("HMGAPI crosses a filesystem boundary".into())}
+   let updates=child(&h.path,"updates")?;
+   if updates.as_deref()!=self.updates.as_ref().map(|d|d.path.as_path()){return Err("Updates directory layout changed".into())}
+   if let Some(u)=&self.updates{u.check()?;if !self.root.same_volume(u){return Err("Updates crosses a filesystem boundary".into())}}
+  }
+  self.root.check()
+ }
+}
+#[cfg(test)]
+mod tests{
+ use super::*;
+ #[test]fn unchanged_layout_and_missing_component(){
+  let t=tempfile::tempdir().unwrap();
+  let d=Destination::open(t.path()).unwrap();d.check().unwrap();
+  fs::create_dir(t.path().join("HMGAPI")).unwrap();assert!(d.check().is_err());
+  let d=Destination::open(t.path()).unwrap();d.check().unwrap();
+  fs::create_dir(t.path().join("HMGAPI/updates")).unwrap();assert!(d.check().is_err());
+  Destination::open(t.path()).unwrap().check().unwrap();
+ }
+ #[test]fn rejects_file_in_layout(){
+  let t=tempfile::tempdir().unwrap();fs::write(t.path().join("HMGAPI"),b"foreign").unwrap();
+  assert!(Destination::open(t.path()).is_err());
+ }
+ #[cfg(target_os="linux")]
+ #[test]fn detects_replaced_directory_even_at_same_path(){
+  let t=tempfile::tempdir().unwrap();let p=t.path().join("HMGAPI");fs::create_dir_all(p.join("updates")).unwrap();
+  let d=Destination::open(t.path()).unwrap();
+  fs::rename(p.join("updates"),p.join("previous")).unwrap();fs::create_dir(p.join("updates")).unwrap();
+  assert!(d.check().is_err());
+ }
+ #[cfg(target_os="linux")]
+ #[test]fn rejects_symlink_and_ambiguous_case(){
+  use std::os::unix::fs::symlink;
+  let t=tempfile::tempdir().unwrap();let other=tempfile::tempdir().unwrap();
+  symlink(other.path(),t.path().join("HMGAPI")).unwrap();assert!(Destination::open(t.path()).is_err());
+  fs::remove_file(t.path().join("HMGAPI")).unwrap();
+  fs::create_dir(t.path().join("HMGAPI")).unwrap();fs::create_dir(t.path().join("hmgapi")).unwrap();
+  assert!(Destination::open(t.path()).is_err());
+ }
+ #[cfg(windows)]
+ #[test]fn held_directory_prevents_rename_or_detects_replacement(){
+  let t=tempfile::tempdir().unwrap();let p=t.path().join("HMGAPI");fs::create_dir_all(p.join("updates")).unwrap();
+  let d=Destination::open(t.path()).unwrap();
+  if fs::rename(p.join("updates"),p.join("previous")).is_ok(){
+   fs::create_dir(p.join("updates")).unwrap();assert!(d.check().is_err());
+  }else{d.check().unwrap();}
+ }
+}

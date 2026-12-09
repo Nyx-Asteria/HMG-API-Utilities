@@ -152,6 +152,7 @@ pub(crate) struct TransferPreview{
  #[serde(skip)] stage_allowed:bool,
  #[serde(skip)] volume:Volume,
  #[serde(skip)] snapshot:String,
+ #[serde(skip)] destination:crate::destination::Destination,
 }
 // Snapshot includes all names, exact inspected package digests, and portable metadata.
 fn inventory_digest(root:&Path)->Result<Option<String>,String>{
@@ -175,6 +176,7 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
  let mut preview=tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
+  let destination=crate::destination::Destination::open(path)?;
   let raw_inventory=usb_inventory::read_exact(path);
   let metadata=match &raw_inventory{Ok(bytes)=>usb_inventory::status_from_bytes(bytes.as_deref()),Err(_)=>usb_inventory::read(path)};
   let (entries,warnings)=scan(path)?;
@@ -185,6 +187,7 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   }).collect();
   let current=select_volume(&id,&root)?;
   if !same_volume(&current,&volume){return Err("Volume changed during planning".into())}
+  destination.check()?;
   let mut result=plan(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",false);
   let selected:Vec<_>=resolved.iter().map(|r|r.review_package()).collect();
   let usb:Vec<_>=entries.iter().filter_map(|e|e.package.as_ref()).map(|c|crate::dependency_review::Package{
@@ -197,12 +200,13 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
   result.blockers.push("Preview only: signing, coexistence and write-safety gates not yet implemented".into());
   let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
   let inventory_digest=if stage_allowed{use sha2::{Sha256,Digest};raw_inventory?.map(|b|format!("{:x}",Sha256::digest(b)))}else{None};
-  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,inventory_digest,stage_allowed,volume:current,snapshot})
+  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,inventory_digest,stage_allowed,volume:current,snapshot,destination})
  }).await.map_err(|e|e.to_string())??;
  if verify_bytes.unwrap_or(false)&&preview.stage_allowed{
   let indices:Vec<_>=preview.plan.steps.iter().enumerate().filter(|(_,s)|s.action=="copy").map(|(i,_)|i).collect();
   if !indices.is_empty(){
    let batch=crate::staging::stage(&incoming,&preview.resolved,&indices).await?;
+   preview.destination.check()?;
    // Revalidate destination and inventory after network and local staging latency.
    let volume=preview.volume.clone();let snapshot=preview.snapshot.clone();let required=preview.plan.required_bytes;let expected_inventory=preview.inventory_digest.clone();
    let previous=tauri::async_runtime::spawn_blocking(move||{
@@ -219,8 +223,10 @@ pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceSt
    // Bind real reviewed artifacts to exact inventory and transaction intent.
    // The read-only preview validates the prepared transaction and discards it.
    preview.staged=batch.files.iter().map(|f|crate::staging::StagedSummary{id:f.summary.id.clone(),version:f.summary.version.clone(),sha256:f.summary.sha256.clone(),bytes:f.summary.bytes,publisher_digest_verified:f.summary.publisher_digest_verified}).collect();
+   preview.destination.check()?;
    let prepared=crate::prepared_install::bind(&preview.volume,&preview.snapshot,previous,&incoming,&preview.resolved,&preview.plan,batch)?;
    preview.prepared=Some(tauri::async_runtime::spawn_blocking(move||prepared.rehearse()).await.map_err(|e|e.to_string())??);
+   preview.destination.check()?;
    // Rehearsal uses private temporary storage only; no USB mutation.
   }
  }
