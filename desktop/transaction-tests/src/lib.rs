@@ -15,3 +15,6 @@ mod destination;
 
 #[path = "../../src-tauri/src/recovery_store.rs"]
 mod recovery_store;
+
+#[path = "../../src-tauri/src/owned_stage.rs"]
+mod owned_stage;

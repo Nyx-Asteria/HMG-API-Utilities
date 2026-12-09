@@ -59,6 +59,39 @@ impl HeldDirectory{
  }
  pub(crate) fn same_volume(&self,other:&Self)->bool{self.original.volume==other.original.volume}
 }
+
+#[cfg(target_os="linux")]
+fn create_child_native(parent:&HeldDirectory,name:&str)->Result<File,String>{
+ use std::{ffi::CString,os::fd::{AsRawFd,FromRawFd}};
+ let name=CString::new(name).map_err(|_|"NUL directory name")?;
+ let fd=parent.file.as_raw_fd();
+ if unsafe{libc::mkdirat(fd,name.as_ptr(),0o700)}!=0{return Err(std::io::Error::last_os_error().to_string())}
+ let child=unsafe{libc::openat(fd,name.as_ptr(),libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_RDONLY)};
+ if child<0{return Err(std::io::Error::last_os_error().to_string())}
+ let file=unsafe{File::from_raw_fd(child)};
+ parent.file.sync_all().map_err(|e|e.to_string())?;
+ Ok(file)
+}
+#[cfg(windows)]
+fn create_child_native(parent:&HeldDirectory,name:&str)->Result<File,String>{
+ crate::publication::create_relative_directory(parent,name)
+}
+#[cfg(not(any(target_os="linux",windows)))]
+fn create_child_native(_:&HeldDirectory,_:&str)->Result<File,String>{Err("Unsupported directory creation platform".into())}
+impl HeldDirectory{
+ pub(crate) fn create_child(&self,name:&str)->Result<Self,String>{
+  // Only fixed application-owned ASCII names; no supplied paths.
+  if name.is_empty()||name.len()>100||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){return Err("Unsafe transaction directory name".into())}
+  self.check()?;
+  if child(&self.path,name)?.is_some(){return Err("Transaction directory already exists; preserved".into())}
+  let file=create_child_native(self,name)?;
+  let original=identity(&file)?;
+  let held=Self{path:self.path.join(name),file,original};
+  if !self.same_volume(&held){return Err("New directory crosses filesystem boundary".into())}
+  self.check()?;held.check()?;Ok(held)
+ }
+}
+
 fn child(parent:&Path,name:&str)->Result<Option<PathBuf>,String>{
  let mut found=None;
  for entry in fs::read_dir(parent).map_err(|e|e.to_string())?{
@@ -76,6 +109,8 @@ fn child(parent:&Path,name:&str)->Result<Option<PathBuf>,String>{
 #[derive(Debug)]
 pub(crate) struct Destination{root:HeldDirectory,hmg:Option<HeldDirectory>,updates:Option<HeldDirectory>}
 impl Destination{
+ pub(crate) fn root(&self)->&HeldDirectory{&self.root}
+ pub(crate) fn updates(&self)->Option<&HeldDirectory>{self.updates.as_ref()}
  pub(crate) fn open(root:&Path)->Result<Self,String>{
   let root=HeldDirectory::open(root)?;
   let hmg=child(&root.path,"HMGAPI")?.map(|p|HeldDirectory::open(&p)).transpose()?;

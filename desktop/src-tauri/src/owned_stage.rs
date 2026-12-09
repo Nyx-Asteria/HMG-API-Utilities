@@ -1,0 +1,78 @@
+//! Transaction-owned staging directory, outside HMGAPI/updates.
+//! A marker links a directory to locally persisted intent. It is evidence,
+//! not authentication or permission to adopt an arbitrary final package.
+use crate::{destination::{Destination,HeldDirectory},publication,recovery_store::StoredTransaction};
+use sha2::{Digest,Sha256};
+use std::{fs,path::Path};
+const MARKER:&str="SPARK-Transaction";
+fn name(id:&str)->Result<String,String>{
+ if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Invalid transaction identifier".into())}
+ Ok(format!("SPARK-TXN-{id}"))
+}
+fn marker(id:&str)->Vec<u8>{format!("SPARK transaction v1\n{id}\n").into_bytes()}
+fn digest(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
+pub(crate) struct OwnedStage{held:HeldDirectory,id:String}
+impl OwnedStage{
+ #[cfg(any(target_os="linux",windows))]
+ pub(crate) fn create(destination:&Destination,stored:&StoredTransaction)->Result<Self,String>{
+  destination.check()?;
+  let held=destination.root().create_child(&name(&stored.id)?)?;
+  let bytes=marker(&stored.id);
+  publication::relative_create(&held,MARKER,&bytes,&digest(&bytes),&mut ||destination.check())?;
+  let stage=Self{held,id:stored.id.clone()};stage.check(destination)?;Ok(stage)
+ }
+ #[cfg(any(target_os="linux",windows))]
+ pub(crate) fn reopen(destination:&Destination,stored:&StoredTransaction)->Result<Self,String>{
+  destination.check()?;
+  let held=HeldDirectory::open(&destination.root().path().join(name(&stored.id)?))?;
+  let stage=Self{held,id:stored.id.clone()};stage.check(destination)?;Ok(stage)
+ }
+ #[cfg(any(target_os="linux",windows))]
+ pub(crate) fn check(&self,destination:&Destination)->Result<(),String>{
+  destination.check()?;self.held.check()?;
+  if !destination.root().same_volume(&self.held)||self.held.path()!=destination.root().path().join(name(&self.id)?){return Err("Transaction stage is on a different destination".into())}
+  let bytes=marker(&self.id);
+  publication::relative_verify(&self.held,MARKER,&digest(&bytes),bytes.len() as u64)
+ }
+ pub(crate) fn path(&self)->&Path{self.held.path()}
+ // Reject unknown stage entries before execution. Never clean them up.
+ pub(crate) fn review_entries(&self,stored:&StoredTransaction)->Result<(),String>{
+  if stored.id!=self.id{return Err("Wrong transaction stage".into())}
+  for entry in fs::read_dir(self.path()).map_err(|e|e.to_string())?{
+   let entry=entry.map_err(|e|e.to_string())?;
+   let n=entry.file_name();let n=n.to_str().ok_or("Non-Unicode stage entry")?;
+   let allowed=n==MARKER||n=="inventory.part"||(stored.payload.previous.is_some()&&n=="inventory.previous")||(0..stored.intent.entries.len()).any(|i|n==format!("package-{i:03}.part"));
+   if !allowed{return Err(format!("Unexpected stage entry {n}; preserved"))}
+   let m=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
+   if !m.is_file()||m.file_type().is_symlink(){return Err("Unexpected stage object; preserved".into())}
+   #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err("Unexpected stage reparse point".into())}}
+  }
+  Ok(())
+ }
+}
+#[cfg(all(test,any(target_os="linux",windows)))]
+mod tests{
+ use super::*;use crate::{transaction_journal::{IntentRecord,InventoryPayload,FileIntent},recovery_store};
+ fn fixture(dir:&Path)->StoredTransaction{
+  let p=InventoryPayload{previous:None,next:b"new".to_vec()};
+  let r=IntentRecord{schema_version:1,volume_id:"fixture".into(),root:"/fixture".into(),capacity:1024*1024,destination_snapshot:digest(b"snapshot"),entries:vec![FileIntent{filename:"a.zip".into(),sha256:digest(b"package"),bytes:7,package_id:"a".into(),version:"1".into(),locked:false}],previous_inventory_sha256:None,next_inventory_sha256:digest(&p.next)};
+  recovery_store::persist(dir,&r,&p,&mut |_|Ok(b"package".to_vec())).unwrap()
+ }
+ #[test]fn exclusive_creation_reopen_and_foreign_files(){
+  let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();
+  let stored=fixture(local.path());let d=Destination::open(t.path()).unwrap();
+  let stage=OwnedStage::create(&d,&stored).unwrap();stage.review_entries(&stored).unwrap();
+  assert!(OwnedStage::create(&d,&stored).is_err());
+  drop(stage);let stage=OwnedStage::reopen(&d,&stored).unwrap();
+  fs::write(stage.path().join("foreign"),b"keep").unwrap();
+  assert!(stage.review_entries(&stored).is_err());assert_eq!(fs::read(stage.path().join("foreign")).unwrap(),b"keep");
+  drop(stage);
+  fs::write(t.path().join(name(&stored.id).unwrap()).join(MARKER),b"wrong").unwrap();
+  assert!(OwnedStage::reopen(&d,&stored).is_err());
+ }
+ #[test]fn existing_unmarked_directory_is_never_adopted(){
+  let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();let stored=fixture(local.path());
+  fs::create_dir(t.path().join(name(&stored.id).unwrap())).unwrap();let d=Destination::open(t.path()).unwrap();
+  assert!(OwnedStage::create(&d,&stored).is_err());assert!(OwnedStage::reopen(&d,&stored).is_err());
+ }
+}

@@ -129,6 +129,9 @@ mod windows_relative{
   if status==0{Ok(())}else if status<0{Err(io::Error::from_raw_os_error(unsafe{RtlNtStatusToDosError(status)} as i32).to_string())}else{Err(format!("Unexpected native status {status:#x}"))}
  }
  pub(super) fn open(dir:&HeldDirectory,name:&str,create:bool,rename:bool)->Result<fs::File,String>{
+  open_kind(dir,name,create,rename,false)
+ }
+ pub(super) fn open_kind(dir:&HeldDirectory,name:&str,create:bool,rename:bool,directory:bool)->Result<fs::File,String>{
   leaf(name)?;
   let mut wide:Vec<u16>=name.encode_utf16().collect();
   let len=(wide.len()*2) as u16;
@@ -137,13 +140,14 @@ mod windows_relative{
   let mut status=IoStatus{status:0,information:0};let mut handle=std::ptr::null_mut();
   // SYNCHRONIZE and synchronous non-directory open; do not follow reparse
   // points. FILE_CREATE never replaces. Share read only, not write/delete.
-  let access=0x80000000|0x00100000|(if create{0x40000000}else{0})|(if rename{0x00010000}else{0});
-  let result=unsafe{NtCreateFile(&mut handle,access,&mut object,&mut status,std::ptr::null(),0x80,1,if create{2}else{1},0x00200000|0x40|0x20,std::ptr::null(),0)};
+  let access=0x80000000|0x00100000|(if create&&!directory{0x40000000}else{0})|(if rename{0x00010000}else{0});
+  let options=0x00200000|0x20|if directory{1}else{0x40};
+  let result=unsafe{NtCreateFile(&mut handle,access,&mut object,&mut status,std::ptr::null(),if directory{0x10}else{0x80},if directory{3}else{1},if create{2}else{1},options,std::ptr::null(),0)};
   nt_result(result)?;
   if handle.is_null(){return Err("Missing native file handle".into())}
   let file=unsafe{fs::File::from_raw_handle(handle)};
   let meta=file.metadata().map_err(|e|e.to_string())?;
-  if !meta.is_file()||meta.file_attributes()&0x400!=0{return Err("Not a regular transaction file".into())}
+  if (if directory{!meta.is_dir()}else{!meta.is_file()})||meta.file_attributes()&0x400!=0{return Err("Not a normal transaction object".into())}
   Ok(file)
  }
  pub(super) fn rename(file:&fs::File,to:&HeldDirectory,name:&str)->Result<(),String>{
@@ -168,6 +172,8 @@ mod windows_relative{
  }
 }
 #[cfg(windows)]
+pub(crate) fn create_relative_directory(dir:&crate::destination::HeldDirectory,name:&str)->Result<fs::File,String>{windows_relative::open_kind(dir,name,true,false,true)}
+#[cfg(windows)]
 fn relative_open(dir:&crate::destination::HeldDirectory,name:&str,create:bool)->Result<fs::File,String>{windows_relative::open(dir,name,create,false)}
 #[cfg(windows)]
 fn relative_sync(_dir:&crate::destination::HeldDirectory)->Result<(),String>{
@@ -179,7 +185,7 @@ fn relative_sync(_dir:&crate::destination::HeldDirectory)->Result<(),String>{
 fn relative_sync(dir:&crate::destination::HeldDirectory)->Result<(),String>{dir.file().sync_all().map_err(|e|e.to_string())}
 
 #[cfg(any(target_os="linux",windows))]
-fn relative_verify(dir:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64)->Result<(),String>{
+pub(crate) fn relative_verify(dir:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64)->Result<(),String>{
  let f=relative_open(dir,name,false)?;
  verify_open_file(&f,hash,size)
 }
@@ -192,7 +198,7 @@ fn verify_open_file(f:&fs::File,hash:&str,size:u64)->Result<(),String>{
  Ok(())
 }
 #[cfg(any(target_os="linux",windows))]
-fn relative_create(dir:&crate::destination::HeldDirectory,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+pub(crate) fn relative_create(dir:&crate::destination::HeldDirectory,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  leaf(name)?;
  if bytes.is_empty()||bytes.len() as u64>MAX||digest(bytes)!=hash{return Err("Staging bytes do not match reviewed digest".into())}
  guard()?;dir.check()?;vacant(dir.path(),name)?;

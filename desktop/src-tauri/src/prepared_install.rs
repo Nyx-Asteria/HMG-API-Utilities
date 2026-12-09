@@ -34,9 +34,8 @@ fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut imp
  let sandbox=tempfile::Builder::new().prefix("spark-rehearsal-").tempdir().map_err(|e|e.to_string())?;
  let local=sandbox.path().join("journal");
  let root=sandbox.path().join("destination");
- let stage=root.join("transaction");
  let updates=root.join("HMGAPI").join("updates");
- for dir in [&local,&stage,&updates]{fs::create_dir_all(dir).map_err(|e|e.to_string())?;}
+ for dir in [&local,&updates]{fs::create_dir_all(dir).map_err(|e|e.to_string())?;}
  if let Some(previous)=&payload.previous{
   let mut file=fs::OpenOptions::new().create_new(true).write(true).open(root.join(usb_inventory::FILENAME)).map_err(|e|e.to_string())?;
   file.write_all(previous).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
@@ -44,13 +43,12 @@ fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut imp
  let mut r=intent.clone();
  r.volume_id="local-rehearsal".into();r.root=root.to_string_lossy().into_owned();
  r.destination_snapshot=digest(b"local-rehearsal");
- let id=transaction_journal::persist_with_inventory(&local,&r,payload)?;
- let expected=root.canonicalize().map_err(|e|e.to_string())?;
- let mut guard=||{
-  if root.canonicalize().map_err(|e|e.to_string())?!=expected{return Err("Local rehearsal root changed".into())}
-  Ok(())
- };
- let result=install_transaction::execute(&local,&id,&root,&stage,&updates,&mut guard,&usb_inventory::validate_transaction_inventory,reader,&AtomicBool::new(false),&mut |_|{})?;
+ let stored=crate::recovery_store::persist(&local,&r,payload,reader)?;
+ let destination=crate::destination::Destination::open(&root)?;
+ let stage=crate::owned_stage::OwnedStage::create(&destination,&stored)?;
+ stage.review_entries(&stored)?;
+ let mut guard=||stage.check(&destination);
+ let result=install_transaction::execute(&local,&stored.id,&root,stage.path(),&updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),&AtomicBool::new(false),&mut |_|{})?;
  if result!=Outcome::Complete||usb_inventory::read_exact(&root)?.as_deref()!=Some(payload.next.as_slice()){return Err("Local transaction rehearsal incomplete".into())}
  Ok(())
 }

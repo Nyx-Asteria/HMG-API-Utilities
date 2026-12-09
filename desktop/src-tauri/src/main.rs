@@ -19,6 +19,7 @@ mod install_transaction;
 mod prepared_install;
 mod destination;
 mod recovery_store;
+mod owned_stage;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
