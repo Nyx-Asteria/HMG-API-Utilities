@@ -106,18 +106,92 @@ fn relative_rename(from:&crate::destination::HeldDirectory,old:&str,to:&crate::d
  let r=unsafe{libc::renameat2(from.file().as_raw_fd(),a.as_ptr(),to.file().as_raw_fd(),b.as_ptr(),libc::RENAME_NOREPLACE)};
  if r==0{Ok(())}else{Err(io::Error::last_os_error().to_string())}
 }
-// Windows publication remains on the existing no-replace adapter until
-// a native root-relative create/open and rename implementation is validated.
+// Native root-relative file handles: no path fallback for writes.
+#[cfg(windows)]
+mod windows_relative{
+ use super::*;
+ use crate::destination::HeldDirectory;
+ use std::{ffi::c_void,os::windows::{io::{AsRawHandle,FromRawHandle},fs::MetadataExt}};
+ type Handle=*mut c_void;
+ #[repr(C)]
+ struct UnicodeString{length:u16,maximum_length:u16,buffer:*mut u16}
+ #[repr(C)]
+ struct ObjectAttributes{length:u32,root:Handle,name:*mut UnicodeString,attributes:u32,security:*mut c_void,qos:*mut c_void}
+ #[repr(C)]
+ struct IoStatus{status:usize,information:usize}
+ #[link(name="ntdll")]
+ extern "system"{
+  fn NtCreateFile(handle:*mut Handle,access:u32,attributes:*mut ObjectAttributes,status:*mut IoStatus,allocation:*const i64,file_attributes:u32,share:u32,disposition:u32,options:u32,ea:*const c_void,ea_length:u32)->i32;
+  fn RtlNtStatusToDosError(status:i32)->u32;
+  fn NtSetInformationFile(handle:Handle,status:*mut IoStatus,information:*mut c_void,length:u32,class:u32)->i32;
+ }
+ fn nt_result(status:i32)->Result<(),String>{
+  if status==0{Ok(())}else if status<0{Err(io::Error::from_raw_os_error(unsafe{RtlNtStatusToDosError(status)} as i32).to_string())}else{Err(format!("Unexpected native status {status:#x}"))}
+ }
+ pub(super) fn open(dir:&HeldDirectory,name:&str,create:bool,rename:bool)->Result<fs::File,String>{
+  leaf(name)?;
+  let mut wide:Vec<u16>=name.encode_utf16().collect();
+  let len=(wide.len()*2) as u16;
+  let mut unicode=UnicodeString{length:len,maximum_length:len,buffer:wide.as_mut_ptr()};
+  let mut object=ObjectAttributes{length:std::mem::size_of::<ObjectAttributes>() as u32,root:dir.file().as_raw_handle(),name:&mut unicode,attributes:0x40,security:std::ptr::null_mut(),qos:std::ptr::null_mut()};
+  let mut status=IoStatus{status:0,information:0};let mut handle=std::ptr::null_mut();
+  // SYNCHRONIZE and synchronous non-directory open; do not follow reparse
+  // points. FILE_CREATE never replaces. Share read only, not write/delete.
+  let access=0x80000000|0x00100000|(if create{0x40000000}else{0})|(if rename{0x00010000}else{0});
+  let result=unsafe{NtCreateFile(&mut handle,access,&mut object,&mut status,std::ptr::null(),0x80,1,if create{2}else{1},0x00200000|0x40|0x20,std::ptr::null(),0)};
+  nt_result(result)?;
+  if handle.is_null(){return Err("Missing native file handle".into())}
+  let file=unsafe{fs::File::from_raw_handle(handle)};
+  let meta=file.metadata().map_err(|e|e.to_string())?;
+  if !meta.is_file()||meta.file_attributes()&0x400!=0{return Err("Not a regular transaction file".into())}
+  Ok(file)
+ }
+ pub(super) fn rename(file:&fs::File,to:&HeldDirectory,name:&str)->Result<(),String>{
+  leaf(name)?;
+  // FILE_RENAME_INFORMATION: ReplaceIfExists=false, held root handle,
+  // length in bytes, trailing UTF-16 filename. Respect ABI alignment.
+  #[repr(C)]
+  struct Header{replace:u8,root:Handle,length:u32,name:[u16;1]}
+  let wide:Vec<u16>=name.encode_utf16().collect();
+  let offset=std::mem::offset_of!(Header,name);
+  let len=offset+wide.len()*2;
+  let mut buffer=vec![0usize;(len.max(std::mem::size_of::<Header>())+std::mem::size_of::<usize>()-1)/std::mem::size_of::<usize>()];
+  let ptr=buffer.as_mut_ptr().cast::<Header>();
+  unsafe{
+   std::ptr::addr_of_mut!((*ptr).replace).write(0);
+   std::ptr::addr_of_mut!((*ptr).root).write(to.file().as_raw_handle());
+   std::ptr::addr_of_mut!((*ptr).length).write((wide.len()*2) as u32);
+   std::ptr::copy_nonoverlapping(wide.as_ptr(),buffer.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>(),wide.len());
+  }
+  let mut status=IoStatus{status:0,information:0};
+  nt_result(unsafe{NtSetInformationFile(file.as_raw_handle(),&mut status,buffer.as_mut_ptr().cast(),len as u32,10)})
+ }
+}
+#[cfg(windows)]
+fn relative_open(dir:&crate::destination::HeldDirectory,name:&str,create:bool)->Result<fs::File,String>{windows_relative::open(dir,name,create,false)}
+#[cfg(windows)]
+fn relative_sync(_dir:&crate::destination::HeldDirectory)->Result<(),String>{
+ // File sync is performed during staging. Windows directory flush
+ // durability is not asserted.
+ Ok(())
+}
 #[cfg(target_os="linux")]
+fn relative_sync(dir:&crate::destination::HeldDirectory)->Result<(),String>{dir.file().sync_all().map_err(|e|e.to_string())}
+
+#[cfg(any(target_os="linux",windows))]
 fn relative_verify(dir:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64)->Result<(),String>{
  let f=relative_open(dir,name,false)?;
+ verify_open_file(&f,hash,size)
+}
+#[cfg(any(target_os="linux",windows))]
+fn verify_open_file(f:&fs::File,hash:&str,size:u64)->Result<(),String>{
  if f.metadata().map_err(|e|e.to_string())?.len()!=size{return Err("Relative file size mismatch".into())}
  let mut reader=f.take(size.saturating_add(1));let mut h=Sha256::new();let mut total=0u64;let mut buf=[0u8;65536];
  loop{let n=reader.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break}total+=n as u64;h.update(&buf[..n]);}
  if total!=size||format!("{:x}",h.finalize())!=hash{return Err("Relative file hash mismatch".into())}
  Ok(())
 }
-#[cfg(target_os="linux")]
+#[cfg(any(target_os="linux",windows))]
 fn relative_create(dir:&crate::destination::HeldDirectory,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  leaf(name)?;
  if bytes.is_empty()||bytes.len() as u64>MAX||digest(bytes)!=hash{return Err("Staging bytes do not match reviewed digest".into())}
@@ -125,27 +199,39 @@ fn relative_create(dir:&crate::destination::HeldDirectory,name:&str,bytes:&[u8],
  let mut f=relative_open(dir,name,true)?;
  f.write_all(bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;drop(f);
  guard()?;dir.check()?;relative_verify(dir,name,hash,bytes.len() as u64)?;
- dir.file().sync_all().map_err(|e|e.to_string())
+ relative_sync(dir)
 }
-#[cfg(target_os="linux")]
+#[cfg(any(target_os="linux",windows))]
 fn relative_publish(stage:&crate::destination::HeldDirectory,part:&str,target:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  leaf(part)?;leaf(name)?;
  guard()?;stage.check()?;target.check()?;vacant(target.path(),name)?;
- relative_verify(stage,part,hash,size)?;
- guard()?;stage.check()?;target.check()?;
- relative_rename(stage,part,target,name)?;
+ if !stage.same_volume(target){return Err("Cross-volume publication refused".into())}
+ #[cfg(target_os="linux")]
+ {
+  relative_verify(stage,part,hash,size)?;
+  guard()?;stage.check()?;target.check()?;
+  relative_rename(stage,part,target,name)?;
+ }
+ #[cfg(windows)]
+ {
+  let file=windows_relative::open(stage,part,false,true)?;
+  verify_open_file(&file,hash,size)?;
+  guard()?;stage.check()?;target.check()?;
+  windows_relative::rename(&file,target,name)?;
+  drop(file);
+ }
  guard()?;stage.check()?;target.check()?;
  relative_verify(target,name,hash,size)?;
- stage.file().sync_all().and_then(|_|target.file().sync_all()).map_err(|e|e.to_string())
+ relative_sync(stage)?;relative_sync(target)
 }
 
 fn create_verified(dir:&Path,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  if bytes.is_empty()||bytes.len() as u64>MAX||digest(bytes)!=hash{return Err("Staging bytes do not match reviewed digest".into())}
- #[cfg(target_os="linux")]{
+ #[cfg(any(target_os="linux",windows))]{
   let held=crate::destination::HeldDirectory::open(dir)?;
   return relative_create(&held,name,bytes,hash,guard)
  }
- #[cfg(not(target_os="linux"))]{
+ #[cfg(not(any(target_os="linux",windows)))]{
  guard()?;vacant(dir,name)?;
  let path=dir.join(name);
  let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(|e|e.to_string())?;
@@ -157,12 +243,12 @@ fn create_verified(dir:&Path,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnM
  }
 }
 fn publish_verified(stage:&Path,part:&str,target:&Path,name:&str,hash:&str,size:u64,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
- #[cfg(target_os="linux")]{
+ #[cfg(any(target_os="linux",windows))]{
   let source=crate::destination::HeldDirectory::open(stage)?;
   let destination=crate::destination::HeldDirectory::open(target)?;
   return relative_publish(&source,part,&destination,name,hash,size,guard)
  }
- #[cfg(not(target_os="linux"))]{
+ #[cfg(not(any(target_os="linux",windows)))]{
  guard()?;directory(stage)?;vacant(target,name)?;
  let src=stage.join(part);let dst=target.join(name);
  if observe(&src,hash,size)!=Observed::Exact{return Err("Staged bytes not exact; preserve for review".into())}
@@ -260,13 +346,13 @@ pub(crate) fn commit_inventory(record:&IntentRecord,payload:&InventoryPayload,st
   if inventory_path(root)?.as_ref()!=Some(path)||observe(path,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory changed before backup".into())}
   vacant(stage,"inventory.previous")?;
   guard()?;
-  #[cfg(target_os="linux")]{
+  #[cfg(any(target_os="linux",windows))]{
    let source=crate::destination::HeldDirectory::open(root)?;
    let target=crate::destination::HeldDirectory::open(stage)?;
    let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid inventory filename")?;
    relative_publish(&source,name,&target,"inventory.previous",record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64,guard)?;
   }
-  #[cfg(not(target_os="linux"))]
+  #[cfg(not(any(target_os="linux",windows)))]
   rename_no_replace(path,&backup).map_err(|e|format!("Inventory backup failed: {e}"))?;
   guard()?;
   if observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory backup readback failed; recovery required".into())}
@@ -377,5 +463,29 @@ mod relative_tests{
   let t=tempfile::tempdir().unwrap();let dir=HeldDirectory::open(t.path()).unwrap();
   fs::write(t.path().join("a"),b"new").unwrap();fs::write(t.path().join("b"),b"old").unwrap();
   assert!(relative_rename(&dir,"a",&dir,"b").is_err());assert_eq!(fs::read(t.path().join("b")).unwrap(),b"old");assert_eq!(fs::read(t.path().join("a")).unwrap(),b"new");
+ }
+}
+
+#[cfg(all(test,windows))]
+mod windows_relative_tests{
+ use super::*;use crate::destination::HeldDirectory;
+ #[test]fn native_relative_create_and_no_clobber(){
+  let t=tempfile::tempdir().unwrap();let a=t.path().join("stage");let b=t.path().join("updates");
+  fs::create_dir(&a).unwrap();fs::create_dir(&b).unwrap();
+  let source=HeldDirectory::open(&a).unwrap();let target=HeldDirectory::open(&b).unwrap();
+  let bytes=b"verified";let hash=digest(bytes);
+  relative_create(&source,"x.part",bytes,&hash,&mut ||Ok(())).unwrap();
+  assert!(relative_create(&source,"x.part",bytes,&hash,&mut ||Ok(())).is_err());
+  fs::write(b.join("x.zip"),b"foreign").unwrap();
+  let file=windows_relative::open(&source,"x.part",false,true).unwrap();
+  assert!(windows_relative::rename(&file,&target,"x.zip").is_err());drop(file);
+  assert_eq!(fs::read(b.join("x.zip")).unwrap(),b"foreign");
+  relative_publish(&source,"x.part",&target,"y.zip",&hash,bytes.len() as u64,&mut ||Ok(())).unwrap();
+  assert_eq!(fs::read(b.join("y.zip")).unwrap(),bytes);assert!(!a.join("x.part").exists());
+ }
+ #[test]fn rejects_nonleaf_and_directory(){
+  let t=tempfile::tempdir().unwrap();let dir=HeldDirectory::open(t.path()).unwrap();
+  fs::create_dir(t.path().join("folder")).unwrap();
+  assert!(relative_open(&dir,"folder",false).is_err());assert!(relative_open(&dir,"../outside",true).is_err());
  }
 }
