@@ -303,7 +303,7 @@ pub(crate) fn execute_fresh(
 #[derive(Clone,Serialize)]
 pub(crate) struct InstallReview{
  recovery_id:String,volume:Volume,packages:Vec<crate::transaction_journal::FileIntent>,
- required_bytes:u64,warnings:Vec<String>
+ required_bytes:u64,warnings:Vec<String>,resume:bool
 }
 // Read-only review of persisted exact bytes. No destination paths from
 // the intent are used for selection. A review is not an execution permit.
@@ -331,7 +331,7 @@ pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::r
    let now=select_volume(&id,&root)?;
    if !same_volume(&volume,&now)||now.free<required_bytes{return Err("USB changed or insufficient space".into())}
    destination.check()?;
-   Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:intent.entries.clone(),required_bytes,warnings:vec![
+   Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:intent.entries.clone(),required_bytes,resume:false,warnings:vec![
     "Publisher signatures and head-unit compatibility have not been independently verified.".into(),
     "Add-only installation: existing files are preserved; interrupted transfers may require recovery.".into()
    ]})
@@ -364,15 +364,16 @@ impl InstallSession{
   if s.status.running{return Err("Installation already running".into())}
   s.review=Some(review);Ok(())
  }
- fn start(&self,id:&str,root:&str,recovery_id:&str)->Result<std::sync::Arc<std::sync::atomic::AtomicBool>,String>{
+ fn start(&self,id:&str,root:&str,recovery_id:&str)->Result<(std::sync::Arc<std::sync::atomic::AtomicBool>,bool),String>{
   let mut s=self.0.lock().map_err(|_|"Installation session unavailable")?;
   if s.status.running{return Err("Installation already running".into())}
   let r=s.review.as_ref().ok_or("Review this installation before confirming")?;
   if r.volume.id!=id||r.volume.root!=root||r.recovery_id!=recovery_id{return Err("Installation differs from reviewed transaction".into())}
+  let resume=r.resume;
   s.review=None;
   let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
   s.cancel=Some(cancel.clone());s.status=InstallStatus{running:true,phase:"Revalidating USB destination".into(),recovery_id:Some(recovery_id.into()),..Default::default()};
-  Ok(cancel)
+  Ok((cancel,resume))
  }
  fn update(&self,event:crate::install_transaction::Progress){
   use crate::install_transaction::Progress::*;
@@ -409,13 +410,103 @@ pub async fn execute_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::
  if !usb_execution_enabled(){return Err("Experimental USB writing is disabled".into())}
  if !confirmed{return Err("Explicit installation confirmation required".into())}
  let recovery=recovery.inner().clone();let session=session.inner().clone();
- let cancel=session.start(&id,&root,&recovery_id)?;
+ let (cancel,resume)=session.start(&id,&root,&recovery_id)?;
  let worker=session.clone();
- let result=tauri::async_runtime::spawn_blocking(move||execute_fresh(&recovery,&id,&root,&recovery_id,&cancel,&mut |p|worker.update(p))).await;
+ let result=tauri::async_runtime::spawn_blocking(move||{
+  if resume{execute_resume(&recovery,&id,&root,&recovery_id,&cancel,&mut |p|worker.update(p))}
+  else{execute_fresh(&recovery,&id,&root,&recovery_id,&cancel,&mut |p|worker.update(p))}
+ }).await;
  match result{
   Ok(Ok(crate::install_transaction::Outcome::Complete))=>{session.finish("Verified complete");Ok("complete".into())},
   Ok(Ok(crate::install_transaction::Outcome::Paused))=>{session.finish("Paused");Ok("paused".into())},
   Ok(Err(e))=>{session.finish("Review required");Err(e)},
   Err(e)=>{session.finish("Review required");Err(e.to_string())}
  }
+}
+
+
+// Read-only recovery classification. A stage marker alone is not proof:
+// reconstruct the original snapshot excluding ONLY verified transaction
+// finals, and compare exact previous inventory from the local journal.
+fn review_resume(volume:&Volume,destination:&crate::destination::Destination,stored:&crate::recovery_store::StoredTransaction,stage:&crate::owned_stage::OwnedStage)->Result<(crate::transaction::Recovery,u64),String>{
+ use crate::{transaction::{Recovery,Next},install_transaction};
+ let intent=&stored.intent;
+ if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Recovery belongs to a different USB volume".into())}
+ usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
+ stage.check(destination)?;stage.review_entries(stored)?;
+ let root=destination.root().path();let updates=destination.updates().ok_or("Recovery updates directory missing")?;
+ let state=install_transaction::inspect(intent,&stored.payload,root,stage.path(),updates.path())?;
+ let (entries,warnings)=scan(root)?;
+ // The initial snapshot may have represented a missing HMGAPI/updates
+ // directory. The only permitted normalization is the two known empty
+ // layout warnings, never arbitrary warning removal.
+ let mut baseline=entries;
+ baseline.retain(|row|!intent.entries.iter().any(|x|row.filename==x.filename&&row.package.as_ref().is_some_and(|p|p.sha256==x.sha256&&p.id==x.package_id&&p.version==x.version&&row.bytes==x.bytes)));
+ let metadata=usb_inventory::status_from_bytes(stored.payload.previous.as_deref());
+ let mut matches=destination_snapshot(&baseline,&warnings,&metadata)?==intent.destination_snapshot;
+ if baseline.is_empty()&&warnings.is_empty(){
+  for warning in ["HMGAPI directory not present; no files created.","updates directory not present; no files created."]{
+   matches|=destination_snapshot(&baseline,&[warning.into()],&metadata)?==intent.destination_snapshot;
+  }
+ }
+ if !matches{return Err("Unrelated USB contents changed since preparation; preserve for review".into())}
+ let required=match &state{
+  Recovery::Pending(actions)=>actions.iter().zip(&intent.entries).filter(|(a,_)|**a==Next::Stage).try_fold(2*1024*1024u64,|a,(_,e)|a.checked_add(e.bytes)).ok_or("Recovery size overflow")?,
+  Recovery::PackagesVerifiedMetadataPending=>2*1024*1024,
+  Recovery::Complete=>0,
+  _=>return Err("Ambiguous or damaged transaction; no files changed".into())
+ };
+ stage.check(destination)?;Ok((state,required))
+}
+#[derive(Serialize)]
+pub(crate) struct RecoveryCandidate{recovery_id:String,status:String}
+#[tauri::command]
+pub async fn list_usb_recovery(id:String,root:String,recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>)->Result<Vec<RecoveryCandidate>,String>{
+ let recovery=recovery.inner().clone();
+ tauri::async_runtime::spawn_blocking(move||{
+  let volume=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&volume.root))?;
+  let mut rows=Vec::new();
+  for entry in fs::read_dir(d.root().path()).map_err(|e|e.to_string())?{
+   let entry=entry.map_err(|e|e.to_string())?;let name=entry.file_name();
+   let Some(rid)=name.to_str().and_then(|n|n.strip_prefix("SPARK-TXN-"))else{continue};
+   if rid.len()!=64||!rid.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){continue}
+   if rows.len()>=64{return Err("Too many transaction directories; manual review required".into())}
+   let result=recovery.with_stored(d.root(),rid,|_,stored|{
+    let stage=crate::owned_stage::OwnedStage::reopen(&d,stored)?;
+    let (state,_)=review_resume(&volume,&d,stored,&stage)?;
+    Ok(if state==crate::transaction::Recovery::Complete{"Verified complete"}else{"Ready for recovery"})
+   });
+   rows.push(RecoveryCandidate{recovery_id:rid.into(),status:result.map(str::to_owned).unwrap_or_else(|e|format!("Review required: {e}"))});
+  }
+  d.check()?;Ok(rows)
+ }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn review_usb_recovery(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,recovery_id:String)->Result<InstallReview,String>{
+ let recovery=recovery.inner().clone();let session=session.inner().clone();
+ tauri::async_runtime::spawn_blocking(move||{
+  let volume=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&volume.root))?;
+  let review=recovery.with_stored(d.root(),&recovery_id,|_,stored|{
+   let stage=crate::owned_stage::OwnedStage::reopen(&d,stored)?;
+   let (state,required_bytes)=review_resume(&volume,&d,stored,&stage)?;
+   if state==crate::transaction::Recovery::Complete{return Err("Transaction already verified complete".into())}
+   let now=select_volume(&id,&root)?;
+   if !same_volume(&volume,&now)||now.free<required_bytes{return Err("USB changed or insufficient recovery space".into())}
+   Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:stored.intent.entries.clone(),required_bytes,resume:true,warnings:vec!["Resume only the exact reviewed transaction. Already published packages are verified; unknown files are preserved.".into(),"Publisher signatures and head-unit compatibility are not independently verified.".into()]})
+  })?;
+  session.remember(review.clone())?;Ok(review)
+ }).await.map_err(|e|e.to_string())?
+}
+fn execute_resume(recovery:&crate::recovery_store::AppRecovery,id:&str,root:&str,recovery_id:&str,canceled:&std::sync::atomic::AtomicBool,progress:&mut impl FnMut(crate::install_transaction::Progress))->Result<crate::install_transaction::Outcome,String>{
+ use crate::{destination::Destination,owned_stage::OwnedStage,install_transaction};
+ let volume=select_volume(id,root)?;let d=Destination::open(Path::new(&volume.root))?;
+ recovery.with_stored(d.root(),recovery_id,|local,stored|{
+  let stage=OwnedStage::reopen(&d,stored)?;
+  let (_,required)=review_resume(&volume,&d,stored,&stage)?;
+  let now=select_volume(id,root)?;
+  if !same_volume(&volume,&now)||now.free<required{return Err("USB changed or insufficient recovery space".into())}
+  let updates=d.updates().ok_or("Recovery updates directory missing")?;
+  let mut guard=||{stage.check(&d)?;stage.review_entries(stored)};
+  install_transaction::execute_held(local,&stored.id,d.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)
+ })
 }

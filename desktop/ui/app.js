@@ -601,7 +601,18 @@ async function prepareInstall(items){
    const result=await runUsbInstall(v,review.recovery_id);
    hideInstallProgress();
    if(result==="complete"){report("USB installation verified");await installResult("Installation complete","Package ZIPs and inventory were verified on "+(v.label||v.root)+".",technical);}
-   else{report("Installation paused");await installResult("Installation paused","Some packages may already be published. Keep this recovery ID for review: "+review.recovery_id);}
+   else{
+    report("Installation paused");
+    await installResult("Installation paused","Some packages may already be published. Recovery ID: "+review.recovery_id);
+    if(await confirmAction("Resume installation?","Review the interrupted transaction before continuing. Existing verified packages will not be overwritten.","Review recovery")){
+     const resumed=await invoke("review_usb_recovery",{id:v.id,root:v.root,recoveryId:review.recovery_id});
+     if(await confirmUsbInstall(resumed)){
+      const outcome=await runUsbInstall(v,resumed.recovery_id);
+      hideInstallProgress();report(outcome==="complete"?"USB installation verified":"Installation paused");
+      await installResult(outcome==="complete"?"Installation complete":"Installation paused",outcome==="complete"?"Package ZIPs and inventory verified.":"Recovery ID: "+resumed.recovery_id);
+     }
+    }
+   }
    return;
   }
   // Ordinary preview deliberately never executes a transfer.
@@ -756,14 +767,14 @@ async function previewUSB(requests){
 function confirmUsbInstall(review){
  return new Promise(resolve=>{
   const d=el("dialog");d.className="spark-confirm source-import-review";
-  d.append(el("h2","Install packages to USB"),el("p",(review.volume.label||"USB")+" · "+review.volume.root+" · "+review.required_bytes.toLocaleString()+" bytes required"));
+  d.append(el("h2",review.resume?"Resume USB installation":"Install packages to USB"),el("p",(review.volume.label||"USB")+" · "+review.volume.root+" · "+review.required_bytes.toLocaleString()+" bytes required"));
   const list=el("div");list.className="manifest-import-list";
   for(const p of review.packages)list.append(el("p",p.packageId+" · "+p.version+" · "+p.filename+(p.locked?" · Locked":"")));
   d.append(list);
   for(const warning of review.warnings)d.append(el("p",warning));
   d.append(el("p","Experimental write test. Use a disposable or backed-up USB drive."));
   const actions=el("div");actions.className="actions confirm-actions";
-  const cancel=el("button","Cancel"),ok=el("button","Install to USB");ok.className="primary-action";
+  const cancel=el("button","Cancel"),ok=el("button",review.resume?"Resume installation":"Install to USB");ok.className="primary-action";
   cancel.onclick=()=>d.close("cancel");ok.onclick=()=>d.close("accept");
   actions.append(cancel,ok);d.append(actions);document.body.append(d);
   d.addEventListener("close",()=>{const accepted=d.returnValue==="accept";d.remove();resolve(accepted);},{once:true});

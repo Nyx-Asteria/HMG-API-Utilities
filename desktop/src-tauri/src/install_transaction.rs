@@ -57,7 +57,7 @@ fn inventory_state(r:&IntentRecord,p:&InventoryPayload,root:&Path,stage:&Path,al
 }
 // Read all planned destinations before any mutation, including inventory.
 // Unknown unrelated files are never removed by this engine.
-fn inspect(r:&IntentRecord,p:&InventoryPayload,root:&Path,stage:&Path,updates:&Path)->Result<Recovery,String>{
+pub(crate) fn inspect(r:&IntentRecord,p:&InventoryPayload,root:&Path,stage:&Path,updates:&Path)->Result<Recovery,String>{
  paths(root,stage,updates)?;
  let j=r.model();let mut observed=Vec::new();
  for (i,e) in j.entries.iter().enumerate(){
