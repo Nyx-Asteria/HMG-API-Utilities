@@ -65,11 +65,45 @@ fn standalone(bytes:&[u8],path:&str)->Result<Option<Candidate>,String>{
     }
     Ok(Some(Candidate{path:path.into(),id:meta.id,name:meta.name,version:meta.version,hmgapi:meta.hmgapi,sha256:format!("{:x}",Sha256::digest(bytes)),bytes:bytes.len(),authors:meta.authors,requires:meta.requires,conflicts:meta.conflicts}))
 }
+// Official framework release layout (Open-HMG v1.1.0 tools/mkrelease.sh).
+// Structural and manifest-file digest checks are not ECDSA authentication.
+pub(crate) fn framework_update(bytes:&[u8])->Result<Option<Candidate>,String>{
+    if bytes.len() as u64>crate::limits::PACKAGE{return Err("Framework update exceeds package size limit".into())}
+    let mut z=ZipArchive::new(Cursor::new(bytes)).map_err(|e|e.to_string())?;
+    let files=inventory(&mut z)?;
+    let versions:Vec<_>=files.iter().filter(|p|p.as_str()=="VERSION"||p.split('/').count()==2&&p.ends_with("/VERSION")).collect();
+    if versions.len()!=1{return Ok(None)}
+    let version_path=versions[0];
+    let prefix=version_path.strip_suffix("VERSION").unwrap_or("");
+    let install=format!("{prefix}install.sh");let manifest=format!("{prefix}META-HMGAPI/manifest.json");let signature=format!("{prefix}META-HMGAPI/signature");
+    if ![&install,&manifest,&signature].iter().all(|p|files.contains(*p)){return Ok(None)}
+    if files.iter().any(|p|!p.starts_with(prefix)||p==&format!("{prefix}mod.json")){return Err("Mixed framework archive layout".into())}
+    let version=String::from_utf8(read_member(&mut z,version_path,1024)?).map_err(|e|e.to_string())?.trim().to_owned();
+    if version.is_empty()||version.len()>256||version.chars().any(char::is_control){return Err("Invalid framework VERSION".into())}
+    if !prefix.is_empty()&&prefix!=format!("hmgapi-{version}/"){return Err("Framework folder differs from VERSION".into())}
+    let meta:serde_json::Value=serde_json::from_slice(&read_member(&mut z,&manifest,MAX_METADATA)?).map_err(|e|e.to_string())?;
+    if meta["format"].as_u64()!=Some(1)||meta["id"].as_str()!=Some("hmgapi")||meta["version"].as_str()!=Some(version.as_str())||meta["uuid"].as_str()!=Some("7c8adfcb-bf60-88ac-9389-62e9d43728e1")||meta["key"].as_str().is_none_or(str::is_empty){return Err("Unexpected framework signing metadata".into())}
+    if read_member(&mut z,&signature,MAX_METADATA)?.is_empty(){return Err("Missing framework signature bytes".into())}
+    let hashes=meta["files"].as_object().ok_or("Missing framework file manifest")?;
+    let mut count=0;let mut remaining=MAX_TOTAL;let mut buf=[0u8;65536];
+    for name in &files{
+        if name==&manifest||name==&signature{continue}
+        let relative=name.strip_prefix(prefix).ok_or("Unexpected framework member")?;
+        let expected=hashes.get(relative).and_then(|v|v.as_str()).ok_or("Unlisted framework file")?;
+        let mut member=z.by_name(name).map_err(|e|e.to_string())?;let declared=member.size();let mut actual=0u64;let mut hash=Sha256::new();
+        loop{let n=member.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break}actual=actual.checked_add(n as u64).ok_or("Expanded size overflow")?;remaining=remaining.checked_sub(n as u64).ok_or("Expanded framework exceeds limit")?;if actual>declared{return Err("Framework member exceeds declared size".into())}hash.update(&buf[..n]);}
+        if actual!=declared||format!("{:x}",hash.finalize())!=expected{return Err("Framework file digest mismatch".into())}
+        count+=1;
+    }
+    if count!=hashes.len(){return Err("Missing framework manifest files".into())}
+    Ok(Some(Candidate{path:"(archive root)".into(),id:"hmgapi".into(),name:"HMG-API".into(),version,hmgapi:"*".into(),sha256:format!("{:x}",Sha256::digest(bytes)),bytes:bytes.len(),authors:vec!["Open-HMG".into()],requires:vec![],conflicts:vec![]}))
+}
 fn wrapper_path(name:&str)->bool{
     let p:Vec<_>=name.split('/').collect();
     (p.len()==3&&p[0].eq_ignore_ascii_case("HMGAPI")&&p[1].eq_ignore_ascii_case("updates")&&p[2].to_ascii_lowercase().ends_with(".zip")) || (p.len()==4&&p[0].eq_ignore_ascii_case("hmg-api")&&p[1].eq_ignore_ascii_case("app")&&p[2].eq_ignore_ascii_case("updates")&&p[3].to_ascii_lowercase().ends_with(".zip"))
 }
 pub(crate) fn inspect(bytes:&[u8])->Result<Inspection,String>{
+    if let Some(c)=framework_update(bytes)?{return Ok(Inspection{format:"framework update candidate".into(),candidates:vec![c],warnings:vec!["Structural recognition only; publisher signature and compatibility not verified.".into()]})}
     inspect_selected(bytes,None)
 }
 pub(crate) fn inspect_selected(bytes:&[u8],declared:Option<&[String]>)->Result<Inspection,String>{

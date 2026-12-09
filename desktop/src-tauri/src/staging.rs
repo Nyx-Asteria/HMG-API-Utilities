@@ -74,7 +74,9 @@ pub(crate) async fn stage(incoming:&[Incoming],resolved:&[ResolvedTransfer],indi
   if hash!=r.asset_sha256{return Err("Release archive changed since inspection; refresh and review again".into())}
   for index in group{
    let i=&incoming[index];let r=&resolved[index];
-   let (package,c)=archive::exact_package_bytes(&bytes,r.member.as_deref())?;
+   let (package,c)=if r.repository=="open-hmg/hmg-api"&&r.id=="hmgapi"&&r.member.is_none()&&r.asset.starts_with("hmgapi-")&&r.asset.ends_with("-update.zip"){
+    let c=archive::framework_update(&bytes)?.ok_or("Not a recognized framework update")?;(bytes.clone(),c)
+   }else{archive::exact_package_bytes(&bytes,r.member.as_deref())?};
    check_identity(&c,i,r)?;
    let path=write_exact(dir.path(),index,&package,&i.sha256)?;
    files.push(StagedFile{index,path,summary:StagedSummary{id:i.id.clone(),version:i.version.clone(),sha256:i.sha256.clone(),bytes:i.bytes,publisher_digest_verified}});

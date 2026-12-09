@@ -598,12 +598,12 @@ fn distribution_rules(s:&Source)->(Vec<Rule>,Vec<String>){
     for (i,raw) in s.distribution.iter().enumerate(){
         let rule:Rule=match serde_json::from_value(raw.clone()){Ok(r)=>r,Err(e)=>{issues.push(format!("Distribution rule {}: {e}",i+1));continue}};
         let ids:HashSet<_>=rule.packages.iter().collect();
-        if !valid_pattern(&rule.asset_pattern)||!["standalone","wrapper","bundle"].contains(&rule.format.as_str())||ids.is_empty()||ids.len()!=rule.packages.len()||rule.packages.iter().any(|id|!s.packages.iter().any(|p|&p.id==id)){
+        if !valid_pattern(&rule.asset_pattern)||!["standalone","wrapper","bundle","framework-update"].contains(&rule.format.as_str())||ids.is_empty()||ids.len()!=rule.packages.len()||rule.packages.iter().any(|id|!s.packages.iter().any(|p|&p.id==id)){
             issues.push(format!("Distribution rule {}: invalid pattern, format or package reference",i+1));continue;
         }
         let member_ids:HashSet<_>=rule.members.iter().map(|m|&m.package).collect();
         let member_paths:HashSet<_>=rule.members.iter().map(|m|m.path.to_ascii_lowercase()).collect();
-        let valid=if rule.format=="standalone"{rule.packages.len()==1&&rule.members.is_empty()}else{
+        let valid=if rule.format=="framework-update"{s.key=="open-hmg/hmg-api"&&rule.asset_pattern=="hmgapi-*-update.zip"&&rule.packages.len()==1&&rule.packages[0]=="hmgapi"&&rule.members.is_empty()}else if rule.format=="standalone"{rule.packages.len()==1&&rule.members.is_empty()}else{
             member_ids==ids&&rule.members.len()==ids.len()&&member_paths.len()==ids.len()&&rule.members.iter().all(|m|safe_member(&m.path))
         };
         if !valid{issues.push(format!("Distribution rule {}: invalid or missing archive member paths",i+1));continue;}
@@ -815,7 +815,11 @@ async fn inspect_assets(k:&str,tag:&str,assets:&[Asset],scope:Option<&[AssetMapp
         count+=1;budget=budget.saturating_add(a.size);
         let result:Result<InspectedAsset,String>=async{
             let (b,digest,verified)=download_release_asset(&c,k,tag,a).await?;
-            let inspection=tauri::async_runtime::spawn_blocking(move||crate::archive::inspect_selected(&b,declared.as_deref())).await.map_err(|e|e.to_string())??;
+            let framework=k=="open-hmg/hmg-api"&&scope.is_some_and(|m|m.iter().any(|x|x.asset==a.name&&x.format=="framework-update"));
+            let inspection=tauri::async_runtime::spawn_blocking(move||{
+                if framework{let c=crate::archive::framework_update(&b)?.ok_or("Not a recognized framework update")?;Ok(crate::archive::Inspection{format:"framework update candidate".into(),candidates:vec![c],warnings:vec!["Structural recognition only; publisher signature and compatibility not verified.".into()]})}
+                else{crate::archive::inspect_selected(&b,declared.as_deref())}
+            }).await.map_err(|e|e.to_string())??;
             Ok(InspectedAsset{asset:a.name.clone(),tag:tag.to_owned(),asset_sha256:digest,publisher_digest_verified:verified,format:inspection.format,candidates:inspection.candidates,warnings:inspection.warnings})
         }.await;
         match result{
