@@ -298,3 +298,43 @@ pub(crate) fn execute_fresh(
   install_transaction::execute_held(local,&stored.id,destination.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)
  })
 }
+
+
+#[derive(Serialize)]
+pub(crate) struct InstallReview{
+ recovery_id:String,volume:Volume,packages:Vec<crate::transaction_journal::FileIntent>,
+ required_bytes:u64,warnings:Vec<String>
+}
+// Read-only review of persisted exact bytes. No destination paths from
+// the intent are used for selection. A review is not an execution permit.
+#[tauri::command]
+pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,id:String,root:String,recovery_id:String)->Result<InstallReview,String>{
+ let recovery=recovery.inner().clone();
+ tauri::async_runtime::spawn_blocking(move||{
+  let volume=select_volume(&id,&root)?;
+  let path=Path::new(&volume.root);
+  let destination=crate::destination::Destination::open(path)?;
+  recovery.with_stored(destination.root(),&recovery_id,|_,stored|{
+   let intent=&stored.intent;
+   if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Prepared transaction belongs to a different USB volume".into())}
+   usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
+   let previous=usb_inventory::read_exact(path)?;
+   if previous!=stored.payload.previous{return Err("USB inventory changed; prepare again".into())}
+   let metadata=usb_inventory::status_from_bytes(previous.as_deref());let (entries,warnings)=scan(path)?;
+   if destination_snapshot(&entries,&warnings,&metadata)?!=intent.destination_snapshot{return Err("USB contents changed; prepare again".into())}
+   if intent.entries.iter().any(|e|entries.iter().any(|x|x.filename.eq_ignore_ascii_case(&e.filename))){return Err("Prepared target already exists; preserved".into())}
+   let stage_name=format!("SPARK-TXN-{}",stored.id);
+   for entry in fs::read_dir(path).map_err(|e|e.to_string())?{
+    if entry.map_err(|e|e.to_string())?.file_name().to_string_lossy().eq_ignore_ascii_case(&stage_name){return Err("Existing transaction requires recovery review".into())}
+   }
+   let required_bytes=intent.entries.iter().try_fold(2*1024*1024u64,|a,e|a.checked_add(e.bytes)).ok_or("Transfer size overflow")?;
+   let now=select_volume(&id,&root)?;
+   if !same_volume(&volume,&now)||now.free<required_bytes{return Err("USB changed or insufficient space".into())}
+   destination.check()?;
+   Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:intent.entries.clone(),required_bytes,warnings:vec![
+    "Publisher signatures and head-unit compatibility have not been independently verified.".into(),
+    "Add-only installation: existing files are preserved; interrupted transfers may require recovery.".into()
+   ]})
+  })
+ }).await.map_err(|e|e.to_string())?
+}

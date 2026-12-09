@@ -45,10 +45,30 @@ fn store_exact(dir:&Path,hash:&str,size:u64,bytes:&[u8])->Result<(),String>{
 }
 // A bounded application-owned store. Ordinary previews never open it.
 // In-process serialization covers quota admission and all persistent writes.
-// Cross-process exclusion remains a prerequisite for live execution.
+// Native process lock excludes other SPARK instances sharing this store.
 pub(crate) struct AppRecovery{base:PathBuf,lock:std::sync::Mutex<()>}
 const QUOTA:u64=crate::limits::RECOVERY;
 const MAX_OBJECTS:usize=4096;
+// OS-released lock, separate from payload objects. Never remove the lock
+// file: unlinking it would let another process acquire a different inode.
+struct ProcessLock{_file:fs::File}
+impl ProcessLock{
+ fn acquire(dir:&crate::destination::HeldDirectory)->Result<Self,String>{
+  dir.check()?;
+  let path=dir.path().join("SPARK-Recovery.lock");
+  let mut opts=fs::OpenOptions::new();opts.read(true).write(true).create(true);
+  #[cfg(target_os="linux")]{use std::os::unix::fs::OpenOptionsExt;opts.custom_flags(libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_NONBLOCK).mode(0o600);}
+  #[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;opts.share_mode(0).custom_flags(0x00200000);}
+  let file=opts.open(&path).map_err(|e|format!("Recovery store busy or unavailable: {e}"))?;
+  if !plain(&file.metadata().map_err(|e|e.to_string())?){return Err("Invalid recovery lock object".into())}
+  #[cfg(target_os="linux")]{
+   use std::os::fd::AsRawFd;
+   if unsafe{libc::flock(file.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Another SPARK process is using the recovery store".into())}
+  }
+  #[cfg(not(any(target_os="linux",windows)))]return Err("Unsupported recovery lock platform".into());
+  dir.check()?;Ok(Self{_file:file})
+ }
+}
 impl AppRecovery{
  pub(crate) fn new(base:PathBuf)->Self{Self{base,lock:std::sync::Mutex::new(())}}
  fn open(&self,destination:&crate::destination::HeldDirectory)->Result<crate::destination::HeldDirectory,String>{
@@ -72,13 +92,14 @@ impl AppRecovery{
   Ok(held)
  }
  // Hold the same local store lock through the entire execution callback.
- // This serializes same-process operations; other processes are not locked.
+ // The OS lock also excludes other SPARK processes sharing this store.
  pub(crate) fn with_stored<T>(&self,destination:&crate::destination::HeldDirectory,id:&str,run:impl FnOnce(&Path,&StoredTransaction)->Result<T,String>)->Result<T,String>{
   let _lock=self.lock.lock().map_err(|_|"Recovery store lock unavailable")?;
   destination.check()?;
   // Loading must not create a store on a missing path.
   let dir=crate::destination::HeldDirectory::open(&self.base.join("InstallRecovery"))?;
   if dir.same_volume(destination){return Err("Local recovery storage is on selected destination filesystem".into())}
+  let _process=ProcessLock::acquire(&dir)?;
   let stored=load(dir.path(),id)?;
   dir.check()?;destination.check()?;
   let result=run(dir.path(),&stored)?;
@@ -88,6 +109,7 @@ impl AppRecovery{
   let _lock=self.lock.lock().map_err(|_|"Recovery store lock unavailable")?;
   destination.check()?;payload.validate(intent)?;
   let dir=self.open(destination)?;
+  let _process=ProcessLock::acquire(&dir)?;
   check_quota(dir.path(),intent,payload,QUOTA)?;
   let result=persist(dir.path(),intent,payload,reader)?;
   dir.check()?;destination.check()?;Ok(result)
@@ -142,6 +164,13 @@ mod tests{
   let p=InventoryPayload{previous:Some(b"old".to_vec()),next:b"new".to_vec()};
   let r=IntentRecord{schema_version:1,volume_id:"test".into(),root:"/test".into(),capacity:1024*1024,destination_snapshot:digest(b"snapshot"),entries:bytes.iter().enumerate().map(|(i,b)|FileIntent{filename:format!("p{i}.zip"),sha256:digest(b),bytes:b.len() as u64,package_id:format!("p{i}"),version:"1".into(),locked:i==1}).collect(),previous_inventory_sha256:p.previous.as_deref().map(digest),next_inventory_sha256:digest(&p.next)};
   (r,p,bytes)
+ }
+ #[test]fn process_lock_excludes_second_handle_and_releases(){
+  let t=tempfile::tempdir().unwrap();let dir=crate::destination::HeldDirectory::open(t.path()).unwrap();
+  let first=ProcessLock::acquire(&dir).unwrap();
+  assert!(ProcessLock::acquire(&dir).is_err());
+  drop(first);assert!(ProcessLock::acquire(&dir).is_ok());
+  assert!(t.path().join("SPARK-Recovery.lock").is_file());
  }
  #[test]fn quota_admission_preserves_existing_objects(){
   let t=tempfile::tempdir().unwrap();let(r,p,_)=fixture();
