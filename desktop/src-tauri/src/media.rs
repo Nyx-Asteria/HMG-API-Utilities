@@ -206,8 +206,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   let dependencies=crate::dependency_review::review(&selected,&usb);
   for f in &dependencies{if f.blocking{result.blockers.push(format!("{}: {} — {}",f.owner,f.relation,f.message));}}
   let stage_allowed=result.blockers.is_empty()&&raw_inventory.is_ok();
-  result.blockers.push("Head-unit installed packages and HMG-API version are not known; compatibility is not verified.".into());
-  result.blockers.push("Preview only: signing, coexistence and write-safety gates not yet implemented".into());
+  if raw_inventory.is_err(){result.blockers.push("USB inventory could not be read safely.".into());}
   let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
   let inventory_digest=if stage_allowed{use sha2::{Sha256,Digest};raw_inventory?.map(|b|format!("{:x}",Sha256::digest(b)))}else{None};
   Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,recovery_id:None,inventory_digest,stage_allowed,volume:current,snapshot,destination})

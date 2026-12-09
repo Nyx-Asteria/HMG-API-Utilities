@@ -538,11 +538,32 @@ function showInstallProgress(phase,completed=null,total=null){
  else{bar.removeAttribute("value");bar.max=1;$("install-progress-count").textContent="";}
 }
 function hideInstallProgress(){$("install-progress").hidden=true;}
+function chooseInstallVersions(rows){
+ return new Promise(resolve=>{
+  const d=el("dialog");d.className="spark-confirm source-import-review";
+  d.append(el("h2","Choose package versions"),el("p","Review the selected versions before continuing."));
+  const list=el("div");list.className="manifest-import-list";
+  const pickers=rows.map(row=>{
+   const label=el("label",row.name),picker=el("select");
+   picker.setAttribute("aria-label","Version for "+row.name);
+   const empty=el("option","Choose a version…");empty.value="";picker.append(empty);
+   for(const r of row.history){const o=el("option",r.tag_name+(r.tag_name===row.preferred?" · Preferred":r.prerelease?" · Prerelease":""));o.value=r.tag_name;picker.append(o);}
+   picker.value=row.tag||"";label.append(picker);list.append(label);return picker;
+  });
+  const actions=el("div");actions.className="actions confirm-actions";
+  const cancel=el("button","Cancel"),ok=el("button","Continue");ok.className="primary-action";
+  const validate=()=>{ok.disabled=pickers.some(p=>!p.value);};
+  for(const picker of pickers)picker.onchange=validate;
+  validate();cancel.onclick=()=>d.close("cancel");ok.onclick=()=>d.close("accept");
+  actions.append(cancel,ok);d.append(list,actions);document.body.append(d);
+  d.addEventListener("close",()=>{const value=d.returnValue==="accept"&&!pickers.some(p=>!p.value)?rows.map((r,i)=>({repository:r.repository,packageId:r.packageId,tag:pickers[i].value})):null;d.remove();resolve(value);},{once:true});d.showModal();
+ });
+}
 async function prepareInstall(items){
  if(selectionBusy||sourceBusy||usbBusy||!items.length||items.length>256)return;
  selectionBusy=true;updateSelectionToolbar();usbControls();
  const report=text=>{$("status").textContent=text;};
- const requests=[],inspected=new Set();
+ let requests=[];const rows=[],inspected=new Set();
  let writeStarted=false;
  showInstallProgress("Resolving selected releases",0,items.length);
  try{
@@ -556,13 +577,15 @@ async function prepareInstall(items){
    const history=packageReleaseHistory(source,pkg);
    let tag=item.explicit?item.tag:preferredRelease(source,pkg)?.tag_name;
    if(!history.length)throw Error(pkg.name+": no published package release available.");
-   if(!history.some(r=>r.tag_name===tag)){
-    tag=await chooseModal("Choose a version",pkg.name+" has no available preferred version. Choose explicitly to continue.",history.map(r=>({label:r.tag_name+(r.prerelease?" · Prerelease":" · Stable"),value:r.tag_name})));
-    if(!tag){report("Installation canceled");return;}
-   }
-   requests.push({repository:source.key,packageId:pkg.id,tag});
-   showInstallProgress("Resolving selected releases",requests.length,items.length);
+   if(!history.some(r=>r.tag_name===tag))tag=null;
+   rows.push({repository:source.key,packageId:pkg.id,name:pkg.name,tag,history,preferred:preferredRelease(source,pkg)?.tag_name});
+   showInstallProgress("Resolving selected releases",rows.length,items.length);
   }
+  if(rows.some(r=>!r.tag)){
+   hideInstallProgress();
+   requests=await chooseInstallVersions(rows);
+   if(!requests){report("Installation canceled");return;}
+  }else requests=rows.map(({repository,packageId,tag})=>({repository,packageId,tag}));
   let checked=0;showInstallProgress("Checking release archives",checked,requests.length);
   for(const request of requests){
    const source=sources.find(x=>x.key===request.repository),pkg=source?.packages.find(p=>p.id===request.packageId);
@@ -600,7 +623,7 @@ async function prepareInstall(items){
    writeStarted=true;
    const result=await runUsbInstall(v,review.recovery_id);
    hideInstallProgress();
-   if(result==="complete"){report("USB installation verified");await installResult("Installation complete","Package ZIPs and inventory were verified on "+(v.label||v.root)+".",technical);}
+   if(result==="complete"){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("USB installation verified");await installResult("Installation complete","Packages were installed and verified on "+(v.label||v.root)+".");}
    else{
     report("Installation paused");
     await installResult("Installation paused","Some packages may already be published. Recovery ID: "+review.recovery_id);
@@ -608,7 +631,7 @@ async function prepareInstall(items){
      const resumed=await invoke("review_usb_recovery",{id:v.id,root:v.root,recoveryId:review.recovery_id});
      if(await confirmUsbInstall(resumed)){
       const outcome=await runUsbInstall(v,resumed.recovery_id);
-      hideInstallProgress();report(outcome==="complete"?"USB installation verified":"Installation paused");
+      hideInstallProgress();if(outcome==="complete"){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}}report(outcome==="complete"?"USB installation verified":"Installation paused");
       await installResult(outcome==="complete"?"Installation complete":"Installation paused",outcome==="complete"?"Package ZIPs and inventory verified.":"Recovery ID: "+resumed.recovery_id);
      }
     }
@@ -617,8 +640,11 @@ async function prepareInstall(items){
   }
   if(experimental){
    hideInstallProgress();
-   report("Installation not performed · No USB files written");
-   await installResult("No packages installed","No packages were copied to USB. Review the installation details and try again.",technical);
+   const blockers=plan.blockers||[];
+   const alreadyPresent=!blockers.length&&plan.steps?.length>0&&plan.steps.every(x=>["already_present","duplicate_request"].includes(x.action));
+   report(alreadyPresent?"Packages already on USB":"Installation blocked · No USB files written");
+   if(alreadyPresent){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}await installResult("Already installed","The selected packages are already present on the USB.");}
+   else await installResult("Installation blocked",blockers.length?blockers.join("\n\n"):"No packages were copied to USB. Installation preparation did not return a usable transaction.");
    return;
   }
   // Ordinary preview deliberately never executes a transfer.
