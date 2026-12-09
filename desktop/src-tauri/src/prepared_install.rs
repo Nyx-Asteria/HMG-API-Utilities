@@ -47,8 +47,9 @@ fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut imp
  let destination=crate::destination::Destination::open(&root)?;
  let stage=crate::owned_stage::OwnedStage::create(&destination,&stored)?;
  stage.review_entries(&stored)?;
- let mut guard=||stage.check(&destination);
- let result=install_transaction::execute(&local,&stored.id,&root,stage.path(),&updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),&AtomicBool::new(false),&mut |_|{})?;
+ let mut guard=||{stage.check(&destination)?;stage.review_entries(&stored)};
+ let held_updates=destination.updates().ok_or("Missing rehearsal updates directory")?;
+ let result=install_transaction::execute_held(&local,&stored.id,destination.root(),stage.held(),held_updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),&AtomicBool::new(false),&mut |_|{})?;
  if result!=Outcome::Complete||usb_inventory::read_exact(&root)?.as_deref()!=Some(payload.next.as_slice()){return Err("Local transaction rehearsal incomplete".into())}
  Ok(())
 }

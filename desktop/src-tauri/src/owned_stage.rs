@@ -35,6 +35,7 @@ impl OwnedStage{
   publication::relative_verify(&self.held,MARKER,&digest(&bytes),bytes.len() as u64)
  }
  pub(crate) fn path(&self)->&Path{self.held.path()}
+ pub(crate) fn held(&self)->&HeldDirectory{&self.held}
  // Reject unknown stage entries before execution. Never clean them up.
  pub(crate) fn review_entries(&self,stored:&StoredTransaction)->Result<(),String>{
   if stored.id!=self.id{return Err("Wrong transaction stage".into())}

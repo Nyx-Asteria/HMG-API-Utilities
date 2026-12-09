@@ -44,7 +44,7 @@ fn inventory_state(r:&IntentRecord,p:&InventoryPayload,root:&Path,stage:&Path,al
  if !all_final&&(old_backup!=Observed::Missing||pending!=Observed::Missing){return Ok(Observed::Different)}
  match (&p.previous,current){
   (_,Some(path)) if fsops::observe(&path,&r.next_inventory_sha256,p.next.len() as u64)==Observed::Exact=>{
-   if !all_final||(p.previous.is_some()&&old_backup!=Observed::Exact){Ok(Observed::Different)}else{Ok(Observed::Exact)}
+   if !all_final||pending!=Observed::Missing||(p.previous.is_some()&&old_backup!=Observed::Exact){Ok(Observed::Different)}else{Ok(Observed::Exact)}
   },
   (Some(old),Some(path)) if old_backup==Observed::Missing&&fsops::observe(&path,r.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)==Observed::Exact=>Ok(Observed::Missing),
   (Some(_),None) if all_final&&old_backup==Observed::Exact=>Ok(Observed::Missing),
@@ -79,6 +79,21 @@ pub(crate) fn execute(
  read_package:&mut impl FnMut(usize)->Result<Vec<u8>,String>,
  canceled:&AtomicBool,progress:&mut impl FnMut(Progress)
 )->Result<Outcome,String>{
+ let held_root=crate::destination::HeldDirectory::open(root)?;
+ let held_stage=crate::destination::HeldDirectory::open(stage)?;
+ let held_updates=crate::destination::HeldDirectory::open(updates)?;
+ execute_held(local,id,&held_root,&held_stage,&held_updates,guard,validate_inventory,read_package,canceled,progress)
+}
+pub(crate) fn execute_held(
+ local:&Path,id:&str,held_root:&crate::destination::HeldDirectory,held_stage:&crate::destination::HeldDirectory,held_updates:&crate::destination::HeldDirectory,
+ guard:&mut impl FnMut()->Result<(),String>,
+ validate_inventory:&impl Fn(&IntentRecord,&InventoryPayload)->Result<(),String>,
+ read_package:&mut impl FnMut(usize)->Result<Vec<u8>,String>,
+ canceled:&AtomicBool,progress:&mut impl FnMut(Progress)
+)->Result<Outcome,String>{
+ let root=held_root.path();let stage=held_stage.path();let updates=held_updates.path();
+ let mut check=||{guard()?;held_root.check()?;held_stage.check()?;held_updates.check()?;if !held_root.same_volume(held_stage)||!held_root.same_volume(held_updates){return Err("Transaction crosses filesystem boundary".into())}Ok(())};
+ let guard=&mut check;
  let (r,p)=transaction_journal::load_with_inventory(local,id)?;
  validate_inventory(&r,&p)?;
  let j=r.model();
@@ -100,7 +115,8 @@ pub(crate) fn execute(
    check_guard(guard)?;progress(Progress::Staging{index:i,total});
    let bytes=read_package(i)?;
    if canceled.load(Ordering::Acquire){return Ok(Outcome::Paused)}
-   fsops::stage_package(&j,i,stage,&bytes,guard)?;
+   let entry=&j.entries[i];if bytes.len() as u64!=entry.bytes{return Err("Staging size mismatch".into())}
+   fsops::relative_create(held_stage,&format!("package-{i:03}.part"),&bytes,&entry.sha256,guard)?;
   }
  }
  check_guard(guard)?;
@@ -116,12 +132,13 @@ pub(crate) fn execute(
   if *a==Next::Publish{
    check_guard(guard)?;progress(Progress::Publishing{index:i,total});
    if canceled.load(Ordering::Acquire){return Ok(Outcome::Paused)}
-   fsops::publish_package(&j,i,stage,updates,guard)?;
+   let entry=&j.entries[i];
+   fsops::relative_publish(held_stage,&format!("package-{i:03}.part"),held_updates,&entry.filename,&entry.sha256,entry.bytes,guard)?;
   }
  }
  if canceled.load(Ordering::Acquire){return Ok(Outcome::Paused)}
  check_guard(guard)?;progress(Progress::CommittingInventory);
- fsops::commit_inventory(&r,&p,stage,updates,root,guard)?;
+ fsops::commit_inventory_held(&r,&p,held_stage,held_updates,held_root,guard)?;
  check_guard(guard)?;
  if inspect(&r,&p,root,stage,updates)?!=Recovery::Complete{return Err("Final transaction readback incomplete; recovery required".into())}
  progress(Progress::Complete);Ok(Outcome::Complete)
@@ -180,5 +197,27 @@ pub(crate) fn execute(
  #[test]fn guard_failure_precedes_mutation(){
   let f=Fixture::new();assert!(execute(&f.local,&f.id,&f.root,&f.stage,&f.updates,&mut ||Err("wrong destination".into()),&|_,_|Ok(()),&mut read,&AtomicBool::new(false),&mut |_|{}).is_err());
   assert_eq!(fs::read_dir(f.stage).unwrap().count(),0);
+ }
+}
+
+#[cfg(all(test,target_os="linux"))]
+mod held_tests{
+ use super::*;use crate::{destination::HeldDirectory,transaction_journal::{FileIntent,IntentRecord,InventoryPayload},recovery_store};
+ #[test]fn changed_destination_after_progress_does_not_receive_package(){
+  let t=tempfile::tempdir().unwrap();let local=t.path().join("local");let root=t.path().join("root");
+  let stage=root.join("stage");let updates=root.join("HMGAPI/updates");
+  for d in [&local,&stage,&updates]{fs::create_dir_all(d).unwrap();}
+  let bytes=b"package";let hash=|b:&[u8]|format!("{:x}",Sha256::digest(b));
+  let payload=InventoryPayload{previous:None,next:b"new".to_vec()};
+  let intent=IntentRecord{schema_version:1,volume_id:"fixture".into(),root:root.to_string_lossy().into_owned(),capacity:1024*1024,destination_snapshot:hash(b"snapshot"),entries:vec![FileIntent{filename:"a.zip".into(),sha256:hash(bytes),bytes:bytes.len() as u64,package_id:"a".into(),version:"1".into(),locked:false}],previous_inventory_sha256:None,next_inventory_sha256:hash(&payload.next)};
+  let stored=recovery_store::persist(&local,&intent,&payload,&mut |_|Ok(bytes.to_vec())).unwrap();
+  let r=HeldDirectory::open(&root).unwrap();let s=HeldDirectory::open(&stage).unwrap();let u=HeldDirectory::open(&updates).unwrap();
+  let mut replaced=false;
+  let result=execute_held(&local,&stored.id,&r,&s,&u,&mut ||Ok(()),&|_,_|Ok(()),&mut |i|stored.read_package(i),&AtomicBool::new(false),&mut |event|{
+   if matches!(event,Progress::Publishing{..})&&!replaced{
+    fs::rename(&updates,root.join("HMGAPI/original")).unwrap();fs::create_dir(&updates).unwrap();replaced=true;
+   }
+  });
+  assert!(replaced);assert!(result.is_err());assert!(!updates.join("a.zip").exists());assert!(!root.join("HMGAPI/original/a.zip").exists());assert_eq!(fs::read(stage.join("package-000.part")).unwrap(),bytes);
  }
 }

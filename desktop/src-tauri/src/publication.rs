@@ -208,7 +208,7 @@ pub(crate) fn relative_create(dir:&crate::destination::HeldDirectory,name:&str,b
  relative_sync(dir)
 }
 #[cfg(any(target_os="linux",windows))]
-fn relative_publish(stage:&crate::destination::HeldDirectory,part:&str,target:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+pub(crate) fn relative_publish(stage:&crate::destination::HeldDirectory,part:&str,target:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  leaf(part)?;leaf(name)?;
  guard()?;stage.check()?;target.check()?;vacant(target.path(),name)?;
  if !stage.same_volume(target){return Err("Cross-volume publication refused".into())}
@@ -320,10 +320,24 @@ pub(crate) fn verify_finals(j:&Journal,updates:&Path)->Result<(),String>{
  }
  Ok(())
 }
+fn verify_finals_held(j:&Journal,updates:&crate::destination::HeldDirectory)->Result<(),String>{
+ updates.check()?;
+ for e in &j.entries{relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}
+ Ok(())
+}
 pub(crate) fn commit_inventory(record:&IntentRecord,payload:&InventoryPayload,stage:&Path,updates:&Path,root:&Path,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ let stage=crate::destination::HeldDirectory::open(stage)?;
+ let updates=crate::destination::HeldDirectory::open(updates)?;
+ let root=crate::destination::HeldDirectory::open(root)?;
+ commit_inventory_held(record,payload,&stage,&updates,&root,guard)
+}
+pub(crate) fn commit_inventory_held(record:&IntentRecord,payload:&InventoryPayload,held_stage:&crate::destination::HeldDirectory,held_updates:&crate::destination::HeldDirectory,held_root:&crate::destination::HeldDirectory,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ let stage=held_stage.path();let updates=held_updates.path();let root=held_root.path();
+ let mut check=||{guard()?;held_stage.check()?;held_updates.check()?;held_root.check()?;if !held_root.same_volume(held_stage)||!held_root.same_volume(held_updates){return Err("Transaction crosses filesystem boundary".into())}Ok(())};
+ let guard=&mut check;
  payload.validate(record)?;
  let j=record.model();let next_hash=&record.next_inventory_sha256;let next_size=payload.next.len() as u64;
- guard()?;directory(stage)?;verify_finals(&j,updates)?;
+ guard()?;directory(stage)?;verify_finals_held(&j,held_updates)?;
  let backup=stage.join("inventory.previous");
  let pending=stage.join("inventory.part");
  let current=inventory_path(root)?;
@@ -346,29 +360,23 @@ pub(crate) fn commit_inventory(record:&IntentRecord,payload:&InventoryPayload,st
   (Some(_),None,Observed::Exact)=>{}, // interrupted after old inventory moved
   _=>return Err("Inventory changed or recovery state ambiguous; preserve for review".into())
  }
- if pending_state==Observed::Missing{create_verified(stage,"inventory.part",&payload.next,next_hash,guard)?;}
- guard()?;verify_finals(&j,updates)?;
+ if pending_state==Observed::Missing{relative_create(held_stage,"inventory.part",&payload.next,next_hash,guard)?;}
+ guard()?;verify_finals_held(&j,held_updates)?;
  if let (Some(old),Some(path))=(&payload.previous,&current){
   if inventory_path(root)?.as_ref()!=Some(path)||observe(path,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory changed before backup".into())}
   vacant(stage,"inventory.previous")?;
   guard()?;
-  #[cfg(any(target_os="linux",windows))]{
-   let source=crate::destination::HeldDirectory::open(root)?;
-   let target=crate::destination::HeldDirectory::open(stage)?;
-   let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid inventory filename")?;
-   relative_publish(&source,name,&target,"inventory.previous",record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64,guard)?;
-  }
-  #[cfg(not(any(target_os="linux",windows)))]
-  rename_no_replace(path,&backup).map_err(|e|format!("Inventory backup failed: {e}"))?;
+  let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid inventory filename")?;
+  relative_publish(held_root,name,held_stage,"inventory.previous",record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64,guard)?;
   guard()?;
   if observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory backup readback failed; recovery required".into())}
-  sync_dir(root)?;sync_dir(stage)?;
+  relative_sync(held_root)?;relative_sync(held_stage)?;
  }
- guard()?;verify_finals(&j,updates)?;
+ guard()?;verify_finals_held(&j,held_updates)?;
  if let Some(old)=&payload.previous{
   if observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory backup missing; recovery required".into())}
  }
- publish_verified(stage,"inventory.part",root,"SPARK-Inventory.json",next_hash,next_size,guard)?;
+ relative_publish(held_stage,"inventory.part",held_root,"SPARK-Inventory.json",next_hash,next_size,guard)?;
  Ok(())
 }
 #[cfg(test)]
