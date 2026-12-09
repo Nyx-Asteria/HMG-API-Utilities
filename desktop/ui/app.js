@@ -73,6 +73,10 @@ for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","di
 (async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();queueMicrotask(drawCatalog);})();
 
 let sources=[], sourceBusy=false, sourceReady=false;
+let refreshingSource=null;
+function sourceWarning(s){return ["Repository reachable; imported metadata preserved","Linked manifest refreshed; publisher release verification remains independent","Local manifest overrides applied"].includes(s.warning)?null:s.warning;}
+function sourceProgress(done,total){const bar=$("source-progress");bar.hidden=false;if(total){bar.max=total;bar.value=done;}else bar.removeAttribute("value");}
+function clearSourceProgress(){$("source-progress").hidden=true;refreshingSource=null;}
 const selected=new Set(), selectedReleases=new Map();
 let selectionBusy=false;
 function el(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;}
@@ -190,9 +194,10 @@ function drawSources(){
   identity.append(el("strong",s.name),el("small",s.key+" · "+s.packages.length+" packages · "+(s.manifest_origin?"Linked manifest":s.imported_snapshot?"Local/imported manifest":s.publisher_manifest?"Publisher manifest":"Generated metadata")+(s.enabled?"":" · Disabled")));
   const icons=el("span");icons.className="source-indicators";
   const warnings=s.discovery?.warnings||[];
-  if(warnings.length||s.warning)icons.append(diagnosticIcon("warning","Warnings: "+[...warnings,...(s.warning?[s.warning]:[])].join("; ")));
+  const warning=sourceWarning(s);
+  if(warnings.length||warning)icons.append(diagnosticIcon("warning","Warnings: "+[...warnings,...(warning?[warning]:[])].join("; ")));
   if(s.discovery&&["format_unknown","mapping_error","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
-  else if(!s.discovery||s.discovery.status==="mapping_pending")icons.append(diagnosticIcon("info",s.discovery?.message||"Discovery pending"));
+  if(refreshingSource===s.key){const progress=el("progress");progress.className="repository-progress";progress.setAttribute("aria-label","Refreshing "+s.name);icons.append(progress);}
   const artIndicator=diagnosticIcon("warning","Artwork retrieval warnings");artIndicator.classList.add("artwork-failure-indicator");artIndicator.hidden=true;icons.append(artIndicator);toggle.append(arrow,identity,icons);
   const edit=el("button","Edit"),remove=el("button","Remove");edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.className="source-remove";remove.onclick=async()=>{if(await confirmAction("Remove repository","Remove "+s.key+" from SPARK? Local repository files and USB packages will be preserved.","Remove"))sourceAction("change_source",{key:s.key,action:"remove"});};
   header.append(toggle,edit,remove);row.append(header);
@@ -200,11 +205,10 @@ function drawSources(){
   const bodyId="source-diagnostics-"+Array.from(s.key).map(c=>c.codePointAt(0).toString(16)).join("-");body.id=bodyId;toggle.setAttribute("aria-controls",bodyId);
   function setExpanded(open){body.hidden=!open;toggle.setAttribute("aria-expanded",String(open));arrow.textContent=open?"▾":"▸";if(open)expandedSources.add(s.key);else expandedSources.delete(s.key);}
   toggle.onclick=()=>setExpanded(body.hidden);
-  if(s.warning){const line=el("p");line.append(diagnosticIcon("warning","Source warning"),document.createTextNode(" "+s.warning));body.append(line);}
-  const heading=el("h3","Discovery diagnostics");body.append(heading);
+  if(warning){const line=el("p");line.append(diagnosticIcon("warning","Source warning"),document.createTextNode(" "+warning));body.append(line);}
   if(s.discovery){
    for(const warning of warnings){const line=el("p");line.append(diagnosticIcon("warning","Artwork warning"),document.createTextNode(" "+warning));body.append(line);}
-   const line=el("p");line.append(diagnosticIcon(["format_unknown","mapping_error","no_assets","release_error"].includes(s.discovery.status)?"error":"info","Package discovery"),document.createTextNode(" "+s.discovery.message));body.append(line);
+   if(s.discovery.status!=="mapping_pending"){const line=el("p");line.textContent=s.discovery.message;body.append(line);}else body.append(el("p","Published packages available."));
   }else body.append(el("p","Release discovery pending — refresh this source."));
   const buttons=el("div");buttons.className="actions";
   for(const [label,command,params] of [["Refresh","refresh_source",{key:s.key}],[s.enabled?"Disable":"Enable","change_source",{key:s.key,action:s.enabled?"disable":"enable"}]]){
@@ -214,13 +218,13 @@ function drawSources(){
   const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);const inspectBtn=el("button","Inspect local ZIP");inspectBtn.disabled=sourceBusy;inspectBtn.onclick=inspectArchive;buttons.append(inspectBtn);
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
- $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.length;drawCatalog();
+ $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.some(s=>s.enabled);drawCatalog();
 }
 async function sourceAction(command,params){
- if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();$("source-status").textContent="Working…";
+ if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;const refreshing=["refresh_source","refresh_linked_manifest"].includes(command);if(refreshing){refreshingSource=params.key;sourceProgress(0,0);}drawSources();$("source-status").textContent=refreshing?"Refreshing repository…":"Working…";
  try{sources=await invoke(command,params);if(command==="refresh_source"||command==="refresh_linked_manifest"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source"||command==="refresh_linked_manifest")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
  catch(e){$("source-status").textContent=String(e);}
- finally{sourceBusy=false;drawSources();}
+ finally{clearSourceProgress();sourceBusy=false;drawSources();}
 }
 async function pasteURL(field,button,message){
  button.disabled=true;
@@ -254,7 +258,25 @@ $("source-form").addEventListener("submit",async e=>{
  }catch(e){status.textContent=String(e);}
  finally{sourceBusy=false;drawSources();}
 });
-$("refresh-all").onclick=async()=>{if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();try{for(const s of [...sources]){if(!s.enabled)continue;sources=await invoke("refresh_source",{key:s.key,metadataOnly:true});}artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();for(const s of sources)refreshArtwork.add(s.key);await syncLibrary();$("source-status").textContent="Enabled publisher metadata refreshed";}catch(e){$("source-status").textContent=String(e);}finally{sourceBusy=false;drawSources();}};
+$("refresh-all").onclick=async()=>{
+ if(sourceBusy||selectionBusy||!sourceReady)return;
+ const jobs=sources.filter(s=>s.enabled);if(!jobs.length)return;
+ sourceBusy=true;const failures=[];let done=0;
+ sourceProgress(done,jobs.length);
+ try{
+  for(const job of jobs){
+   refreshingSource=job.key;drawSources();
+   $("source-status").textContent="Refreshing "+job.name+" · "+done+" / "+jobs.length;
+   try{sources=await invoke("refresh_source",{key:job.key,metadataOnly:true});const current=sources.find(s=>s.key===job.key);if(current?.discovery?.status==="release_error"||sourceWarning(current||{}))failures.push(job.name);}
+   catch(e){failures.push(job.name+": "+String(e));}
+   sourceProgress(++done,jobs.length);
+  }
+  artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();for(const job of jobs)refreshArtwork.add(job.key);
+  await syncLibrary();
+  $("source-status").textContent=failures.length?"Refresh finished · "+failures.length+" need attention: "+failures.join("; "):"Refreshed "+done+" repositories";
+ }catch(e){$("source-status").textContent=String(e);}
+ finally{clearSourceProgress();sourceBusy=false;drawSources();}
+};
 (async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
 
 function confirmAction(title,message,action){
@@ -493,7 +515,7 @@ function openPackageDetails(s,p){
   const version=actual?("v"+actual.replace(/^v/,"")):r?.tag_name;
   install.textContent=r?"Install "+version:"Install";
   install.disabled=selectionBusy||!packageReleaseHistory(current,p).length;
-  msg.textContent=!packageReleaseHistory(current,p).length?"This package has not been released yet.":"Development preview · Install checks readiness; USB writes are not enabled.";
+  msg.textContent=!packageReleaseHistory(current,p).length?(current.discovery?.status==="catalog_only"?"Use the publisher’s installation instructions for this framework.":"No installable published package available."):"";
   relations.replaceChildren();
   const candidate=r?SparkSelection.uniqueCandidate(inspectedCandidates(current,p,r.tag_name)):null;
   for(const [key,title] of [["requires","Depends on"],["conflicts","Conflicts with"]]){

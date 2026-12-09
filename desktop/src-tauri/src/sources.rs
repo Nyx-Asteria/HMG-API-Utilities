@@ -163,7 +163,7 @@ pub async fn refresh_source(store:tauri::State<'_,SourceStore>,key:String,metada
                 if old.imported_snapshot{
                     let discovery=inspect_releases_cached(&fresh,&old);
                     let branch=fresh.default_branch.clone();let pushed=fresh.pushed_at.clone();fresh=old.clone();fresh.default_branch=branch;fresh.pushed_at=pushed;fresh.discovery=Some(discovery);
-                    fresh.warning=Some("Repository reachable; imported metadata preserved".into());
+                    fresh.warning=None;
                 }
                 restore_refresh_cache(&mut fresh,&old);
                 if !metadata_only.unwrap_or(false){auto_inspect_latest(&mut fresh).await;}
@@ -308,7 +308,7 @@ fn merge_linked_manifest(old:&Source,mut fresh:Source)->Result<Source,String>{
   next
  });
  retain_matching_inspections(&mut fresh,old);
- fresh.warning=Some("Linked manifest refreshed; publisher release verification remains independent".into());
+ fresh.warning=None;
  Ok(fresh)
 }
 #[tauri::command]
@@ -382,6 +382,7 @@ fn classify(source:&Source,releases:Vec<Release>)->Discovery {
     let (mappings,issues)=map_assets(source,&releases);
     let (status,message)=if releases.is_empty(){("no_releases","No published releases found.".into())}
     else if releases.iter().all(|r|r.assets.is_empty()){("no_assets","Published releases contain no downloadable assets.".into())}
+    else if source.distribution.is_empty()&&source.key=="open-hmg/hmg-api"&&source.packages.iter().all(|p|p.id=="hmgapi"){("catalog_only","Framework installation uses separate publisher installers. See the official installation instructions.".into())}
     else if source.distribution.is_empty(){("format_unknown","Packages not found in a verified expected format. Edit the manifest to specify package format and asset mappings. Icon, tile and preview are optional.".into())}
     else if !issues.is_empty(){("mapping_error",issues.join("; "))}
     else if mappings.is_empty(){("mapping_error","No release assets match the declared package mappings. Edit the manifest.".into())}
@@ -418,7 +419,7 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
         next
     });
     edited.inspections.clear();retain_matching_inspections(&mut edited,old);
-    edited.commit_resolution=None;edited.warning=Some("Local manifest overrides applied".into());*old=edited;
+    edited.commit_resolution=None;edited.warning=None;*old=edited;
     save(&p,&state)?;Ok(state.sources)
 }
 #[cfg(test)]
@@ -428,7 +429,9 @@ mod discovery_tests {
         let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A"}]}"#).unwrap().remove(0);
         let d=classify(&s,vec![]);assert_eq!(d.status,"no_releases");assert_eq!(d.warnings.len(),2);
         let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:vec![Asset{name:"unknown.zip".into(),size:10,digest:None,browser_download_url:None}]};
-        assert_eq!(classify(&s,vec![r]).status,"format_unknown");
+        assert_eq!(classify(&s,vec![r.clone()]).status,"format_unknown");
+        let framework=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/Open-HMG/HMG-API","packages":[{"id":"hmgapi","name":"HMG-API"}]}"#).unwrap().remove(0);
+        assert_eq!(classify(&framework,vec![r]).status,"catalog_only");
     }
 }
 

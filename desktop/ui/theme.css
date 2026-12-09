@@ -159,3 +159,6 @@ footer:has(#install-progress:not([hidden])){flex-wrap:wrap;row-gap:7px}
 .recovery-card{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .recovery-card>div{min-width:0;overflow-wrap:anywhere}
 .recovery-card button{flex:none}
+
+#source-progress{width:100%;margin:0 0 12px;accent-color:var(--accent);}
+.repository-progress{width:60px;height:8px;accent-color:var(--accent);}
