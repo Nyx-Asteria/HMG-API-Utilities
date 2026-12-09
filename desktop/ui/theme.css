@@ -154,3 +154,8 @@ footer:has(#install-progress:not([hidden])){flex-wrap:wrap;row-gap:7px}
 .install-progress progress::-webkit-progress-bar{background:var(--selected)}
 .install-progress progress::-webkit-progress-value{background:var(--accent)}
 .install-progress progress::-moz-progress-bar{background:var(--accent)}
+
+#usb-recovery{margin:16px 0;display:grid;gap:8px}
+.recovery-card{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.recovery-card>div{min-width:0;overflow-wrap:anywhere}
+.recovery-card button{flex:none}

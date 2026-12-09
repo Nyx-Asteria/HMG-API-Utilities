@@ -34,7 +34,7 @@ function navigate(page){
   for(const s of main.children)s.hidden=s.id!==page;
   main.scrollTop=pageScroll.get(page)||0;
   updatePageChrome();animatePage(basePage());
-  if(page==="usb"&&!usbDiscovered&&!usbBusy)refreshUSB();
+  if(page==="usb"&&!usbBusy&&!selectionBusy)refreshUSB();
 }
 function pushPage(node){
   const origin=visiblePage();
@@ -135,7 +135,7 @@ function updateSelectionToolbar(){
  $("selection-toolbar").hidden=collections||!selected.size;
  $("selection-count").textContent=selected.size+" selected";
  $("selection-clear").disabled=selectionBusy;
- $("selection-review").disabled=selectionBusy||sourceBusy||selected.size>64;
+ $("selection-review").disabled=selectionBusy||sourceBusy||selected.size>256;
  $("selection-review").textContent="Install "+selected.size+" selected";
 }
 $("selection-clear").onclick=()=>{selected.clear();selectedReleases.clear();drawCatalog();};
@@ -539,8 +539,8 @@ function showInstallProgress(phase,completed=null,total=null){
 }
 function hideInstallProgress(){$("install-progress").hidden=true;}
 async function prepareInstall(items){
- if(selectionBusy||sourceBusy||!items.length||items.length>256)return;
- selectionBusy=true;updateSelectionToolbar();
+ if(selectionBusy||sourceBusy||usbBusy||!items.length||items.length>256)return;
+ selectionBusy=true;updateSelectionToolbar();usbControls();
  const report=text=>{$("status").textContent=text;};
  const requests=[],inspected=new Set();
  let writeStarted=false;
@@ -620,7 +620,7 @@ async function prepareInstall(items){
   await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". "+(plan.staged?.length?plan.staged.length+" package ZIPs verified in temporary local storage. ":"")+(plan.prepared?.local_rehearsal_verified?"Local installation rehearsal passed. ":"")+"No packages were copied to USB.",technical);
   report("Preparation complete · No USB files written");
  }catch(e){hideInstallProgress();report(writeStarted?"Installation needs review":"Installation blocked");await installResult("Installation could not continue",String(e)+(writeStarted?" USB contents may have changed. Preserve transaction files for recovery.":" No USB files were written."));}
- finally{hideInstallProgress();selectionBusy=false;drawSources();}
+ finally{hideInstallProgress();selectionBusy=false;drawSources();usbControls();if(activePage==="usb")await refreshUSB();}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
@@ -693,8 +693,9 @@ function selectedUSB(){
  return value===""?null:usbVolumes[Number(value)]||null;
 }
 function usbControls(){
- $("usb-refresh").disabled=usbBusy;
- $("usb-volume").disabled=usbBusy||!usbVolumes.length;
+ $("usb-refresh").disabled=usbBusy||selectionBusy;
+ $("usb-volume").disabled=usbBusy||selectionBusy||!usbVolumes.length;
+ for(const b of $("usb-recovery").querySelectorAll("button"))b.disabled=usbBusy||selectionBusy||b.dataset.enabled!=="true";
 }
 function capacity(v){
  $("usb-capacity").hidden=!v;
@@ -710,7 +711,7 @@ function capacity(v){
 function renderUSBInventory(result){
  const out=$("usb-inventory");out.replaceChildren();
  const recognized=result.entries.filter(r=>r.package).length;
- $("usb-status").textContent=recognized+" packages · "+result.entries.length+" entries · read-only inventory";
+ $("usb-status").textContent=recognized+" packages · "+result.entries.length+" entries · inventory";
  capacity(result.volume);
  if(!result.entries.length){
   const empty=el("div");empty.className="usb-empty";
@@ -730,16 +731,16 @@ function renderUSBInventory(result){
  }
 }
 async function scanSelectedUSB(){
- const v=selectedUSB();$("usb-inventory").replaceChildren();capacity(v);
+ const v=selectedUSB();$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(v);
  if(!v){usbDestination=null;$("usb-status").textContent="No eligible mounted exFAT USB volumes.";return;}
  usbDestination={id:v.id,root:v.root};
  $("usb-status").textContent="Inspecting HMGAPI/updates…";
- try{const result=await invoke("inspect_usb_volume",{id:v.id,root:v.root});renderUSBInventory(result);}
+ try{const result=await invoke("inspect_usb_volume",{id:v.id,root:v.root});renderUSBInventory(result);await renderUSBRecovery(v);}
  catch(e){$("usb-status").textContent="Scan failed: "+String(e);capacity(null);usbDestination=null;}
 }
 async function refreshUSB(){
- if(usbBusy)return;usbBusy=true;usbControls();
- const previous=usbDestination;const out=$("usb-inventory");out.replaceChildren();capacity(null);
+ if(usbBusy||selectionBusy)return;usbBusy=true;usbControls();
+ const previous=usbDestination;const out=$("usb-inventory");out.replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);
  $("usb-status").textContent="Discovering mounted exFAT USB drives…";
  try{
   usbVolumes=await invoke("list_usb_volumes");usbDiscovered=true;
@@ -753,7 +754,7 @@ async function refreshUSB(){
  finally{usbBusy=false;usbControls();}
 }
 $("usb-refresh").onclick=refreshUSB;
-$("usb-volume").onchange=async()=>{if(usbBusy)return;usbBusy=true;usbControls();try{await scanSelectedUSB();}finally{usbBusy=false;usbControls();}};
+$("usb-volume").onchange=async()=>{if(usbBusy||selectionBusy)return;usbBusy=true;usbControls();try{await scanSelectedUSB();}finally{usbBusy=false;usbControls();}};
 usbControls();
 
 async function previewUSB(requests){
@@ -794,4 +795,53 @@ async function runUsbInstall(volume,recoveryId){
  },250);
  try{return await invoke("execute_usb_install",{id:volume.id,root:volume.root,recoveryId,confirmed:true});}
  finally{finished=true;clearInterval(timer);pause.remove();}
+}
+
+
+async function renderUSBRecovery(v){
+ const panel=$("usb-recovery");panel.replaceChildren();panel.hidden=true;
+ const note=$("usb-mode-note");
+ try{
+  const enabled=await invoke("usb_install_enabled");
+  note.textContent=enabled?"Experimental USB writing enabled. Only confirmed transactions are written.":"Read-only preview. USB writes are disabled.";
+  const rows=await invoke("list_usb_recovery",{id:v.id,root:v.root});
+  if(!rows.length)return;
+  panel.hidden=false;panel.append(el("h2","Installation recovery"));
+  for(const r of rows){
+   const card=el("article");card.className="source-card recovery-card";
+   const summary=el("div");summary.append(el("strong",r.status),el("p","Transaction "+r.recovery_id.slice(0,12)+"…"));
+   const detail=el("details");detail.append(el("summary","Transaction ID"),el("p",r.recovery_id));summary.append(detail);
+   card.append(summary);
+   if(r.status==="Ready for recovery"){
+    const button=el("button","Review and resume");button.className="primary-action";button.dataset.enabled=String(enabled);
+    button.disabled=!enabled||usbBusy||selectionBusy;
+    button.onclick=()=>resumeFromUSB(v,r.recovery_id);card.append(button);
+    if(!enabled)summary.append(el("p","Resume requires experimental USB writing to be enabled."));
+   }
+   panel.append(card);
+  }
+ }catch(e){
+  panel.hidden=false;panel.append(el("h2","Installation recovery"),el("p","Recovery discovery unavailable: "+String(e)));
+ }
+}
+async function resumeFromUSB(v,recoveryId){
+ if(usbBusy||selectionBusy||sourceBusy)return;
+ selectionBusy=true;updateSelectionToolbar();usbControls();
+ let started=false;
+ try{
+  showInstallProgress("Reviewing interrupted installation");
+  const review=await invoke("review_usb_recovery",{id:v.id,root:v.root,recoveryId});
+  hideInstallProgress();
+  if(!await confirmUsbInstall(review))return;
+  started=true;
+  const result=await runUsbInstall(v,recoveryId);
+  hideInstallProgress();
+  $("status").textContent=result==="complete"?"USB installation verified":"Installation paused";
+  await installResult(result==="complete"?"Installation complete":"Installation paused",result==="complete"?"Package ZIPs and inventory verified on "+(v.label||v.root)+".":"Recovery remains available in USB Browser.");
+ }catch(e){
+  hideInstallProgress();$("status").textContent="Recovery needs review";
+  await installResult("Recovery could not continue",String(e)+(started?" USB contents may have changed. Preserve transaction files.":" No USB files were written."));
+ }finally{
+  hideInstallProgress();selectionBusy=false;drawSources();usbControls();await refreshUSB();
+ }
 }
