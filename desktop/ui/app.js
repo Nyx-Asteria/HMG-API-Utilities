@@ -539,10 +539,11 @@ function showInstallProgress(phase,completed=null,total=null){
 }
 function hideInstallProgress(){$("install-progress").hidden=true;}
 async function prepareInstall(items){
- if(selectionBusy||sourceBusy||!items.length||items.length>64)return;
+ if(selectionBusy||sourceBusy||!items.length||items.length>256)return;
  selectionBusy=true;updateSelectionToolbar();
  const report=text=>{$("status").textContent=text;};
  const requests=[],inspected=new Set();
+ let writeStarted=false;
  showInstallProgress("Resolving selected releases",0,items.length);
  try{
   for(const item of items){
@@ -588,14 +589,26 @@ async function prepareInstall(items){
   usbDestination={id:v.id,root:v.root};
   showInstallProgress("Checking dependencies, downloading and rehearsing installation");
   report("Checking dependencies and verifying package bytes…");
-  const plan=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests,verifyBytes:true});
+  const experimental=await invoke("usb_install_enabled");
+  const plan=await invoke(experimental?"prepare_usb_recovery":"preview_usb_transfer",{id:v.id,root:v.root,requests,...(experimental?{}:{verifyBytes:true})});
   const technical=[...(plan.blockers||[]),...(plan.steps||[]).map(x=>x.id+" "+x.version+" · "+x.action),...(plan.staged||[]).map(x=>x.id+" "+x.version+" · Exact bytes verified locally · SHA-256 "+x.sha256+(x.publisher_digest_verified?" · Publisher asset digest matched":" · No publisher asset digest supplied"))];
   if(plan.prepared)technical.push("Prepared exact add-only transaction · "+plan.prepared.package_count+" packages · Inventory SHA-256 "+plan.prepared.inventory_sha256+(plan.prepared.local_rehearsal_verified?" · Local publication rehearsal passed":""));
-  // Current native preview deliberately never executes a transfer.
+  if(experimental&&plan.recovery_id){
+   const review=await invoke("review_usb_install",{id:v.id,root:v.root,recoveryId:plan.recovery_id});
+   hideInstallProgress();
+   if(!await confirmUsbInstall(review)){report("Installation canceled · No USB files written");return;}
+   writeStarted=true;
+   const result=await runUsbInstall(v,review.recovery_id);
+   hideInstallProgress();
+   if(result==="complete"){report("USB installation verified");await installResult("Installation complete","Package ZIPs and inventory were verified on "+(v.label||v.root)+".",technical);}
+   else{report("Installation paused");await installResult("Installation paused","Some packages may already be published. Keep this recovery ID for review: "+review.recovery_id);}
+   return;
+  }
+  // Ordinary preview deliberately never executes a transfer.
   hideInstallProgress();
   await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". "+(plan.staged?.length?plan.staged.length+" package ZIPs verified in temporary local storage. ":"")+(plan.prepared?.local_rehearsal_verified?"Local installation rehearsal passed. ":"")+"No packages were copied to USB.",technical);
   report("Preparation complete · No USB files written");
- }catch(e){hideInstallProgress();report("Installation blocked");await installResult("Installation could not continue",String(e)+" No USB files were written.");}
+ }catch(e){hideInstallProgress();report(writeStarted?"Installation needs review":"Installation blocked");await installResult("Installation could not continue",String(e)+(writeStarted?" USB contents may have changed. Preserve transaction files for recovery.":" No USB files were written."));}
  finally{hideInstallProgress();selectionBusy=false;drawSources();}
 }
 
@@ -737,4 +750,37 @@ async function previewUSB(requests){
  try{const volumes=await invoke("list_usb_volumes");for(const [i,v] of volumes.entries()){const o=el("option",(v.label||"USB")+" · "+v.root);o.value=String(i);select.append(o);}const retained=volumes.findIndex(v=>v.id===usbDestination?.id&&v.root===usbDestination?.root);if(retained>=0)select.value=String(retained);status.textContent=volumes.length?"Select the destination to preview. No writes are performed.":"No eligible exFAT USB drives.";run.disabled=!volumes.length;
  run.onclick=async()=>{run.disabled=true;select.disabled=true;out.replaceChildren();try{const v=volumes[Number(select.value)];const p=await invoke("preview_usb_transfer",{id:v.id,root:v.root,requests});out.append(el("p","Required: "+p.required_bytes.toLocaleString()+" bytes · Available: "+p.free_bytes.toLocaleString()+" bytes"));for(const s of p.steps){out.append(el("h3",s.id+" · "+s.version),el("p",s.action+" · "+s.filename+(s.lock_new?" · Lock new build":"")));if(s.reason)out.append(el("p",s.reason));for(const f of s.preserve)out.append(el("p","Preserve: "+f));for(const f of s.retire_after_verified_commit)out.append(el("p","Retire only after verified commit: "+f));}for(const b of p.blockers)out.append(el("p","⚠ "+b));const dependencies=el("details");dependencies.open=true;dependencies.append(el("summary","Backend dependency and conflict review"));if(!p.dependencies?.length)dependencies.append(el("p","No declared relations to review in the selected artifacts."));for(const f of p.dependencies||[])dependencies.append(el("p",(f.blocking?"⚠ ":"✓ ")+f.owner+" → "+f.relation+" · "+f.message));out.append(dependencies);const provenance=el("details");provenance.append(el("summary","Resolved source artifacts"));for(const item of p.resolved||[]){provenance.append(el("h3",item.id+" · "+item.version),el("p",item.repository+" · "+item.tag+" · "+item.asset),el("p","Member: "+(item.member||"(archive root)")),el("p","Package SHA-256: "+item.sha256),el("p","Asset SHA-256: "+item.asset_sha256));if(item.bundle)provenance.append(el("p","Verified common archive: "+item.bundle.asset));}out.append(provenance);}catch(e){out.append(el("p",String(e)));}finally{run.disabled=false;select.disabled=false;}};
  }catch(e){status.textContent=String(e);}
+}
+
+
+function confirmUsbInstall(review){
+ return new Promise(resolve=>{
+  const d=el("dialog");d.className="spark-confirm source-import-review";
+  d.append(el("h2","Install packages to USB"),el("p",(review.volume.label||"USB")+" · "+review.volume.root+" · "+review.required_bytes.toLocaleString()+" bytes required"));
+  const list=el("div");list.className="manifest-import-list";
+  for(const p of review.packages)list.append(el("p",p.packageId+" · "+p.version+" · "+p.filename+(p.locked?" · Locked":"")));
+  d.append(list);
+  for(const warning of review.warnings)d.append(el("p",warning));
+  d.append(el("p","Experimental write test. Use a disposable or backed-up USB drive."));
+  const actions=el("div");actions.className="actions confirm-actions";
+  const cancel=el("button","Cancel"),ok=el("button","Install to USB");ok.className="primary-action";
+  cancel.onclick=()=>d.close("cancel");ok.onclick=()=>d.close("accept");
+  actions.append(cancel,ok);d.append(actions);document.body.append(d);
+  d.addEventListener("close",()=>{const accepted=d.returnValue==="accept";d.remove();resolve(accepted);},{once:true});
+  d.showModal();cancel.focus();
+ });
+}
+async function runUsbInstall(volume,recoveryId){
+ showInstallProgress("Revalidating USB destination");
+ const pause=el("button","Pause");pause.type="button";$("install-progress").append(pause);
+ let finished=false,polling=false;
+ pause.onclick=async()=>{pause.disabled=true;try{await invoke("pause_usb_install",{recoveryId});}catch(e){if(!finished){pause.disabled=false;$("status").textContent=String(e);}}};
+ const timer=setInterval(async()=>{
+  if(finished||polling)return;polling=true;
+  try{const s=await invoke("usb_install_status");if(!finished&&s.recovery_id===recoveryId){showInstallProgress(s.phase,s.completed,s.total);$("status").textContent=s.cancel_requested?"Pausing at safe boundary…":s.phase;if(s.cancel_requested)pause.disabled=true;}}
+  catch(e){if(!finished)$("status").textContent="Progress unavailable: "+String(e);}
+  finally{polling=false;}
+ },250);
+ try{return await invoke("execute_usb_install",{id:volume.id,root:volume.root,recoveryId,confirmed:true});}
+ finally{finished=true;clearInterval(timer);pause.remove();}
 }

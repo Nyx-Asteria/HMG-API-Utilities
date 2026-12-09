@@ -300,7 +300,7 @@ pub(crate) fn execute_fresh(
 }
 
 
-#[derive(Serialize)]
+#[derive(Clone,Serialize)]
 pub(crate) struct InstallReview{
  recovery_id:String,volume:Volume,packages:Vec<crate::transaction_journal::FileIntent>,
  required_bytes:u64,warnings:Vec<String>
@@ -308,13 +308,13 @@ pub(crate) struct InstallReview{
 // Read-only review of persisted exact bytes. No destination paths from
 // the intent are used for selection. A review is not an execution permit.
 #[tauri::command]
-pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,id:String,root:String,recovery_id:String)->Result<InstallReview,String>{
- let recovery=recovery.inner().clone();
+pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,recovery_id:String)->Result<InstallReview,String>{
+ let recovery=recovery.inner().clone();let session=session.inner().clone();
  tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
   let destination=crate::destination::Destination::open(path)?;
-  recovery.with_stored(destination.root(),&recovery_id,|_,stored|{
+  let review=recovery.with_stored(destination.root(),&recovery_id,|_,stored|{
    let intent=&stored.intent;
    if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Prepared transaction belongs to a different USB volume".into())}
    usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
@@ -335,6 +335,87 @@ pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::r
     "Publisher signatures and head-unit compatibility have not been independently verified.".into(),
     "Add-only installation: existing files are preserved; interrupted transfers may require recovery.".into()
    ]})
-  })
+  })?;
+  session.remember(review.clone())?;
+  Ok(review)
  }).await.map_err(|e|e.to_string())?
+}
+
+
+// Experimental execution is deliberately opt-in at launch, not enabled
+// in ordinary preview builds. No automatic execution or background retry.
+pub(crate) fn usb_execution_enabled()->bool{
+ std::env::var("SPARK_EXPERIMENTAL_USB_WRITE").as_deref()==Ok("1")
+}
+#[derive(Clone,Serialize)]
+pub(crate) struct InstallStatus{
+ running:bool,phase:String,completed:Option<usize>,total:Option<usize>,recovery_id:Option<String>,cancel_requested:bool
+}
+impl Default for InstallStatus{
+ fn default()->Self{Self{running:false,phase:"Idle".into(),completed:None,total:None,recovery_id:None,cancel_requested:false}}
+}
+#[derive(Default)]
+struct SessionState{review:Option<InstallReview>,status:InstallStatus,cancel:Option<std::sync::Arc<std::sync::atomic::AtomicBool>>}
+#[derive(Default)]
+pub(crate) struct InstallSession(std::sync::Mutex<SessionState>);
+impl InstallSession{
+ fn remember(&self,review:InstallReview)->Result<(),String>{
+  let mut s=self.0.lock().map_err(|_|"Installation session unavailable")?;
+  if s.status.running{return Err("Installation already running".into())}
+  s.review=Some(review);Ok(())
+ }
+ fn start(&self,id:&str,root:&str,recovery_id:&str)->Result<std::sync::Arc<std::sync::atomic::AtomicBool>,String>{
+  let mut s=self.0.lock().map_err(|_|"Installation session unavailable")?;
+  if s.status.running{return Err("Installation already running".into())}
+  let r=s.review.as_ref().ok_or("Review this installation before confirming")?;
+  if r.volume.id!=id||r.volume.root!=root||r.recovery_id!=recovery_id{return Err("Installation differs from reviewed transaction".into())}
+  s.review=None;
+  let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+  s.cancel=Some(cancel.clone());s.status=InstallStatus{running:true,phase:"Revalidating USB destination".into(),recovery_id:Some(recovery_id.into()),..Default::default()};
+  Ok(cancel)
+ }
+ fn update(&self,event:crate::install_transaction::Progress){
+  use crate::install_transaction::Progress::*;
+  if let Ok(mut s)=self.0.lock(){
+   let (phase,completed,total)=match event{
+    Checking=>("Checking transaction",None,None),
+    Staging{index,total}=>("Staging packages on USB",Some(index),Some(total)),
+    Publishing{index,total}=>("Publishing verified packages",Some(index),Some(total)),
+    CommittingInventory=>("Committing inventory",None,None),
+    Complete=>("Verified complete",None,None)
+   };
+   s.status.phase=phase.into();s.status.completed=completed;s.status.total=total;
+  }
+ }
+ fn finish(&self,phase:&str){
+  if let Ok(mut s)=self.0.lock(){s.status.running=false;s.status.phase=phase.into();s.cancel=None;}
+ }
+}
+#[tauri::command]
+pub fn usb_install_enabled()->bool{usb_execution_enabled()}
+#[tauri::command]
+pub fn usb_install_status(session:tauri::State<'_,std::sync::Arc<InstallSession>>)->Result<InstallStatus,String>{
+ Ok(session.0.lock().map_err(|_|"Installation session unavailable")?.status.clone())
+}
+#[tauri::command]
+pub fn pause_usb_install(session:tauri::State<'_,std::sync::Arc<InstallSession>>,recovery_id:String)->Result<(),String>{
+ let mut s=session.0.lock().map_err(|_|"Installation session unavailable")?;
+ if !s.status.running||s.status.recovery_id.as_deref()!=Some(recovery_id.as_str()){return Err("No matching active installation".into())}
+ s.cancel.as_ref().ok_or("No active cancellation handle")?.store(true,std::sync::atomic::Ordering::Release);
+ s.status.cancel_requested=true;Ok(())
+}
+#[tauri::command]
+pub async fn execute_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,recovery_id:String,confirmed:bool)->Result<String,String>{
+ if !usb_execution_enabled(){return Err("Experimental USB writing is disabled".into())}
+ if !confirmed{return Err("Explicit installation confirmation required".into())}
+ let recovery=recovery.inner().clone();let session=session.inner().clone();
+ let cancel=session.start(&id,&root,&recovery_id)?;
+ let worker=session.clone();
+ let result=tauri::async_runtime::spawn_blocking(move||execute_fresh(&recovery,&id,&root,&recovery_id,&cancel,&mut |p|worker.update(p))).await;
+ match result{
+  Ok(Ok(crate::install_transaction::Outcome::Complete))=>{session.finish("Verified complete");Ok("complete".into())},
+  Ok(Ok(crate::install_transaction::Outcome::Paused))=>{session.finish("Paused");Ok("paused".into())},
+  Ok(Err(e))=>{session.finish("Review required");Err(e)},
+  Err(e)=>{session.finish("Review required");Err(e.to_string())}
+ }
 }
