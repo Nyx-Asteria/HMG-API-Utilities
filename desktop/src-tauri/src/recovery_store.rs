@@ -100,7 +100,7 @@ impl AppRecovery{
   let dir=crate::destination::HeldDirectory::open(&self.base.join("InstallRecovery"))?;
   if dir.same_volume(destination){return Err("Local recovery storage is on selected destination filesystem".into())}
   let _process=ProcessLock::acquire(&dir)?;
-  let stored=load(dir.path(),id)?;
+  let stored=load_for_review(dir.path(),id)?;
   dir.check()?;destination.check()?;
   let result=run(dir.path(),&stored)?;
   dir.check()?;Ok(result)
@@ -110,6 +110,7 @@ impl AppRecovery{
   destination.check()?;payload.validate(intent)?;
   let dir=self.open(destination)?;
   let _process=ProcessLock::acquire(&dir)?;
+  reclaim_completed(dir.path())?;
   check_quota(dir.path(),intent,payload,QUOTA)?;
   let result=persist(dir.path(),intent,payload,reader)?;
   dir.check()?;destination.check()?;Ok(result)
@@ -131,12 +132,91 @@ fn check_quota(dir:&Path,intent:&IntentRecord,payload:&InventoryPayload,limit:u6
  if total.checked_add(extra).is_none_or(|n|n>limit)||count+intent.entries.len()+4>MAX_OBJECTS{return Err("Local recovery storage limit reached; existing transactions preserved".into())}
  Ok(())
 }
+fn completion_bytes(id:&str)->Vec<u8>{format!("SPARK completed transaction v1\n{id}\n").into_bytes()}
+fn completion_path(dir:&Path,id:&str)->Result<PathBuf,String>{
+ if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("Invalid transaction identifier".into())}
+ Ok(dir.join(format!("{id}.complete")))
+}
+fn is_complete(dir:&Path,id:&str)->Result<bool,String>{
+ let path=completion_path(dir,id)?;let expected=completion_bytes(id);
+ match fs::symlink_metadata(&path){
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+  Err(e)=>Err(e.to_string()),
+  Ok(m)=>{
+   if !plain(&m)||m.len()!=expected.len() as u64{return Err("Invalid completion record; preserved".into())}
+   let mut bytes=Vec::new();fs::File::open(path).map_err(|e|e.to_string())?.take(expected.len() as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+   if bytes!=expected{return Err("Completion record mismatch; preserved".into())}
+   Ok(true)
+  }
+ }
+}
+// Called only after the engine reports Complete and verifies the final USB
+// state, under the store lock. Marker committed before any reclamation.
+pub(crate) fn mark_complete(dir:&Path,id:&str)->Result<(),String>{
+ transaction_journal::load_with_inventory(dir,id)?;
+ let path=completion_path(dir,id)?;
+ let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
+ tmp.write_all(&completion_bytes(id)).and_then(|_|tmp.as_file().sync_all()).map_err(|e|e.to_string())?;
+ match tmp.persist_noclobber(&path){
+  Ok(f)=>f.sync_all().map_err(|e|e.to_string())?,
+  Err(e) if e.error.kind()==std::io::ErrorKind::AlreadyExists=>{},
+  Err(e)=>return Err(e.to_string())
+ }
+ if !is_complete(dir,id)?{return Err("Completion record readback failed".into())}
+ sync(dir)
+}
+// Only reclaim exact package objects referenced by completed records and
+// not referenced by ANY incomplete record. Orphans and foreign objects
+// remain untouched. A corrupt journal aborts planning before deletion.
+fn reclaim_completed(dir:&Path)->Result<u64,String>{
+ use std::collections::{BTreeMap,HashSet};
+ let held=crate::destination::HeldDirectory::open(dir)?;
+ let mut finished=BTreeMap::<String,u64>::new();let mut pending=HashSet::new();
+ let mut count=0usize;
+ for entry in fs::read_dir(dir).map_err(|e|e.to_string())?{
+  let entry=entry.map_err(|e|e.to_string())?;count+=1;
+  if count>MAX_OBJECTS{return Err("Recovery object count exceeds limit".into())}
+  let name=entry.file_name();let Some(id)=name.to_str().and_then(|n|n.strip_suffix(".json"))else{continue};
+  let r=transaction_journal::load(dir,id)?;
+  let done=is_complete(dir,id)?;
+  for e in r.entries{
+   if done{
+    if finished.insert(e.sha256.clone(),e.bytes).is_some_and(|old|old!=e.bytes){return Err("Conflicting recovery object lengths".into())}
+   }else{pending.insert(e.sha256);}
+  }
+ }
+ let mut candidates=Vec::new();
+ for (hash,size) in finished{
+  if pending.contains(&hash){continue}
+  let path=package_path(dir,&hash)?;
+  match fs::symlink_metadata(&path){
+   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
+   Err(e)=>return Err(e.to_string()),
+   Ok(_)=>{}
+  }
+  read_exact(dir,&hash,size)?;
+  candidates.push((hash,size,path));
+ }
+ let mut reclaimed=0u64;
+ for (hash,size,path) in candidates{
+  held.check()?;read_exact(dir,&hash,size)?;
+  fs::remove_file(path).map_err(|e|e.to_string())?;
+  reclaimed+=size;
+ }
+ sync(dir)?;Ok(reclaimed)
+}
 pub(crate) struct StoredTransaction{dir:PathBuf,pub id:String,pub intent:IntentRecord,pub payload:InventoryPayload}
 impl StoredTransaction{
+ pub(crate) fn completed(&self)->Result<bool,String>{is_complete(&self.dir,&self.id)}
  pub(crate) fn read_package(&self,index:usize)->Result<Vec<u8>,String>{
   let e=self.intent.entries.get(index).ok_or("Unknown stored package")?;
   read_exact(&self.dir,&e.sha256,e.bytes)
  }
+}
+fn load_for_review(dir:&Path,id:&str)->Result<StoredTransaction,String>{
+ if !is_complete(dir,id)?{return load(dir,id)}
+ let (intent,payload)=transaction_journal::load_with_inventory(dir,id)?;
+ Ok(StoredTransaction{dir:dir.to_owned(),id:id.into(),intent,payload})
 }
 pub(crate) fn load(dir:&Path,id:&str)->Result<StoredTransaction,String>{
  let (intent,payload)=transaction_journal::load_with_inventory(dir,id)?;
@@ -164,6 +244,27 @@ mod tests{
   let p=InventoryPayload{previous:Some(b"old".to_vec()),next:b"new".to_vec()};
   let r=IntentRecord{schema_version:1,volume_id:"test".into(),root:"/test".into(),capacity:1024*1024,destination_snapshot:digest(b"snapshot"),entries:bytes.iter().enumerate().map(|(i,b)|FileIntent{filename:format!("p{i}.zip"),sha256:digest(b),bytes:b.len() as u64,package_id:format!("p{i}"),version:"1".into(),locked:i==1}).collect(),previous_inventory_sha256:p.previous.as_deref().map(digest),next_inventory_sha256:digest(&p.next)};
   (r,p,bytes)
+ }
+ #[test]fn completed_payload_reclamation_preserves_shared_pending_and_unknown(){
+  let t=tempfile::tempdir().unwrap();let(r,p,b)=fixture();
+  let done=persist(t.path(),&r,&p,&mut |i|Ok(b[i].clone())).unwrap();
+  let mut pending=r.clone();pending.volume_id="other".into();pending.entries.truncate(1);
+  let other=persist(t.path(),&pending,&p,&mut |i|Ok(b[i].clone())).unwrap();
+  fs::write(t.path().join("foreign"),b"keep").unwrap();
+  mark_complete(t.path(),&done.id).unwrap();
+  assert_eq!(reclaim_completed(t.path()).unwrap(),3);
+  assert!(other.read_package(0).is_ok());
+  assert!(done.read_package(1).is_err());
+  assert!(load_for_review(t.path(),&done.id).unwrap().completed().unwrap());
+  assert_eq!(fs::read(t.path().join("foreign")).unwrap(),b"keep");
+  assert_eq!(reclaim_completed(t.path()).unwrap(),0);
+ }
+ #[test]fn corrupt_journal_prevents_reclamation(){
+  let t=tempfile::tempdir().unwrap();let(r,p,b)=fixture();
+  let s=persist(t.path(),&r,&p,&mut |i|Ok(b[i].clone())).unwrap();
+  mark_complete(t.path(),&s.id).unwrap();
+  fs::write(t.path().join(format!("{}.json","b".repeat(64))),b"bad").unwrap();
+  assert!(reclaim_completed(t.path()).is_err());assert!(s.read_package(0).is_ok());
  }
  #[test]fn process_lock_excludes_second_handle_and_releases(){
   let t=tempfile::tempdir().unwrap();let dir=crate::destination::HeldDirectory::open(t.path()).unwrap();

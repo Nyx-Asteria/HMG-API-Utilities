@@ -270,6 +270,7 @@ pub(crate) fn execute_fresh(
  // Destination layout only after validating the original exact snapshot.
  let local_guard=crate::destination::HeldDirectory::open(path)?;
  recovery.with_stored(&local_guard,recovery_id,|local,stored|{
+  if stored.completed()?{return Err("Transaction already completed; prepare a new installation".into())}
   let intent=&stored.intent;
   if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Prepared transaction belongs to a different USB volume".into())}
   usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
@@ -295,7 +296,9 @@ pub(crate) fn execute_fresh(
   let stage=OwnedStage::create(&destination,stored)?;
   let updates=destination.updates().ok_or("Missing updates directory")?;
   let mut guard=||{local_guard.check()?;stage.check(&destination)?;stage.review_entries(stored)};
-  install_transaction::execute_held(local,&stored.id,destination.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)
+  let result=install_transaction::execute_held(local,&stored.id,destination.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)?;
+  if result==install_transaction::Outcome::Complete{crate::recovery_store::mark_complete(local,&stored.id)?;}
+  Ok(result)
  })
 }
 
@@ -315,6 +318,7 @@ pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::r
   let path=Path::new(&volume.root);
   let destination=crate::destination::Destination::open(path)?;
   let review=recovery.with_stored(destination.root(),&recovery_id,|_,stored|{
+   if stored.completed()?{return Err("Transaction already completed; prepare a new installation".into())}
    let intent=&stored.intent;
    if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Prepared transaction belongs to a different USB volume".into())}
    usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
@@ -489,7 +493,7 @@ pub async fn review_usb_recovery(recovery:tauri::State<'_,std::sync::Arc<crate::
   let review=recovery.with_stored(d.root(),&recovery_id,|_,stored|{
    let stage=crate::owned_stage::OwnedStage::reopen(&d,stored)?;
    let (state,required_bytes)=review_resume(&volume,&d,stored,&stage)?;
-   if state==crate::transaction::Recovery::Complete{return Err("Transaction already verified complete".into())}
+   if stored.completed()?||state==crate::transaction::Recovery::Complete{return Err("Transaction already verified complete".into())}
    let now=select_volume(&id,&root)?;
    if !same_volume(&volume,&now)||now.free<required_bytes{return Err("USB changed or insufficient recovery space".into())}
    Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:stored.intent.entries.clone(),required_bytes,resume:true,warnings:vec!["Resume only the exact reviewed transaction. Already published packages are verified; unknown files are preserved.".into(),"Publisher signatures and head-unit compatibility are not independently verified.".into()]})
@@ -502,11 +506,14 @@ fn execute_resume(recovery:&crate::recovery_store::AppRecovery,id:&str,root:&str
  let volume=select_volume(id,root)?;let d=Destination::open(Path::new(&volume.root))?;
  recovery.with_stored(d.root(),recovery_id,|local,stored|{
   let stage=OwnedStage::reopen(&d,stored)?;
+  if stored.completed()?{return Err("Transaction already completed; no recovery writes authorized".into())}
   let (_,required)=review_resume(&volume,&d,stored,&stage)?;
   let now=select_volume(id,root)?;
   if !same_volume(&volume,&now)||now.free<required{return Err("USB changed or insufficient recovery space".into())}
   let updates=d.updates().ok_or("Recovery updates directory missing")?;
   let mut guard=||{stage.check(&d)?;stage.review_entries(stored)};
-  install_transaction::execute_held(local,&stored.id,d.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)
+  let result=install_transaction::execute_held(local,&stored.id,d.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)?;
+  if result==install_transaction::Outcome::Complete{crate::recovery_store::mark_complete(local,&stored.id)?;}
+  Ok(result)
  })
 }
