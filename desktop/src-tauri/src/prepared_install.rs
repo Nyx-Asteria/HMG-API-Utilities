@@ -27,7 +27,7 @@ impl Prepared{
 // No destination path from the selected USB or UI is passed to the writer.
 // The actual reviewed intent remains unchanged; only the rehearsal copy has
 // a synthetic destination identity and root.
-fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut impl FnMut(usize)->Result<Vec<u8>,String>)->Result<(),String>{
+fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut impl FnMut(usize)->Result<Vec<u8>,String>,old_reader:&mut impl FnMut(&FileIntent)->Result<Vec<u8>,String>)->Result<(),String>{
  use std::{fs,io::Write,sync::atomic::AtomicBool};
  use crate::{install_transaction::{self,Outcome},transaction_journal};
  usb_inventory::validate_transaction_inventory(intent,payload)?;
@@ -40,6 +40,12 @@ fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut imp
   let mut file=fs::OpenOptions::new().create_new(true).write(true).open(root.join(usb_inventory::FILENAME)).map_err(|e|e.to_string())?;
   file.write_all(previous).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
  }
+ // Copy only reviewed retirement targets; never modify the original USB.
+ for old in &intent.retirements{
+  let bytes=old_reader(old)?;
+  if bytes.len() as u64!=old.bytes||digest(&bytes)!=old.sha256{return Err("Retirement source changed during rehearsal".into())}
+  fs::OpenOptions::new().write(true).create_new(true).open(updates.join(&old.filename)).and_then(|mut f|{f.write_all(&bytes)?;f.sync_all()}).map_err(|e|e.to_string())?;
+ }
  let mut r=intent.clone();
  r.volume_id="local-rehearsal".into();r.root=root.to_string_lossy().into_owned();
  r.destination_snapshot=digest(b"local-rehearsal");
@@ -51,6 +57,17 @@ fn rehearse_local(intent:&IntentRecord,payload:&InventoryPayload,reader:&mut imp
  let held_updates=destination.updates().ok_or("Missing rehearsal updates directory")?;
  let result=install_transaction::execute_held(&local,&stored.id,destination.root(),stage.held(),held_updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),&AtomicBool::new(false),&mut |_|{})?;
  if result!=Outcome::Complete||usb_inventory::read_exact(&root)?.as_deref()!=Some(payload.next.as_slice()){return Err("Local transaction rehearsal incomplete".into())}
+ if !r.retirements.is_empty(){
+  crate::media::retirement_phase(&destination,&stage,&stored,false)?;
+  crate::media::retirement_phase(&destination,&stage,&stored,true)?;
+  // Reopen the completed publication checkpoint before local completion.
+  crate::media::retirement_phase(&destination,&stage,&stored,false)?;
+  let final_bytes=usb_inventory::retirement_inventory(&r,payload)?;
+  if usb_inventory::read_exact(&root)?.as_deref()!=Some(final_bytes.as_slice()){return Err("Replacement rehearsal inventory mismatch".into())}
+  crate::recovery_store::mark_complete(&local,&stored.id)?;
+  stage.compact_retirement(&destination,&stored,&final_bytes)?;
+  for old in &r.retirements{if updates.join(&old.filename).exists(){return Err("Rehearsal retained old package in updates".into())}}
+ }
  Ok(())
 }
 impl Prepared{
@@ -58,13 +75,19 @@ impl Prepared{
   usb_inventory::validate_transaction_inventory(&self.intent,&self.payload)?;
   crate::recovery_store::persist(dir,&self.intent,&self.payload,&mut |i|self.read_package(i))
  }
- pub(crate) fn rehearse(&self)->Result<PreparedSummary,String>{
+ pub(crate) fn rehearse(&self,source:&crate::destination::Destination)->Result<PreparedSummary,String>{
   // Exercise durable recovery storage as part of the existing local-only
   // preview. Do not accumulate persistent transactions from previews.
   let local=tempfile::Builder::new().prefix("spark-recovery-test-").tempdir().map_err(|e|e.to_string())?;
   let stored=self.persist_local(local.path())?;let id=stored.id.clone();drop(stored);
   let reopened=crate::recovery_store::load(local.path(),&id)?;
-  rehearse_local(&reopened.intent,&reopened.payload,&mut |i|reopened.read_package(i))?;
+  rehearse_local(&reopened.intent,&reopened.payload,&mut |i|reopened.read_package(i),&mut |old|{
+   use std::io::Read;
+   source.check()?;let updates=source.updates().ok_or("Missing retirement source directory")?;
+   crate::publication::relative_verify(updates,&old.filename,&old.sha256,old.bytes)?;
+   let mut bytes=Vec::new();std::fs::File::open(updates.path().join(&old.filename)).map_err(|e|e.to_string())?.take(old.bytes+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+   source.check()?;Ok(bytes)
+  })?;
   let mut summary=self.summary();summary.local_rehearsal_verified=true;Ok(summary)
  }
 }
@@ -118,14 +141,27 @@ mod tests{
   (intent,InventoryPayload{previous,next},bytes)
  }
  #[test]fn real_zip_and_inventory_rehearsal(){
-  for prior in [false,true]{let (r,p,b)=fixture(prior);rehearse_local(&r,&p,&mut |_|Ok(b.clone())).unwrap();assert_eq!(r.root,"not-a-real-path");}
+  for prior in [false,true]{let (r,p,b)=fixture(prior);rehearse_local(&r,&p,&mut |_|Ok(b.clone()),&mut |_|Err("Unexpected retirement".into())).unwrap();assert_eq!(r.root,"not-a-real-path");}
+ }
+ #[test]fn replacement_rehearsal_with_exact_old_bytes(){
+  let (mut r,mut p,b)=fixture(false);
+  let old=b"reviewed older archive".to_vec();
+  let target=FileIntent{filename:"example-old.zip".into(),package_id:r.entries[0].package_id.clone(),version:"0.9".into(),sha256:digest(&old),bytes:old.len() as u64,locked:false};
+  let prior=usb_inventory::Manifest{schema_version:1,builds:vec![Build{filename:target.filename.clone(),id:target.package_id.clone(),version:target.version.clone(),sha256:target.sha256.clone(),locked:false,provenance:None},Build{filename:"locked.zip".into(),id:target.package_id.clone(),version:"0.8".into(),sha256:"c".repeat(64),locked:true,provenance:None}]};
+  let additions=usb_inventory::parse(&p.next).unwrap().builds;
+  p.previous=Some(serde_json::to_vec(&prior).unwrap());p.next=usb_inventory::append_verified(p.previous.as_deref(),&additions).unwrap();
+  r.previous_inventory_sha256=p.previous.as_deref().map(digest);r.next_inventory_sha256=digest(&p.next);r.retirements=vec![target];
+  rehearse_local(&r,&p,&mut |_|Ok(b.clone()),&mut |_|Ok(old.clone())).unwrap();
+  assert!(rehearse_local(&r,&p,&mut |_|Ok(b.clone()),&mut |_|Ok(b"wrong".to_vec())).is_err());
+  let final_inventory=usb_inventory::parse(&usb_inventory::retirement_inventory(&r,&p).unwrap()).unwrap();
+  assert!(final_inventory.builds.iter().any(|x|x.filename=="locked.zip"&&x.locked));
  }
  #[test]fn rejects_changed_package(){
-  let (r,p,_)=fixture(true);assert!(rehearse_local(&r,&p,&mut |_|Ok(b"tampered".to_vec())).is_err());
+  let (r,p,_)=fixture(true);assert!(rehearse_local(&r,&p,&mut |_|Ok(b"tampered".to_vec()),&mut |_|Err("Unexpected retirement".into())).is_err());
  }
  #[test]fn rejects_changed_old_lock_even_with_matching_digest(){
   let (mut r,mut p,b)=fixture(true);let mut m=usb_inventory::parse(&p.next).unwrap();m.builds[0].locked=false;
   p.next=serde_json::to_vec(&m).unwrap();r.next_inventory_sha256=digest(&p.next);
-  assert!(rehearse_local(&r,&p,&mut |_|Ok(b.clone())).is_err());
+  assert!(rehearse_local(&r,&p,&mut |_|Ok(b.clone()),&mut |_|Err("Unexpected retirement".into())).is_err());
  }
 }

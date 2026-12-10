@@ -445,3 +445,7 @@ Completed metadata stages with retained local receipts now appear as Ready for e
 
 ## Replacement recovery audit
 Retirement now rechecks the original destination snapshot (excluding exact verified new packages and reconstructing old entries from retained staged bytes) immediately before moving old builds. Unmarked final inventory requires every retired payload still present and exact; missing retired files only become acceptable after durable local completion during cleanup. Verify staged retirement bytes before final inventory publication and before declaring completion. New fresh transactions refuse outstanding prior edit/install stages using the existing guard. Completed retirement cleanup also includes exact final inventory part if present. These are source-level changes, not yet native-tested. Full replacement rehearsal and native integration remain required.
+
+
+## Full replacement rehearsal foundation
+Preparation now reads only exact reviewed old target bytes from the held USB destination, copies them into a private sandbox, and exercises the same native retirement phase after normal package publication. Rechecks final checkpoint, marks local completion and compacts staging, without writing the source USB. Added native replacement rehearsal fixture and mismatched old-byte rejection. Locked prior metadata retention asserted; physical locked-file and multi-target interruption fixtures still pending. Native tests have not run yet.

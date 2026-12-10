@@ -685,7 +685,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
    let destination=preview.destination;
    let (destination,summary,recovery_id)=tauri::async_runtime::spawn_blocking(move||{
     destination.check()?;
-    let summary=prepared.rehearse()?;
+    let summary=prepared.rehearse(&destination)?;
     let recovery_id=if let Some(recovery)=recovery{
      let saved=recovery.save(destination.root(),&prepared.intent,&prepared.payload,&mut |i|prepared.read_package(i))?;
      Some(saved.id)
@@ -703,7 +703,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
 
 // Retirement is a second, restartable phase within the original owned stage.
 // It never starts until all replacement packages and append inventory verify.
-fn retirement_phase(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction,execute:bool)->Result<(),String>{
+pub(crate) fn retirement_phase(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction,execute:bool)->Result<(),String>{
  use crate::{publication as p,transaction::Observed};
  let intent=&stored.intent;if intent.retirements.is_empty(){return Ok(())}
  let updates=d.updates().ok_or("Missing updates directory")?;let held=stage.held();
