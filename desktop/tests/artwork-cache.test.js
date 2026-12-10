@@ -1,0 +1,28 @@
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
+const app=fs.readFileSync(path.join(__dirname,"../ui/app.js"),"utf8");
+const start=app.indexOf("const artworkRequests=new Map()");
+const end=app.indexOf("function artwork(p,",start);
+assert(start>=0&&end>start);
+const pending=[];
+const ctx=vm.createContext({invoke:(command,args)=>new Promise((resolve,reject)=>pending.push({args,resolve,reject})),sources:[],updateArtworkIndicators:()=>{}});
+vm.runInContext(app.slice(start,end)+"\nthis.api={fetchArtwork,invalidateArtwork,revalidateArtwork,artworkRequests,artworkInFlight};",ctx);
+const {api}=ctx;
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+(async()=>{
+ const first=api.fetchArtwork("a/b","icon.png","p","icon");
+ assert.equal(first,api.fetchArtwork("a/b","icon.png","p","icon"));
+ await flush();assert.equal(pending.length,1);
+ api.invalidateArtwork(["a/b"]);
+ const next=api.fetchArtwork("a/b","icon.png","p","icon");
+ await flush();assert.equal(pending.length,1,"refresh must wait for prior write");
+ pending[0].resolve({data:"old"});await first;await flush();
+ assert.equal(pending.length,2);assert.equal(pending[1].args.refresh,true);
+ pending[1].resolve({data:"new"});await next;await flush();
+ assert.equal((await api.fetchArtwork("a/b","icon.png","p","icon")).data,"new");
+ const failure=api.fetchArtwork("a/b","tile.png","p","tile");await flush();
+ pending[2].reject(Error("offline"));await assert.rejects(failure);await flush();
+ const retry=api.fetchArtwork("a/b","tile.png","p","tile");await flush();assert.equal(pending.length,4);
+ pending[3].resolve({data:"recovered"});assert.equal((await retry).data,"recovered");
+ console.log("Artwork cache request ordering passed");
+})().catch(e=>{console.error(e);process.exitCode=1;});

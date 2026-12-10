@@ -461,3 +461,7 @@ Owner requested reversible red center-out hover fill on trash button, white open
 
 ## Artwork cache audit
 Windows native validation succeeded at fa89b94. Artwork frontend now separates pending requests from bounded completed image cache, avoids retaining revalidation data URLs indefinitely, retries failed requests, and clears pending references on explicit refresh; warnings use normalized path keys and tolerate absent indicator nodes. Native cache reads are bounded and reject symlink/reparse objects, with valid PNG/corruption/replacement test. Native and frontend validation of this patch pending. Remaining: verify actual publisher/community artwork in integrated build, refresh generation race and visual layout as needed.
+
+
+## Artwork refresh ordering
+Native and frontend validation passed at 1b1ba34. Added shared invalidation helper, generation guards for stale warning/image callbacks, per-artwork request serialization across refresh so an older cache write cannot overtake a newer one, and a frontend VM regression test exercising actual app cache functions. This does not cancel already-running HTTP requests; newer same-key requests wait for the prior one. New CI pending. Physical visual verification remains part of test pass 5.
