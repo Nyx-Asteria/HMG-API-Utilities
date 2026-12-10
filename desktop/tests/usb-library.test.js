@@ -29,3 +29,16 @@ const updates=U.updateGroups([{repository:"a/b",packageId:"x",update:{state:"ava
 const deletionRows=[{filename:"one.zip",package:{sha256:"a"},association:{lock_state:"unlocked"}},{filename:"two.zip",package:{sha256:"b"},association:{lock_state:"locked"}},{filename:"three.zip",package:{sha256:"c"},association:{lock_state:"unknown"}}];const deletionSelection=new Set(deletionRows.map(U.deleteKey));assert.deepEqual(U.reconcileDeletion(deletionRows,deletionSelection).map(r=>r.filename),["one.zip"]);assert.equal(U.reconcileDeletion([{...deletionRows[0],package:{sha256:"changed"}}],deletionSelection).length,0);
 
 assert.deepEqual(U.diagnosticPaths([{path:"NCPU_logs/NCPU_Session_1_Short.log"},{path:"NCPU_logs/NCPU_Session_1_Short.log"},{path:"SPARK-TXN-123/hidden.log"},{path:"photos/image.png"},{path:"test.log",directory:true}]),["NCPU_logs/NCPU_Session_1_Short.log"]);
+
+// Folder identity, unrelated files, and ambiguous session variants.
+assert.equal(U.logCategory("random/NCPU_Session_1_Short.log"),"Unknown");
+assert.equal(U.logCategory("NCPU_backup/a.log"),"Unknown");
+assert.equal(U.logCategory("hmgapi/updates/manifest.json"),null);
+assert.equal(U.logCategory("HMGAPI/other/test.log"),"Unknown");
+assert.equal(U.logCategory("HMGAPI/logs/core.log"),"Other HMG-API Official");
+assert.equal(U.logCategory("HMGAPI/CarReports/report.json"),"Car Report");
+assert.equal(U.logCategory("NCPU_logs/NWP_logs/conflict.log"),"Unknown");
+assert.equal(U.logCategory("nCpU_LoGs/a.log"),"NCPU");
+assert.equal(U.logCategory("SPARK-EDIT-123/NCPU_logs/a.log"),null);
+const duplicate=U.groupLogs([{path:"NCPU_logs/NCPU_Session_1_Short.log"},{path:"NCPU_logs/NCPU_Session_1_Short.txt"}]);
+assert.equal(duplicate[0].files.length,2);assert.equal(new Set(duplicate[0].files.map(f=>f.label)).size,2);

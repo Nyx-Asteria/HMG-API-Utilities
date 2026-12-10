@@ -421,3 +421,7 @@ Directory browse is best effort for inaccessible or disappearing child paths, re
 
 ## Diagnostic bundle export
 USB log viewer now exports one raw original file, one session ZIP, selected category ZIP, or all detected logs ZIP. Native ZIP writer preserves original relative paths and bytes, rejects traversal, case-insensitive duplicates and transaction internals, bounds files (1024), per-file size (16 MiB) and total expanded size (256 MiB), writes to temporary file on a different volume then publishes without overwriting. Native tests cover original bytes including non-UTF8 and sparse session paths, rejected unsafe paths. Contents shows inaccessible paths and log export warns when scan incomplete. Log recognition refinements and full native validation remain outstanding.
+
+
+## Conservative diagnostic classification
+Known package tabs now require exact export-folder names (case insensitive), not filename prefixes. Conflicting folder identities become Unknown; unrelated JSON/text under HMGAPI is not automatically a core diagnostic. Core and car-report categories use conservative explicit path conventions pending real exports; unknown diagnostics retain original paths. Duplicate Short/Long variants are individually labeled rather than silently selected. Added regression cases for false positives and duplicate variants. Full native and physical validation still pending.
