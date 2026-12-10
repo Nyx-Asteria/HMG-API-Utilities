@@ -917,14 +917,14 @@ impl ResolvedTransfer{
    requires:self.requires.clone(),conflicts:self.conflicts.clone(),selected:true}
  }
 }
-pub(crate) fn transfer_candidates(store:&SourceStore,requests:&[PlanRequest],global_preference:&str)->Result<(Vec<crate::transfer_plan::Incoming>,Vec<ResolvedTransfer>),String>{
+pub(crate) fn transfer_candidates(store:&SourceStore,requests:&[PlanRequest],_global_preference:&str)->Result<(Vec<crate::transfer_plan::Incoming>,Vec<ResolvedTransfer>),String>{
     let guard=store.0.lock().map_err(|e|e.to_string())?;
     let state=read(&guard)?;
     let mut choices=Vec::new();let mut seen=HashSet::new();
     for request in requests{
         let key=key(&format!("https://github.com/{}",request.repository))?;
         if !seen.insert((key,request.package_id.clone())){return Err("Duplicate package selection".into())}
-        let alternatives=transfer_candidate(&state,request,global_preference).map_err(|e|format!("{}/{} @ {}: {e}",request.repository,request.package_id,request.tag))?;
+        let alternatives=transfer_candidate(&state,request,_global_preference).map_err(|e|format!("{}/{} @ {}: {e}",request.repository,request.package_id,request.tag))?;
         choices.push(alternatives);
     }
     let review_choices:Vec<Vec<_>>=choices.iter().map(|xs|xs.iter().map(|(_,r)|r.review_package()).collect()).collect();
@@ -958,7 +958,6 @@ fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)-
     let unique:HashSet<_>=candidates.iter().map(|(_,c)|(&c.version,&c.sha256)).collect();
     if unique.len()!=1{return Err("Multiple distinct builds in this release; review manually".into())}
     candidates.sort_by_key(|(a,c)|(if c.path=="(archive root)"{0}else if a.candidates.len()==1{1}else{2},a.asset.clone(),c.path.clone()));
-    let preference=s.preferences.get(&p.id).map(String::as_str).unwrap_or(global_preference);
     // Historical/manual choice is always protected when preferred status is unknown.
     let preferred={
         let mut eligible:Vec<_>=d.releases.iter().filter(|r|!r.draft).filter(|r|{
@@ -970,7 +969,7 @@ fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)-
             }else{false}
         }).collect();
         eligible.sort_by(|a,b|b.published_at.cmp(&a.published_at).then(a.tag_name.cmp(&b.tag_name)));
-        if eligible.len()==1{Some(eligible[0].tag_name.clone())}else if preference=="commit"{s.package_commit_resolutions.get(&p.id).and_then(|x|if x.status=="resolved"{x.tag.clone()}else{None})}else{eligible.into_iter().find(|r|r.prerelease==(preference=="prerelease")).map(|r|r.tag_name.clone())}
+        eligible.first().map(|r|r.tag_name.clone())
     };
     let mut alternatives=Vec::new();
     for (a,c) in candidates{

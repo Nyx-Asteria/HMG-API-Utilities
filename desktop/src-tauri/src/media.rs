@@ -481,7 +481,8 @@ pub async fn prepare_usb_recovery(store:tauri::State<'_,crate::sources::SourceSt
 async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::Store,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:bool,recovery:Option<std::sync::Arc<crate::recovery_store::AppRecovery>>,update_targets:Vec<UpdateTarget>)->Result<TransferPreview,String>{
  use crate::transfer_plan::{Existing,Lock,plan};
  if requests.is_empty()||requests.len()>crate::limits::PACKAGES{return Err("Select between 1 and 256 package releases".into())}
- let preference={let p=settings.0.lock().map_err(|e|e.to_string())?;crate::read_settings(&p)?.release_preference};
+ let _=settings;
+ let preference="latest";
  let (incoming,resolved)=crate::sources::transfer_candidates(store,&requests,&preference)?;
  let mut planning_incoming=incoming.clone();
  if update_targets.len()>512{return Err("Too many update targets".into())}
@@ -509,7 +510,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   for target in &update_targets{
    let index=update_keys.iter().position(|(repo,pkg)|repo==&target.repository&&pkg==&target.package_id).ok_or("Update target has no matching request")?;
    let new=&planning_incoming[index];
-   if new.intent==crate::transfer_plan::Intent::AddHistorical{return Err("Update must use the preferred published release".into())}
+   if new.intent==crate::transfer_plan::Intent::AddHistorical{return Err("Update must use the latest published release".into())}
    if !seen.insert(target.filename.to_ascii_lowercase()){return Err("Duplicate update target".into())}
    let row=entries.iter().find(|r|r.filename==target.filename&&r.package.as_ref().is_some_and(|p|p.id==new.id&&p.sha256==target.sha256)).ok_or("Installed update target changed")?;
    let old=row.package.as_ref().unwrap();

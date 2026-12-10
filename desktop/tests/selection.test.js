@@ -18,13 +18,11 @@ assert.equal(S.buildRequests([row,row]).requests.length,0);
 assert.equal(S.buildRequests([{...row,error:"stale"}]).requests.length,0);
 console.log("Selection and exact-candidate review tests passed");
 
-const channelHistory=[{tag_name:"v3-rc",prerelease:true},{tag_name:"v2",prerelease:false},{tag_name:"v1",prerelease:false}];
-assert.equal(S.preferredTarget(channelHistory,"stable").tag_name,"v2");
-assert.equal(S.preferredTarget(channelHistory,"prerelease").tag_name,"v3-rc");
-assert.equal(S.preferredTarget(channelHistory,"commit","missing"),null);
-for(const preference of ["stable","prerelease","commit"]){
- assert.equal(S.preferredTarget(channelHistory.slice(0,1),preference).tag_name,"v3-rc");
- assert.equal(S.preferredTarget([{tag_name:"v1",prerelease:false}],preference).tag_name,"v1");
- assert.equal(S.preferredTarget([],preference),null);
-}
+const channelHistory=[{tag_name:"v2",prerelease:false,published_at:"2026-12-01T00:00:00Z"},{tag_name:"v3-rc",prerelease:true,published_at:"2026-12-03T00:00:00Z"},{tag_name:"draft",draft:true,published_at:"2026-12-04T00:00:00Z"}];
+assert.equal(S.preferredTarget(channelHistory).tag_name,"v3-rc");
+assert.equal(S.preferredTarget([...channelHistory,{tag_name:"v3",prerelease:false,published_at:"2026-12-05T00:00:00Z"}]).tag_name,"v3");
+assert.equal(S.preferredTarget(channelHistory,"stable").tag_name,"v3-rc");
+assert.equal(S.preferredTarget(channelHistory.slice(0,1)).tag_name,"v2");
+assert.equal(S.preferredTarget([]),null);
+assert.equal(S.choose({history:channelHistory,preferred:S.preferredTarget(channelHistory),manual:"v2"}).tag,"v2");
 assert.equal(S.buildRequests([{...row,tag:"v2",candidate:null,error:"Inspection failed"}]).requests.length,0);

@@ -6,14 +6,12 @@ const SparkSelection=(()=>{
    const r=history.find(r=>r.tag_name===manual);
    return r?{tag:r.tag_name,manual:true}:{tag:null,manual:true,reason:"Previously selected release no longer available; choose again."};
   }
-  return preferred?{tag:preferred.tag_name,manual:false}:{tag:null,manual:false,reason:"No preferred release; choose a published release explicitly."};
+  return preferred?{tag:preferred.tag_name,manual:false}:{tag:null,manual:false,reason:"No published release available."};
  }
  // Declared history establishes the preferred target, even if its inspection fails.
  // Never silently choose an older target just because the newest is not ready.
- function preferredTarget(history,preference,resolvedTag){
-  if(history.length===1)return history[0];
-  if(preference==="commit")return history.find(r=>r.tag_name===resolvedTag)||null;
-  return history.find(r=>r.prerelease===(preference==="prerelease"))||null;
+ function preferredTarget(history){
+  return [...history].filter(r=>!r.draft).sort((a,b)=>cmp(b.published_at||"",a.published_at||"")||cmp(a.tag_name,b.tag_name))[0]||null;
  }
  function uniqueCandidate(candidates){
   const identities=new Set(candidates.map(x=>JSON.stringify([x.candidate.id,x.candidate.version,x.candidate.sha256])));
