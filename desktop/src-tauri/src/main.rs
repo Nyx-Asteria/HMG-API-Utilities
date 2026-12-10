@@ -25,9 +25,9 @@ mod collections;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-struct Settings { schema_version: u32, theme: String, display_mode: String, catalog_sort: String }
+struct Settings { schema_version: u32, theme: String, display_mode: String, catalog_sort: String, #[serde(default, skip_serializing)] release_preference: Option<String> }
 impl Default for Settings {
-    fn default() -> Self { Self { schema_version: 1, theme: "kia".into(), display_mode: "icons".into(), catalog_sort: "alphabetical".into() } }
+    fn default() -> Self { Self { schema_version: 1, theme: "kia".into(), display_mode: "icons".into(), catalog_sort: "alphabetical".into(), release_preference: None } }
 }
 impl Settings {
     fn validate(&self) -> Result<(), String> {
@@ -42,7 +42,7 @@ impl Settings {
 struct Store(Mutex<PathBuf>);
 fn read_settings(path: &std::path::Path) -> Result<Settings, String> {
     match fs::read(path) {
-        Ok(bytes) => { let mut s: Settings = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?; if s.display_mode=="previews"{s.display_mode="icons".into();} s.validate()?; Ok(s) },
+        Ok(bytes) => { let mut s: Settings = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?; if s.display_mode=="previews"{s.display_mode="icons".into();} s.release_preference=None; s.validate()?; Ok(s) },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(e) => Err(e.to_string())
     }
@@ -125,6 +125,7 @@ mod tests {
     #[test] fn sort_settings_migrate() {
         let s: Settings = serde_json::from_str(r#"{"schema_version":1,"theme":"kia","display_mode":"icons","release_preference":"stable"}"#).unwrap();
         assert_eq!(s.catalog_sort,"alphabetical"); assert!(s.validate().is_ok());
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");fs::write(&path,r#"{"schema_version":1,"theme":"genesis","display_mode":"list","release_preference":"commit"}"#).unwrap();let migrated=read_settings(&path).unwrap();assert_eq!(migrated.theme,"genesis");assert_eq!(migrated.display_mode,"list");assert!(migrated.release_preference.is_none());write_settings(&path,&migrated).unwrap();assert!(!fs::read_to_string(path).unwrap().contains("release_preference"));
         let mut s=s; s.catalog_sort="updated".into();assert!(s.validate().is_ok());
         s.catalog_sort="unknown".into();assert!(s.validate().is_err());
     }
