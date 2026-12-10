@@ -453,3 +453,7 @@ Preparation now reads only exact reviewed old target bytes from the held USB des
 
 ## Replacement checkpoint fixtures and native validation
 Added two-package retirement fixture covering five exact checkpoint layouts from appended inventory through final publication. Fixture verifies locked and unrelated file bytes, new package bytes, retirement inventory, reopen and idempotent cleanup. Fixed tree snapshot moved-name use. Added separate Windows native validation workflow (tests only, no release artifact), triggered by its initial commit or manual dispatch. Existing frontend and journal checks passed on earlier commits; full native results pending.
+
+
+## Action icon refinement
+Owner requested reversible red center-out hover fill on trash button, white open can on hover and red closed can at rest; disabled state remains neutral. Locked state uses distinct amber, unlocked neutral; Hyundai Light gets darker contrast colors. Keyboard focus mirrors hover and reduced-motion is honored. Native validation compiled successfully with 119/121 tests passing; two replacement fixtures incorrectly marked incoming replacement locked, contrary to journal requirements. Corrected fixture metadata without weakening production validation. Subsequent CI pending.

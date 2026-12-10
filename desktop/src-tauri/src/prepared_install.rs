@@ -145,10 +145,11 @@ mod tests{
  }
  #[test]fn replacement_rehearsal_with_exact_old_bytes(){
   let (mut r,mut p,b)=fixture(false);
+  r.entries[0].locked=false;
   let old=b"reviewed older archive".to_vec();
   let target=FileIntent{filename:"example-old.zip".into(),package_id:r.entries[0].package_id.clone(),version:"0.9".into(),sha256:digest(&old),bytes:old.len() as u64,locked:false};
   let prior=usb_inventory::Manifest{schema_version:1,builds:vec![Build{filename:target.filename.clone(),id:target.package_id.clone(),version:target.version.clone(),sha256:target.sha256.clone(),locked:false,provenance:None},Build{filename:"locked.zip".into(),id:target.package_id.clone(),version:"0.8".into(),sha256:"c".repeat(64),locked:true,provenance:None}]};
-  let additions=usb_inventory::parse(&p.next).unwrap().builds;
+  let mut additions=usb_inventory::parse(&p.next).unwrap().builds;additions[0].locked=false;
   p.previous=Some(serde_json::to_vec(&prior).unwrap());p.next=usb_inventory::append_verified(p.previous.as_deref(),&additions).unwrap();
   r.previous_inventory_sha256=p.previous.as_deref().map(digest);r.next_inventory_sha256=digest(&p.next);r.retirements=vec![target];
   rehearse_local(&r,&p,&mut |_|Ok(b.clone()),&mut |_|Ok(old.clone())).unwrap();
@@ -162,6 +163,7 @@ mod tests{
   use crate::{destination::Destination,owned_stage::OwnedStage,publication as pubn,install_transaction::{self,Outcome}};
   for checkpoint in 0..5{
    let (mut r,mut p,b)=fixture(false);
+   r.entries[0].locked=false;
    let second={use std::io::{Cursor,Write};let mut w=zip::ZipWriter::new(Cursor::new(Vec::new()));w.start_file("mod.json",zip::write::SimpleFileOptions::default()).unwrap();w.write_all(br#"{"id":"beta","name":"Beta","version":"2.0","hmgapi":"*"}"#).unwrap();w.finish().unwrap().into_inner()};
    let old_bytes=[b"old alpha".to_vec(),b"old beta".to_vec()];
    let locked=b"locked historical bytes";
