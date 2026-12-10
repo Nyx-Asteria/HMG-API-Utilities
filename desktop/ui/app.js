@@ -852,11 +852,11 @@ function renderUSBExtras(){
  logs.replaceChildren();tabs.replaceChildren();contents.replaceChildren();crumb.replaceChildren();
  if(!tree){logs.append(el("p","Connect a USB to view logs."));contents.append(el("p","Connect a USB to view contents."));return;}
  const entries=tree.entries.filter(e=>!SparkUsbLibrary.internal(e.path)||$("usb-show-internal").checked);
- const found=entries.filter(e=>!e.directory).map(e=>({e,category:SparkUsbLibrary.logCategory(e.path)})).filter(x=>x.category);
- const categories=["NCPU","STBT","NWP","Comfort","Car Report","Other HMG-API Official","Unknown"].filter(c=>found.some(x=>x.category===c));
+ const found=entries.filter(e=>!e.directory&&!SparkUsbLibrary.internal(e.path)).map(e=>({e,category:SparkUsbLibrary.logCategory(e.path)})).filter(x=>x.category);
+ const categories=SparkUsbLibrary.visibleCategories(entries);
  if(!categories.includes(logTab))logTab=categories[0]||null;
- for(const c of categories){const b=el("button",c);b.setAttribute("aria-pressed",String(c===logTab));b.onclick=()=>{logTab=c;renderUSBExtras();};tabs.append(b);}
- if(!found.length)logs.append(el("p","No recognized logs found."));
+ for(const c of categories){const b=el("button",SparkUsbLibrary.labels[c]);b.setAttribute("aria-pressed",String(c===logTab));b.onclick=()=>{logTab=c;renderUSBExtras();};tabs.append(b);}
+ tabs.hidden=!categories.length;if(!categories.length)logs.append(el("p","No logs found on this USB."));
  for(const group of SparkUsbLibrary.groupLogs(found.filter(x=>x.category===logTab).map(x=>x.e))){const row=el("article");row.className="usb-file-row";const info=el("div");info.append(el("strong",group.name));const actions=el("div");actions.className="actions";for(const e of group.files){const b=el("button",e.kind==="short"?"Short":e.kind==="long"?"Long":"Open");b.onclick=()=>openUSBLog(v,e);actions.append(b);}row.append(info,actions);logs.append(row);}
  if(usbFolder&&!entries.some(e=>e.directory&&e.path===usbFolder))usbFolder="";
  const segments=usbFolder?usbFolder.split("/"):[];

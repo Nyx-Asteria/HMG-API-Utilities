@@ -168,7 +168,7 @@ pub(crate) fn mark_complete(dir:&Path,id:&str)->Result<(),String>{
 // Only reclaim exact package objects referenced by completed records and
 // not referenced by ANY incomplete record. Orphans and foreign objects
 // remain untouched. A corrupt journal aborts planning before deletion.
-fn reclaim_completed(dir:&Path)->Result<u64,String>{
+pub(crate) fn reclaim_completed(dir:&Path)->Result<u64,String>{
  use std::collections::{BTreeMap,HashSet};
  let held=crate::destination::HeldDirectory::open(dir)?;
  let mut finished=BTreeMap::<String,u64>::new();let mut pending=HashSet::new();

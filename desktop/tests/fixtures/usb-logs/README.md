@@ -1,0 +1,2 @@
+# USB log fixtures
+Copy the contents of this folder (not the folder itself) to a disposable test USB. Do not replace existing files. These are synthetic logs, not vehicle data. Expected categories: CarPlay Ultra, Wireless Projection, Comfort, Unknown. NCPU session 1 has short and long versions. STBT, Car Report and HMG-API tabs must be absent. Other/nested/keep.txt is an unrelated file and must remain unchanged. Remove fixture files only when finished.

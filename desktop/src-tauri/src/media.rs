@@ -377,7 +377,11 @@ pub(crate) fn execute_fresh(
   let updates=destination.updates().ok_or("Missing updates directory")?;
   let mut guard=||{local_guard.check()?;stage.check(&destination)?;stage.review_entries(stored)};
   let result=install_transaction::execute_held(local,&stored.id,destination.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)?;
-  if result==install_transaction::Outcome::Complete{crate::recovery_store::mark_complete(local,&stored.id)?;}
+  if result==install_transaction::Outcome::Complete{
+   crate::recovery_store::mark_complete(local,&stored.id)?;
+   if let Err(e)=stage.compact_completed(&destination,stored){eprintln!("[Warning] Completed USB stage retained: {e}");}
+   if let Err(e)=crate::recovery_store::reclaim_completed(local){eprintln!("[Warning] Completed local payload retained: {e}");}
+  }
   Ok(result)
  })
 }
@@ -606,7 +610,11 @@ fn execute_resume(recovery:&crate::recovery_store::AppRecovery,id:&str,root:&str
   let updates=d.updates().ok_or("Recovery updates directory missing")?;
   let mut guard=||{stage.check(&d)?;stage.review_entries(stored)};
   let result=install_transaction::execute_held(local,&stored.id,d.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)?;
-  if result==install_transaction::Outcome::Complete{crate::recovery_store::mark_complete(local,&stored.id)?;}
+  if result==install_transaction::Outcome::Complete{
+   crate::recovery_store::mark_complete(local,&stored.id)?;
+   if let Err(e)=stage.compact_completed(&d,stored){eprintln!("[Warning] Completed USB stage retained: {e}");}
+   if let Err(e)=crate::recovery_store::reclaim_completed(local){eprintln!("[Warning] Completed local payload retained: {e}");}
+  }
   Ok(result)
  })
 }

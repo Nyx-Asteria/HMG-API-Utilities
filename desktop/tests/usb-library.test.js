@@ -13,3 +13,5 @@ assert.equal(U.internal("HMGAPI/SPARK-TXN-123/file"),true);
 console.log("USB Library identity and log classification checks passed");
 
 const grouped=U.groupLogs([{path:"NCPU_logs/NCPU_Session_1_Long.txt"},{path:"NCPU_logs/NCPU_Session_1_Short"},{path:"NCPU_logs/NCPU_Session_2_Short"}]);assert.equal(grouped.length,2);assert.equal(grouped[0].files[0].kind,"short");
+
+assert.equal(U.labels.NCPU,"CarPlay Ultra");assert.equal(U.labels.NWP,"Wireless Projection");assert.deepEqual(U.visibleCategories([{path:"NCPU_logs/NCPU_Session_1_Short"},{path:"Comfort_logs/Comfort_Session_1_Short.txt"},{path:"photos/image.png"}]),["NCPU","Comfort"]);assert.deepEqual(U.visibleCategories([]),[]);assert.deepEqual(U.visibleCategories([{path:"SPARK-TXN-123/unknown.log"}]),[]);
