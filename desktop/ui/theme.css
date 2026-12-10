@@ -185,3 +185,9 @@ footer:has(#install-progress:not([hidden])){flex-wrap:wrap;row-gap:7px}
 @media(prefers-reduced-motion:reduce){#navigation-shell nav{transition:none}}
 
 .usb-log-dialog{width:min(1000px,90vw);max-width:90vw;max-height:85vh}.usb-log-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto;font:12px monospace;color:var(--text);background:var(--bg);padding:12px;user-select:text}
+
+/* Visible severity tags are retained even when colors are unavailable. */
+.log-severity-status{color:#18753d}.log-severity-warning{color:#865a00}.log-severity-error{color:#b42318}
+html[data-theme=kia] .log-severity-status,html[data-theme=hyundai_dark] .log-severity-status,html[data-theme=genesis] .log-severity-status{color:#80d6a0}
+html[data-theme=kia] .log-severity-warning,html[data-theme=hyundai_dark] .log-severity-warning,html[data-theme=genesis] .log-severity-warning{color:#f2ce79}
+html[data-theme=kia] .log-severity-error,html[data-theme=hyundai_dark] .log-severity-error,html[data-theme=genesis] .log-severity-error{color:#ff9a94}

@@ -859,14 +859,22 @@ function renderUSBInventory(result){
 let logTab=null;
 async function openUSBLog(v,e){
  const d=el("dialog");d.className="spark-confirm usb-log-dialog";const status=el("p","Reading log…"),body=el("pre"),actions=el("div");actions.className="actions";
- const copy=el("button","Copy"),save=el("button","Export"),close=el("button","Close");copy.disabled=save.disabled=true;close.onclick=()=>d.close();actions.append(copy,save,close);d.append(el("h2",e.path.split("/").at(-1)),status,body,actions);document.body.append(d);d.addEventListener("close",()=>d.remove(),{once:true});d.showModal();
+ const raw=el("button","Raw view"),copy=el("button","Copy"),save=el("button","Export"),close=el("button","Close");raw.disabled=copy.disabled=save.disabled=true;close.onclick=()=>d.close();actions.append(raw,copy,save,close);d.append(el("h2",e.path.split("/").at(-1)),status,body,actions);document.body.append(d);d.addEventListener("close",()=>d.remove(),{once:true});d.showModal();
  try{
   const content=await invoke("read_usb_log",{id:v.id,root:v.root,relative:e.path});if(!d.isConnected)return;
-  body.textContent=content;status.textContent=e.path;copy.disabled=save.disabled=false;
+  let rawMode=false;
+  function drawLog(){body.replaceChildren();if(rawMode){body.textContent=content;return;}
+   // Preserve original whitespace and line endings; no HTML interpretation.
+   const frag=document.createDocumentFragment();
+   for(const line of content.split(/(?<=\n)/)){const kind=SparkUsbLibrary.severity(line);if(kind){const span=el("span",line);span.className="log-severity-"+kind;frag.append(span);}else frag.append(document.createTextNode(line));}body.append(frag);
+  }
+  drawLog();status.textContent=e.path;raw.disabled=copy.disabled=save.disabled=false;
+  raw.onclick=()=>{rawMode=!rawMode;raw.textContent=rawMode?"Severity view":"Raw view";drawLog();};
   copy.onclick=async()=>{try{await invoke("copy_log_text",{text:content});status.textContent="Copied log";}catch(err){status.textContent=String(err);}};
   save.onclick=async()=>{save.disabled=true;try{if(await invoke("export_usb_log",{id:v.id,root:v.root,relative:e.path}))status.textContent="Log exported";}catch(err){status.textContent=String(err);}finally{save.disabled=false;}};
  }catch(err){status.textContent="Could not read log: "+String(err);}
 }
+async function openUSBFolder(){const v=selectedUSB();if(!v)return;try{await invoke("open_usb_folder",{id:v.id,root:v.root,relative:usbFolder});}catch(e){$("usb-status").textContent=String(e);}}
 function renderUSBExtras(){
  const v=selectedUSB(),tree=v&&usbCache.get(usbKey(v))?.tree;
  const logs=$("usb-log-list"),tabs=$("usb-log-tabs"),contents=$("usb-content-list"),crumb=$("usb-breadcrumb");
@@ -878,12 +886,13 @@ function renderUSBExtras(){
  if(!categories.includes(logTab))logTab=categories[0]||null;
  for(const c of categories){const b=el("button",SparkUsbLibrary.labels[c]);b.setAttribute("aria-pressed",String(c===logTab));b.onclick=()=>{logTab=c;renderUSBExtras();};tabs.append(b);}
  tabs.hidden=!categories.length;if(!categories.length)logs.append(el("p","No logs found on this USB."));
- for(const group of SparkUsbLibrary.groupLogs(found.filter(x=>x.category===logTab).map(x=>x.e))){const row=el("article");row.className="usb-file-row";const info=el("div");info.append(el("strong",group.name));const actions=el("div");actions.className="actions";for(const e of group.files){const b=el("button",e.kind==="short"?"Short":e.kind==="long"?"Long":"Open");b.onclick=()=>openUSBLog(v,e);actions.append(b);}row.append(info,actions);logs.append(row);}
+ for(const group of SparkUsbLibrary.groupLogs(found.filter(x=>x.category===logTab).map(x=>x.e))){const row=el("article");row.className="usb-file-row";const info=el("div");info.append(el("strong",group.name));if(group.files.length)info.append(el("p",group.files[0].path.includes("/")?group.files[0].path.slice(0,group.files[0].path.lastIndexOf("/")):"USB root"));const actions=el("div");actions.className="actions";for(const e of group.files){const b=el("button",e.kind==="short"?"Short":e.kind==="long"?"Long":"Open");b.onclick=()=>openUSBLog(v,e);actions.append(b);}row.append(info,actions);logs.append(row);}
  if(usbFolder&&!entries.some(e=>e.directory&&e.path===usbFolder))usbFolder="";
  const segments=usbFolder?usbFolder.split("/"):[];
  for(let i=0;i<=segments.length;i++){const path=segments.slice(0,i).join("/"),b=el("button",i?segments[i-1]:"USB");b.onclick=()=>{usbFolder=path;renderUSBExtras();};crumb.append(b);}
  const children=entries.filter(e=>e.path.slice(0,e.path.lastIndexOf("/"))===usbFolder||!usbFolder&&!e.path.includes("/")).filter(e=>usbFolder?e.path.startsWith(usbFolder+"/"):!e.path.includes("/")).sort((a,b)=>Number(b.directory)-Number(a.directory)||a.path.localeCompare(b.path));
  for(const e of children){const row=el(e.directory?"button":"div");row.className="usb-file-row";row.append(el("strong",(e.directory?"▸ ":"")+e.path.split("/").at(-1)));if(!e.directory){row.append(el("span",e.bytes.toLocaleString()+" bytes"));if(SparkUsbLibrary.logCategory(e.path)){const open=el("button","Open");open.onclick=()=>openUSBLog(v,e);row.append(open);}}else row.onclick=()=>{usbFolder=e.path;renderUSBExtras();};contents.append(row);}
+ const explorer=el("button","Open in file manager");explorer.onclick=openUSBFolder;crumb.append(explorer);
  if(!children.length)contents.append(el("p","This folder is empty."));
  if(tree.limited)contents.append(el("p","Directory listing reached its scan limit. Some files may not be shown."));
 }

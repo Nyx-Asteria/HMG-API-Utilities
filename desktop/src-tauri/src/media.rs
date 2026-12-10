@@ -184,6 +184,28 @@ pub async fn export_usb_log(id:String,root:String,relative:String)->Result<bool,
  }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
+pub async fn open_usb_folder(id:String,root:String,relative:String)->Result<(),String>{
+ tauri::async_runtime::spawn_blocking(move||{
+  let volume=select_volume(&id,&root)?;
+  let base=crate::destination::HeldDirectory::open(Path::new(&volume.root))?;
+  let mut path=base.path().to_path_buf();
+  if !relative.is_empty(){
+   if relative.len()>4096||relative.contains('\\')||relative.chars().any(char::is_control){return Err("Invalid USB folder".into())}
+   for part in relative.split('/'){
+    if part.is_empty()||part=="."||part==".."||part.contains(':'){return Err("Invalid USB folder".into())}
+    path.push(part);
+    let held=crate::destination::HeldDirectory::open(&path)?;
+    if !base.same_volume(&held){return Err("Folder crosses USB volume boundary".into())}
+   }
+  }
+  let held=crate::destination::HeldDirectory::open(&path)?;base.check()?;held.check()?;
+  if !base.same_volume(&held)||!same_volume(&volume,&select_volume(&id,&root)?){return Err("USB changed before opening folder".into())}
+  #[cfg(windows)]{Command::new("explorer.exe").arg(held.path()).spawn().map_err(|e|e.to_string())?;Ok(())}
+  #[cfg(target_os="linux")]{Command::new("xdg-open").arg(held.path()).spawn().map_err(|e|e.to_string())?;Ok(())}
+  #[cfg(not(any(windows,target_os="linux")))]{Err("Unsupported platform".into())}
+ }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
 pub async fn inspect_usb_tree(id:String,root:String)->Result<UsbTree,String>{
  tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
