@@ -68,14 +68,16 @@ impl Prepared{
   let mut summary=self.summary();summary.local_rehearsal_verified=true;Ok(summary)
  }
 }
-pub(crate) fn bind(volume:&Volume,snapshot:&str,previous:Option<Vec<u8>>,incoming:&[Incoming],resolved:&[ResolvedTransfer],plan:&Plan,batch:StagedBatch)->Result<Prepared,String>{
+pub(crate) fn bind(volume:&Volume,snapshot:&str,previous:Option<Vec<u8>>,incoming:&[Incoming],resolved:&[ResolvedTransfer],plan:&Plan,batch:StagedBatch,retirements:Vec<FileIntent>)->Result<Prepared,String>{
  if incoming.len()!=resolved.len()||incoming.len()!=plan.steps.len(){return Err("Inconsistent reviewed transfer selection".into())}
  let mut indices=Vec::new();let mut entries=Vec::new();let mut additions=Vec::new();
  for (index,((i,r),step)) in incoming.iter().zip(resolved).zip(&plan.steps).enumerate(){
   if i.id!=r.id||i.version!=r.version||i.sha256!=r.sha256||step.filename!=i.filename||step.id!=i.id||step.version!=i.version{
    return Err("Reviewed package identities differ".into())
   }
-  if i.intent==Intent::Update||!step.retire_after_verified_commit.is_empty(){return Err("Replacement execution is not yet enabled".into())}
+  if i.intent==Intent::Update{return Err("Unexpected direct update intent".into())}
+  let expected:Vec<_>=retirements.iter().filter(|e|e.package_id==i.id).map(|e|e.filename.clone()).collect();
+  if expected!=step.retire_after_verified_commit{return Err("Retirement targets differ from reviewed plan".into())}
   match step.action.as_str(){
    "already_present"|"duplicate_request"=>continue,
    "copy"=>{},
@@ -91,7 +93,7 @@ pub(crate) fn bind(volume:&Volume,snapshot:&str,previous:Option<Vec<u8>>,incomin
  }
  if indices.is_empty()||indices.len()!=batch.files.len(){return Err("Staged package count differs from copy plan".into())}
  let next=usb_inventory::append_verified(previous.as_deref(),&additions)?;
- let intent=IntentRecord{retirements:vec![],schema_version:1,volume_id:volume.id.clone(),root:volume.root.clone(),capacity:volume.capacity,destination_snapshot:snapshot.into(),entries,
+ let intent=IntentRecord{retirements,schema_version:1,volume_id:volume.id.clone(),root:volume.root.clone(),capacity:volume.capacity,destination_snapshot:snapshot.into(),entries,
   previous_inventory_sha256:previous.as_deref().map(digest),next_inventory_sha256:digest(&next)};
  let payload=InventoryPayload{previous,next};
  usb_inventory::validate_transaction_inventory(&intent,&payload)?;

@@ -693,7 +693,7 @@ function chooseInstallVersions(rows){
   d.addEventListener("close",()=>{const value=d.returnValue==="accept"&&!pickers.some(p=>!p.value)?rows.map((r,i)=>({repository:r.repository,packageId:r.packageId,tag:pickers[i].value})):null;d.remove();resolve(value);},{once:true});d.showModal();
  });
 }
-async function prepareInstall(items){
+async function prepareInstall(items,updateContext=null){
  if(selectionBusy||sourceBusy||usbBusy||!usbVolumes.length||!items.length||items.length>256)return;
  selectionBusy=true;updateSelectionToolbar();usbControls();
  const report=text=>{$("status").textContent=text;};
@@ -740,16 +740,17 @@ async function prepareInstall(items){
   showInstallProgress("Checking USB destination");report("Checking USB destination…");
   const volumes=await invoke("list_usb_volumes");
   if(!volumes.length){hideInstallProgress();await installResult("Connect a USB drive","Connect a mounted exFAT USB drive and try again.");report("No eligible USB drive");return;}
-  let v=volumes.find(x=>x.id===usbDestination?.id&&x.root===usbDestination?.root);
+  let v=volumes.find(x=>x.id===(updateContext?.volume.id||usbDestination?.id)&&x.root===(updateContext?.volume.root||usbDestination?.root));
+  if(updateContext&&!v)throw Error("Original USB was disconnected; reconnect it before updating.");
   if(!v){v=await chooseModal("Choose USB destination","Select the drive for the selected packages.",volumes.map(x=>({label:(x.label||"USB")+" · "+x.root,value:x})));}
   if(!v){report("Installation canceled");return;}
   usbDestination={id:v.id,root:v.root};
   showInstallProgress("Checking dependencies, downloading and rehearsing installation");
   report("Checking dependencies and verifying package bytes…");
   const experimental=await invoke("usb_install_enabled");
-  const plan=await invoke(experimental?"prepare_usb_recovery":"preview_usb_transfer",{id:v.id,root:v.root,requests,...(experimental?{}:{verifyBytes:true})});
+  const plan=await invoke(experimental?"prepare_usb_recovery":"preview_usb_transfer",{id:v.id,root:v.root,requests,updateTargets:updateContext?.targets||[],...(experimental?{}:{verifyBytes:true})});
   const technical=[...(plan.blockers||[]),...(plan.steps||[]).map(x=>x.id+" "+x.version+" · "+x.action),...(plan.staged||[]).map(x=>x.id+" "+x.version+" · Exact bytes verified locally · SHA-256 "+x.sha256+(x.publisher_digest_verified?" · Publisher asset digest matched":" · No publisher asset digest supplied"))];
-  if(plan.prepared)technical.push("Prepared exact add-only transaction · "+plan.prepared.package_count+" packages · Inventory SHA-256 "+plan.prepared.inventory_sha256+(plan.prepared.local_rehearsal_verified?" · Local publication rehearsal passed":""));
+  if(plan.prepared)technical.push("Prepared exact transaction · "+plan.prepared.package_count+" packages · Inventory SHA-256 "+plan.prepared.inventory_sha256+(plan.prepared.local_rehearsal_verified?" · Local publication rehearsal passed":""));
   if(experimental&&plan.recovery_id){
    const review=await invoke("review_usb_install",{id:v.id,root:v.root,recoveryId:plan.recovery_id});
    hideInstallProgress();
@@ -893,6 +894,11 @@ function usbUpdateRows(result){
   return {r,match,repository:s.key,packageId:p.id,update:SparkUsbLibrary.updateCandidate(r.package,preferred,SparkVersions.compare)};
  });
 }
+function runUSBUpdates(result,groups){
+ const items=groups.map(g=>({repository:g.repository,packageId:g.packageId,tag:g.tag,explicit:true}));
+ const targets=groups.flatMap(g=>g.rows.map(x=>({repository:g.repository,packageId:g.packageId,filename:x.r.filename,sha256:x.r.package.sha256})));
+ return prepareInstall(items,{volume:result.volume,targets});
+}
 function renderUSBInventory(result){
  const out=$("usb-inventory");out.replaceChildren();
  const updateRows=usbUpdateRows(result),rows=updateRows.map(x=>x.r);
@@ -902,7 +908,8 @@ function renderUSBInventory(result){
  const groups=SparkUsbLibrary.updateGroups(updateRows);
  if(rows.length){const actions=el("div");actions.className="actions";
   const check=el("button","Check for updates");check.disabled=sourceBusy||selectionBusy||!sourceReady;check.onclick=async()=>{await $("refresh-all").onclick();};
-  actions.append(check,el("span",groups.length?groups.length+" package"+(groups.length===1?"":"s")+" with updates available":"No confirmed newer preferred releases"));
+  const all=el("button","Update All");all.dataset.usbMutation="true";all.dataset.blocked=String(!groups.length||result.metadata.status==="invalid");all.disabled=sourceBusy||selectionBusy||usbBusy||all.dataset.blocked==="true"||!usbCache.get(usbKey(result.volume))?.enabled;all.onclick=()=>runUSBUpdates(result,groups);
+  actions.append(check,all,el("span",groups.length?groups.length+" package"+(groups.length===1?"":"s")+" with updates available":"No confirmed newer preferred releases"));
   out.append(actions);
  }
  for(const {r,match,update} of updateRows){
@@ -923,7 +930,7 @@ function renderUSBInventory(result){
    try{await invoke("delete_usb_package",{id:result.volume.id,root:result.volume.root,filename:r.filename,sha256:c.sha256,confirmed:true});$("status").textContent="Package deleted";}
    catch(e){await installResult("Deletion needs review",String(e));}finally{selectionBusy=false;await refreshUSB();}
   };
-  if(update.state==="available"){const note=el("p","Update available · "+update.version+(update.verified?"":" · Archive not yet inspected"));note.className="package-version";info.append(note);}
+  if(update.state==="available"){const note=el("p","Update available · "+update.version+(update.verified?"":" · Archive not yet inspected"));note.className="package-version";info.append(note);const up=el("button","Update");up.dataset.usbMutation="true";up.dataset.blocked=String(result.metadata.status==="invalid");up.disabled=sourceBusy||selectionBusy||usbBusy||up.dataset.blocked==="true"||!usbCache.get(usbKey(result.volume))?.enabled;up.onclick=()=>runUSBUpdates(result,groups.filter(g=>g.repository===match.s.key&&g.packageId===match.p.id));card.append(up);}
   else if(update.state==="review"){info.append(el("p","Preferred release needs manual version review"));}
   card.append(el("span",locked?"Locked":lockState==="unknown"?"Lock not set":"Unlocked"),lock,del);
   out.append(card);
@@ -1046,6 +1053,7 @@ function confirmUsbInstall(review){
    list.append(el("p",(matches.length===1?matches[0].name:id||p.filename)+" · "+p.version+(p.locked?" · Locked":"")));
   }
   d.append(list);
+  if(review.retirements?.length){const retire=el("div");retire.append(el("h3","Older builds to remove after verification"));for(const p of review.retirements)retire.append(el("p",(p.packageId||p.package_id)+" · "+p.version));d.append(retire);}
   for(const warning of review.warnings)d.append(el("p",warning));
   d.append(el("p","Use a backed-up USB drive for this test build."));
   const actions=el("div");actions.className="actions confirm-actions";

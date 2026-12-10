@@ -368,6 +368,7 @@ pub(crate) struct TransferPreview{
  #[serde(skip)] volume:Volume,
  #[serde(skip)] snapshot:String,
  #[serde(skip)] destination:crate::destination::Destination,
+ #[serde(skip)] retirements:Vec<crate::transaction_journal::FileIntent>,
 }
 // Snapshot includes all names, exact inspected package digests, and portable metadata.
 fn inventory_digest(root:&Path)->Result<Option<String>,String>{
@@ -380,22 +381,27 @@ fn destination_snapshot(entries:&[Entry],warnings:&[String],metadata:&usb_invent
  let bytes=serde_json::to_vec(&(entries,warnings,metadata)).map_err(|e|e.to_string())?;
  Ok(format!("{:x}",Sha256::digest(bytes)))
 }
+#[derive(Clone,serde::Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct UpdateTarget{repository:String,package_id:String,filename:String,sha256:String}
 #[tauri::command]
-pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:Option<bool>)->Result<TransferPreview,String>{
- prepare_transfer(&store,&settings,id,root,requests,verify_bytes.unwrap_or(false),None).await
+pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:Option<bool>,update_targets:Option<Vec<UpdateTarget>>)->Result<TransferPreview,String>{
+ prepare_transfer(&store,&settings,id,root,requests,verify_bytes.unwrap_or(false),None,update_targets.unwrap_or_default()).await
 }
 // Explicit preparation only; never writes to selected USB. No frontend
 // invocation until the owner-facing installation confirmation is integrated.
 #[tauri::command]
-pub async fn prepare_usb_recovery(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>)->Result<TransferPreview,String>{
- prepare_transfer(&store,&settings,id,root,requests,true,Some(recovery.inner().clone())).await
+pub async fn prepare_usb_recovery(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,update_targets:Option<Vec<UpdateTarget>>)->Result<TransferPreview,String>{
+ prepare_transfer(&store,&settings,id,root,requests,true,Some(recovery.inner().clone()),update_targets.unwrap_or_default()).await
 }
-async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::Store,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:bool,recovery:Option<std::sync::Arc<crate::recovery_store::AppRecovery>>)->Result<TransferPreview,String>{
+async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::Store,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:bool,recovery:Option<std::sync::Arc<crate::recovery_store::AppRecovery>>,update_targets:Vec<UpdateTarget>)->Result<TransferPreview,String>{
  use crate::transfer_plan::{Existing,Lock,plan};
  if requests.is_empty()||requests.len()>crate::limits::PACKAGES{return Err("Select between 1 and 256 package releases".into())}
  let preference={let p=settings.0.lock().map_err(|e|e.to_string())?;crate::read_settings(&p)?.release_preference};
  let (incoming,resolved)=crate::sources::transfer_candidates(store,&requests,&preference)?;
- let planning_incoming=incoming.clone();
+ let mut planning_incoming=incoming.clone();
+ if update_targets.len()>512{return Err("Too many update targets".into())}
+ let update_keys:Vec<_>=requests.iter().map(|r|(r.repository.clone(),r.package_id.clone())).collect();
  let (destination_id,destination_root)=(id.clone(),root.clone());
  let mut preview=tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
@@ -413,9 +419,38 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   let current=select_volume(&id,&root)?;
   if !same_volume(&current,&volume){return Err("Volume changed during planning".into())}
   destination.check()?;
-  let mut result=plan(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",false);
+  let mut retirements=Vec::new();
+  let mut update_indices=std::collections::HashSet::new();
+  let mut seen=std::collections::HashSet::new();
+  for target in &update_targets{
+   let index=update_keys.iter().position(|(repo,pkg)|repo==&target.repository&&pkg==&target.package_id).ok_or("Update target has no matching request")?;
+   let new=&planning_incoming[index];
+   if new.intent==crate::transfer_plan::Intent::AddHistorical{return Err("Update must use the preferred published release".into())}
+   if !seen.insert(target.filename.to_ascii_lowercase()){return Err("Duplicate update target".into())}
+   let row=entries.iter().find(|r|r.filename==target.filename&&r.package.as_ref().is_some_and(|p|p.id==new.id&&p.sha256==target.sha256)).ok_or("Installed update target changed")?;
+   let old=row.package.as_ref().unwrap();
+   if crate::version_match::compare_versions(&new.version,&old.version)!=Some(std::cmp::Ordering::Greater){return Err("Replacement must be strictly newer than installed build".into())}
+   let association=usb_inventory::associate(&metadata,&row.filename,Some(old));
+   if let Some(origin)=association.provenance.as_ref(){if crate::sources::key(&origin.repository)?!=target.repository{return Err("Installed package origin differs from update source".into())}}
+   // Unknown or locked records are preserved, never implicitly unlocked.
+   if association.lock_state=="unlocked"{
+    retirements.push(crate::transaction_journal::FileIntent{filename:row.filename.clone(),sha256:old.sha256.clone(),bytes:row.bytes,package_id:old.id.clone(),version:old.version.clone(),locked:false});
+   }
+   update_indices.insert(index);
+  }
+  // Allow coexistence only for explicit updates. The head unit's handling of
+  // multiple versions is not established; ordinary installs stay conservative.
+  let mut result=plan(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",!update_indices.is_empty());
+  for (i,step) in result.steps.iter_mut().enumerate(){
+   if !update_indices.contains(&i)&&step.action=="copy"&&existing.iter().any(|e|e.id.as_deref()==Some(step.id.as_str())){
+    result.blockers.push(format!("{}: ordinary installation cannot introduce an unreviewed second build",step.id));step.action="blocked".into();
+   }
+   if update_indices.contains(&i)&&step.action=="copy"{step.retire_after_verified_commit=retirements.iter().filter(|e|e.package_id==step.id).map(|e|e.filename.clone()).collect();}
+  }
+  // An already-present replacement cannot grant a new retirement permit.
+  retirements.retain(|e|result.steps.iter().any(|s|s.id==e.package_id&&s.action=="copy"));
   let selected:Vec<_>=resolved.iter().map(|r|r.review_package()).collect();
-  let usb:Vec<_>=entries.iter().filter_map(|e|e.package.as_ref()).map(|c|crate::dependency_review::Package{
+  let usb:Vec<_>=entries.iter().filter(|e|!retirements.iter().any(|x|x.filename==e.filename)).filter_map(|e|e.package.as_ref()).map(|c|crate::dependency_review::Package{
    id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),origin:None,requires:c.requires.clone(),conflicts:c.conflicts.clone(),selected:false
   }).collect();
   let dependencies=crate::dependency_review::review(&selected,&usb);
@@ -424,7 +459,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   if raw_inventory.is_err(){result.blockers.push("USB inventory could not be read safely.".into());}
   let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
   let inventory_digest=if stage_allowed{use sha2::{Sha256,Digest};raw_inventory?.map(|b|format!("{:x}",Sha256::digest(b)))}else{None};
-  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,recovery_id:None,inventory_digest,stage_allowed,volume:current,snapshot,destination})
+  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,recovery_id:None,inventory_digest,stage_allowed,volume:current,snapshot,destination,retirements})
  }).await.map_err(|e|e.to_string())??;
  if verify_bytes&&preview.stage_allowed{
   let indices:Vec<_>=preview.plan.steps.iter().enumerate().filter(|(_,s)|s.action=="copy").map(|(i,_)|i).collect();
@@ -448,7 +483,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
    // Ordinary preview discards temporary data; explicit recovery preparation persists locally.
    preview.staged=batch.files.iter().map(|f|crate::staging::StagedSummary{id:f.summary.id.clone(),version:f.summary.version.clone(),sha256:f.summary.sha256.clone(),bytes:f.summary.bytes,publisher_digest_verified:f.summary.publisher_digest_verified}).collect();
    preview.destination.check()?;
-   let prepared=crate::prepared_install::bind(&preview.volume,&preview.snapshot,previous,&incoming,&preview.resolved,&preview.plan,batch)?;
+   let prepared=crate::prepared_install::bind(&preview.volume,&preview.snapshot,previous,&incoming,&preview.resolved,&preview.plan,batch,std::mem::take(&mut preview.retirements))?;
    // Keep the original destination handle across blocking local preparation.
    let destination=preview.destination;
    let (destination,summary,recovery_id)=tauri::async_runtime::spawn_blocking(move||{
@@ -609,7 +644,8 @@ pub(crate) fn execute_fresh(
 #[derive(Clone,Serialize)]
 pub(crate) struct InstallReview{
  recovery_id:String,volume:Volume,packages:Vec<crate::transaction_journal::FileIntent>,
- required_bytes:u64,warnings:Vec<String>,resume:bool
+ required_bytes:u64,warnings:Vec<String>,resume:bool,
+ retirements:Vec<crate::transaction_journal::FileIntent>
 }
 // Read-only review of persisted exact bytes. No destination paths from
 // the intent are used for selection. A review is not an execution permit.
@@ -638,9 +674,9 @@ pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::r
    let now=select_volume(&id,&root)?;
    if !same_volume(&volume,&now)||now.free<required_bytes{return Err("USB changed or insufficient space".into())}
    destination.check()?;
-   Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:intent.entries.clone(),required_bytes,resume:false,warnings:vec![
+   Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:intent.entries.clone(),retirements:intent.retirements.clone(),required_bytes,resume:false,warnings:vec![
     "Publisher signatures and head-unit compatibility have not been independently verified.".into(),
-    "Add-only installation: existing files are preserved; interrupted transfers may require recovery.".into()
+    if intent.retirements.is_empty(){"Existing files are preserved; interrupted transfers may require recovery.".into()}else{"Only the listed unlocked older builds will be retired after verification.".into()}
    ]})
   })?;
   session.remember(review.clone())?;
@@ -827,7 +863,7 @@ pub async fn review_usb_recovery(recovery:tauri::State<'_,std::sync::Arc<crate::
    if stored.completed()?{return Err("Transaction already verified complete".into())}
    let now=select_volume(&id,&root)?;
    if !same_volume(&volume,&now)||now.free<required_bytes{return Err("USB changed or insufficient recovery space".into())}
-   Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:stored.intent.entries.clone(),required_bytes,resume:true,warnings:vec!["Resume only the exact reviewed transaction. Already published packages are verified; unknown files are preserved.".into(),"Publisher signatures and head-unit compatibility are not independently verified.".into()]})
+   Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:stored.intent.entries.clone(),retirements:stored.intent.retirements.clone(),required_bytes,resume:true,warnings:vec!["Resume only the exact reviewed transaction. Already published packages are verified; unknown files are preserved.".into(),"Publisher signatures and head-unit compatibility are not independently verified.".into()]})
   })?;
   session.remember(review.clone())?;Ok(review)
  }).await.map_err(|e|e.to_string())?
