@@ -20,6 +20,15 @@
   return parts.some(x=>/^hmgapi$/i.test(x))?"Other HMG-API Official":"Unknown";
  }
  function internal(path){return path.split("/").some(x=>/^SPARK-(?:Inventory\.json|TXN-)/i.test(x));}
- const api={matchPackage,logCategory,internal};
+ function groupLogs(entries){
+  const groups=new Map();
+  for(const e of entries){const name=e.path.split("/").at(-1),parent=e.path.slice(0,Math.max(0,e.path.lastIndexOf("/"))),m=name.match(/^(.*?_Session_\d+)_(Short|Long)(?:\.[^.]+)?$/i);
+   const key=parent+"/"+(m?m[1].toLowerCase():name);
+   if(!groups.has(key))groups.set(key,{name:m?m[1]:name,files:[]});
+   groups.get(key).files.push({...e,kind:m?m[2].toLowerCase():"log"});
+  }
+  return [...groups.values()].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})).map(g=>({...g,files:g.files.sort((a,b)=>(a.kind==="short"?0:1)-(b.kind==="short"?0:1))}));
+ }
+ const api={matchPackage,logCategory,internal,groupLogs};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

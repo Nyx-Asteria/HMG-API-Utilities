@@ -142,6 +142,47 @@ fn tree_snapshot(root:&Path)->Result<(Vec<UsbTreeEntry>,bool,String),String>{
  let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&(&entries,limited)).map_err(|e|e.to_string())?));
  Ok((entries,limited,fingerprint))
 }
+const MAX_LOG_BYTES:u64=16*1024*1024;
+fn log_path(root:&Path,relative:&str)->Result<PathBuf,String>{
+ if relative.is_empty()||relative.len()>4096||relative.contains('\\')||relative.chars().any(char::is_control){return Err("Invalid USB log path".into())}
+ let parts:Vec<_>=relative.split('/').collect();
+ if parts.iter().any(|p|p.is_empty()||*p=="."||*p==".."||p.contains(':')){return Err("Invalid USB log path".into())}
+ let name=parts.last().unwrap().to_ascii_lowercase();
+ if !(name.ends_with(".log")||name.ends_with(".txt")||name.ends_with(".json")||name.ends_with("_short")||name.ends_with("_long")){return Err("Unsupported text log type".into())}
+ let mut path=root.to_path_buf();
+ for (i,part) in parts.iter().enumerate(){
+  path.push(part);let meta=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+  if meta.file_type().is_symlink(){return Err("USB log links are not supported".into())}
+  #[cfg(target_os="windows")] {use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err("USB reparse points are not supported".into())}}
+  if i+1<parts.len(){if !meta.is_dir(){return Err("Invalid log directory".into())}}else if !meta.is_file(){return Err("Not a regular log file".into())}
+ }
+ if !path.canonicalize().map_err(|e|e.to_string())?.starts_with(root.canonicalize().map_err(|e|e.to_string())?){return Err("Log outside USB root".into())}
+ Ok(path)
+}
+fn read_log_bytes(id:&str,root:&str,relative:&str)->Result<Vec<u8>,String>{
+ let v=select_volume(id,root)?;let guard=crate::destination::HeldDirectory::open(Path::new(&v.root))?;
+ let path=log_path(guard.path(),relative)?;
+ let mut bytes=Vec::new();fs::File::open(&path).map_err(|e|e.to_string())?.take(MAX_LOG_BYTES+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+ if bytes.len() as u64>MAX_LOG_BYTES{return Err("Log exceeds 16 MiB viewing/export limit".into())}
+ guard.check()?;if !same_volume(&v,&select_volume(id,root)?){return Err("USB changed during log read".into())}Ok(bytes)
+}
+#[tauri::command]
+pub async fn read_usb_log(id:String,root:String,relative:String)->Result<String,String>{
+ tauri::async_runtime::spawn_blocking(move||read_log_bytes(&id,&root,&relative).map(|b|String::from_utf8_lossy(&b).into_owned())).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn export_usb_log(id:String,root:String,relative:String)->Result<bool,String>{
+ tauri::async_runtime::spawn_blocking(move||{
+  let bytes=read_log_bytes(&id,&root,&relative)?;
+  let name=relative.rsplit('/').next().ok_or("Missing log filename")?;
+  let Some(path)=rfd::FileDialog::new().set_file_name(name).save_file()else{return Ok(false)};
+  // Export only to a user-selected new file outside the source USB.
+  let parent=path.parent().ok_or("Missing export directory")?.canonicalize().map_err(|e|e.to_string())?;
+  if parent.starts_with(Path::new(&root).canonicalize().map_err(|e|e.to_string())?){return Err("Select an export location outside the source USB".into())}
+  use std::io::Write;let mut file=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|e.to_string())?;
+  file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;Ok(true)
+ }).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 pub async fn inspect_usb_tree(id:String,root:String)->Result<UsbTree,String>{
  tauri::async_runtime::spawn_blocking(move||{

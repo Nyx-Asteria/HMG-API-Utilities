@@ -89,6 +89,11 @@ async fn paste_url_text() -> Result<String, String> {
         Ok(text.to_owned())
     }).await.map_err(|_| "Clipboard operation failed".to_string())?
 }
+#[tauri::command]
+async fn copy_log_text(text:String)->Result<(),String>{
+ if text.len()>32*1024*1024{return Err("Log exceeds clipboard limit".into())}
+ tauri::async_runtime::spawn_blocking(move||{let mut c=arboard::Clipboard::new().map_err(|e|e.to_string())?;c.set_text(text).map_err(|e|e.to_string())}).await.map_err(|e|e.to_string())?
+}
 fn main() {
     tauri::Builder::default().setup(|app| {
         let path = app.path().app_config_dir()?.join("settings.json");
@@ -97,7 +102,7 @@ fn main() {
         app.manage(std::sync::Arc::new(recovery_store::AppRecovery::new(app.path().app_local_data_dir()?)));
         app.manage(std::sync::Arc::new(media::InstallSession::default()));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![paste_url_text, window_control, load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::refresh_linked_manifest, sources::link_community_snapshots, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_tree, media::inspect_usb_volume, media::preview_usb_transfer, media::prepare_usb_recovery, media::review_usb_install, media::usb_install_enabled, media::usb_install_status, media::pause_usb_install, media::execute_usb_install, media::list_usb_recovery, media::review_usb_recovery])
+    }).invoke_handler(tauri::generate_handler![copy_log_text, paste_url_text, window_control, load_settings, save_settings, sources::list_sources, sources::add_source, sources::refresh_source, sources::change_source, sources::export_manifest_data, sources::save_manifest_file, sources::open_manifest_file, sources::fetch_manifest_url, sources::preview_manifest, sources::import_manifest, sources::refresh_linked_manifest, sources::link_community_snapshots, sources::apply_manifest_metadata, sources::set_package_preference, sources::resolve_latest_by_commit, artwork::load_artwork, artwork::sync_repository_manifest, artwork::open_repository_folder, archive::inspect_local_archive, sources::inspect_release_assets, media::list_usb_volumes, media::inspect_usb_tree, media::read_usb_log, media::export_usb_log, media::inspect_usb_volume, media::preview_usb_transfer, media::prepare_usb_recovery, media::review_usb_install, media::usb_install_enabled, media::usb_install_status, media::pause_usb_install, media::execute_usb_install, media::list_usb_recovery, media::review_usb_recovery])
       .run(tauri::generate_context!()).expect("SPARK startup failed");
 }
 #[cfg(test)]
