@@ -332,6 +332,38 @@ fn complete_edit(stage:&crate::destination::HeldDirectory,guard:&mut impl FnMut(
  let marker=b"SPARK metadata edit complete\n";
  crate::publication::relative_create(stage,"complete",marker,&edit_digest(marker),guard)
 }
+// Compact only files whose exact bytes are authorized by the local receipt.
+ // Retain the completion marker as durable history; do not recursively remove anything.
+fn compact_edit(d:&crate::destination::Destination,stage:&crate::destination::HeldDirectory,recovery:&crate::recovery_store::AppRecovery,receipt:&EditReceipt)->Result<(),String>{
+ use crate::{publication as p,transaction::Observed};
+ let name=stage.path().file_name().and_then(|x|x.to_str()).ok_or("Invalid edit stage name")?;
+ let bytes=recovery.load_edit_under_lock(name)?;
+ if serde_json::to_vec(receipt).map_err(|e|e.to_string())?!=bytes{return Err("Local edit receipt changed".into())}
+ let marker=b"SPARK metadata edit complete\n";
+ let mut guard=||{d.check()?;stage.check()?;p::relative_verify(stage,"complete",&edit_digest(marker),marker.len() as u64)};
+ guard()?;
+ let inventory=usb_inventory::read_exact(d.root().path())?;
+ let committed=inventory.as_deref()==Some(receipt.next.as_slice());
+ let restored=inventory==receipt.prior;
+ if !committed&&!restored{return Err("Inventory no longer matches completed edit; evidence retained".into())}
+ let updates=d.updates().ok_or("Missing updates directory")?;
+ let mut candidates=Vec::<(String,String,u64)>::new();
+ for (i,e) in receipt.targets.iter().enumerate(){
+  let retired=format!("retired-{i:03}.package");
+  let observed=p::observe(&stage.path().join(&retired),&e.sha256,e.bytes);
+  let original=p::observe(&updates.path().join(&e.filename),&e.sha256,e.bytes);
+  if receipt.operation=="delete"&&committed{
+   if original!=Observed::Missing||!matches!(observed,Observed::Missing|Observed::Exact){return Err("Completed delete target changed; evidence retained".into())}
+   if observed==Observed::Exact{candidates.push((retired,e.sha256.clone(),e.bytes));}
+  }else if original!=Observed::Exact||observed!=Observed::Missing{return Err("Restored or locked target changed; evidence retained".into())}
+ }
+ let mut metadata=vec![("inventory.part",receipt.next.as_slice()),("inventory.proposed",receipt.next.as_slice())];
+ if let Some(old)=&receipt.prior{metadata.push(("inventory.previous",old));metadata.push(("inventory.original",old));}
+ for (file,data) in metadata{let hash=edit_digest(data);match p::observe(&stage.path().join(file),&hash,data.len() as u64){Observed::Missing=>{},Observed::Exact=>candidates.push((file.into(),hash,data.len() as u64)),_=>return Err("Edit metadata changed; evidence retained".into())}}
+ // edit.json is historical evidence, not an authority. Keep it and the marker.
+ for (file,hash,size) in candidates{p::relative_remove_verified(stage,&file,&hash,size,&mut guard)?;}
+ recovery.remove_edit_under_lock(name,&bytes)
+}
 fn commit_edit_inventory(d:&crate::destination::Destination,stage:&crate::destination::HeldDirectory,prior:Option<&[u8]>,next:&[u8],guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  let current=crate::publication::inventory_path(d.root().path())?;
  if usb_inventory::read_exact(d.root().path())?.as_deref()!=prior{return Err("Inventory changed before edit; preserve receipt".into())}
@@ -367,6 +399,7 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
    let mut guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(updates,&filename,&sha256,row.bytes)};
    commit_edit_inventory(&d,&stage,prior.as_deref(),&next,&mut guard)?;
    complete_edit(&stage,&mut guard)?;
+   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt){eprintln!("[Warning] Completed lock receipt retained: {e}");}
    Ok(())
   })
  }).await.map_err(|e|e.to_string())?
@@ -422,11 +455,7 @@ async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecov
    let mut inventory_guard=||{d.check()?;stage.check()?;for (i,e) in reviewed.iter().enumerate(){crate::publication::relative_verify(&stage,&format!("retired-{i:03}.package"),&e.sha256,e.bytes)?;}Ok(())};
    commit_edit_inventory(&d,&stage,Some(&prior),&next,&mut inventory_guard)?;
    complete_edit(&stage,&mut inventory_guard)?;
-   for (i,e) in reviewed.iter().enumerate(){
-    if let Err(err)=crate::publication::relative_remove_verified(&stage,&format!("retired-{i:03}.package"),&e.sha256,e.bytes,&mut ||{d.check()?;stage.check()?;crate::publication::relative_verify(d.root(),usb_inventory::FILENAME,&edit_digest(&next),next.len() as u64)}){
-     eprintln!("[Warning] Deleted package receipt retained: {err}");
-    }
-   }
+   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt){eprintln!("[Warning] Completed deletion receipt retained: {e}");}
    Ok(())
   })
  }).await.map_err(|e|e.to_string())?
@@ -469,7 +498,7 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
   if usb_inventory::read_exact(d.root().path())?!=receipt.prior{return Err("Restored inventory differs".into())}
  }else{p::relative_verify(d.root(),usb_inventory::FILENAME,&next_hash,receipt.next.len() as u64)?;}
  complete_edit(&stage,&mut guard)?;
- // Keep recovery evidence; reclamation of completed recovered edits is separate.
+ if let Err(e)=compact_edit(d,&stage,recovery,&receipt){eprintln!("[Warning] Completed recovered edit retained: {e}");}
  Ok(if next_present{"Edit finalized"}else{"Original packages restored"}.into())
 }
 #[tauri::command]
@@ -507,7 +536,7 @@ mod tests{
  #[test]fn bounded_test_delay(){assert_eq!(test_delay_ms(None),0);assert_eq!(test_delay_ms(Some("invalid")),0);assert_eq!(test_delay_ms(Some("3000")),3000);assert_eq!(test_delay_ms(Some("999999")),10000);}
  #[test]fn volume_identity(){let a=Volume{id:"a".into(),root:"/mnt/usb".into(),label:"USB".into(),filesystem:"exFAT".into(),capacity:100,free:50};let mut b=a.clone();b.free=20;assert!(same_volume(&a,&b));b.id="b".into();assert!(!same_volume(&a,&b));}
  #[test]fn snapshot_detects_change(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();let (a,w)=scan(d.path()).unwrap();let m=usb_inventory::read(d.path());let old=destination_snapshot(&a,&w,&m).unwrap();fs::write(p.join("unrelated.txt"),b"x").unwrap();let (b,w)=scan(d.path()).unwrap();assert_ne!(old,destination_snapshot(&b,&w,&m).unwrap());}
- #[test]fn tree_detects_external_changes(){let d=tempfile::tempdir().unwrap();let (_,_,a)=tree_snapshot(d.path()).unwrap();fs::create_dir(d.path().join("NCPU_logs")).unwrap();fs::write(d.path().join("NCPU_logs/session.txt"),b"log").unwrap();let (rows,limited,b)=tree_snapshot(d.path()).unwrap();assert!(!limited);assert_ne!(a,b);assert!(rows.iter().any(|r|r.path=="NCPU_logs/session.txt"&&!r.directory&&r.bytes==3));}
+ #[test]fn tree_detects_external_changes(){let d=tempfile::tempdir().unwrap();let (_,_,a,_)=tree_snapshot(d.path()).unwrap();fs::create_dir(d.path().join("NCPU_logs")).unwrap();fs::write(d.path().join("NCPU_logs/session.txt"),b"log").unwrap();let (rows,limited,b,_)=tree_snapshot(d.path()).unwrap();assert!(!limited);assert_ne!(a,b);assert!(rows.iter().any(|r|r.path=="NCPU_logs/session.txt"&&!r.directory&&r.bytes==3));}
  #[test]fn missing_dirs_not_created(){let d=tempfile::tempdir().unwrap();assert!(scan(d.path()).unwrap().0.is_empty());assert!(!d.path().join("HMGAPI").exists());}
  #[test]fn unknown_preserved(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();fs::write(p.join("keep.txt"),b"hello").unwrap();let (r,_)=scan(d.path()).unwrap();assert_eq!(r.len(),1);assert!(r[0].package.is_none());assert_eq!(fs::read(p.join("keep.txt")).unwrap(),b"hello");}
  #[cfg(target_os="linux")]

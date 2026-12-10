@@ -69,6 +69,20 @@ impl ProcessLock{
   dir.check()?;Ok(Self{_file:file})
  }
 }
+// Admit metadata receipts under the same byte/object quota as installs.
+const MAX_EDIT_BYTES:u64=12*1024*1024;
+fn check_edit_quota(dir:&Path,size:u64,limit:u64)->Result<(),String>{
+ let mut total=0u64;let mut count=0usize;
+ for entry in fs::read_dir(dir).map_err(|e|e.to_string())?{
+  let entry=entry.map_err(|e|e.to_string())?;
+  let m=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
+  if !plain(&m){return Err("Unexpected recovery store object; preserved".into())}
+  total=total.checked_add(m.len()).ok_or("Recovery storage size overflow")?;
+  count+=1;if count>=MAX_OBJECTS{return Err("Recovery storage object limit reached".into())}
+ }
+ if size==0||size>MAX_EDIT_BYTES||total.checked_add(size).is_none_or(|n|n>limit){return Err("Local recovery receipt exceeds storage limit; existing data preserved".into())}
+ Ok(())
+}
 fn valid_edit_name(name:&str)->bool{name.strip_prefix("SPARK-EDIT-").is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))}
 impl AppRecovery{
  pub(crate) fn new(base:PathBuf)->Self{Self{base,lock:std::sync::Mutex::new(())}}
@@ -97,8 +111,8 @@ impl AppRecovery{
  // Caller holds with_exclusive. The local record is the authority for
  // an explicitly approved metadata edit; removable-media JSON is not.
  pub(crate) fn save_edit_under_lock(&self,name:&str,bytes:&[u8])->Result<(),String>{
-  if !valid_edit_name(name)||bytes.len()>4*1024*1024{return Err("Invalid edit receipt".into())}
-  let dir=self.base.join("InstallRecovery");let path=dir.join(format!("{name}.edit"));
+  if !valid_edit_name(name){return Err("Invalid edit receipt".into())}
+  let dir=self.base.join("InstallRecovery");check_edit_quota(&dir,bytes.len() as u64,QUOTA)?;let path=dir.join(format!("{name}.edit"));
   let mut file=tempfile::NamedTempFile::new_in(&dir).map_err(|e|e.to_string())?;
   file.write_all(bytes).and_then(|_|file.as_file().sync_all()).map_err(|e|e.to_string())?;
   file.persist_noclobber(&path).map_err(|e|e.to_string())?;sync(&dir)?;
@@ -108,9 +122,17 @@ impl AppRecovery{
   if !valid_edit_name(name){return Err("Invalid edit receipt name".into())}
   let p=self.base.join("InstallRecovery").join(format!("{name}.edit"));
   let m=fs::symlink_metadata(&p).map_err(|e|e.to_string())?;
-  if !plain(&m)||m.len()>4*1024*1024{return Err("Invalid local edit receipt".into())}
-  let mut bytes=Vec::new();fs::File::open(p).map_err(|e|e.to_string())?.take(4*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+  if !plain(&m)||m.len()>MAX_EDIT_BYTES{return Err("Invalid local edit receipt".into())}
+  let mut bytes=Vec::new();fs::File::open(p).map_err(|e|e.to_string())?.take(MAX_EDIT_BYTES+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
   if bytes.len() as u64!=m.len(){return Err("Local receipt changed".into())}Ok(bytes)
+ }
+ // Remove only the exact receipt after a durable completed USB stage.
+ // The caller must hold the exclusive lock and verify the stage marker.
+ pub(crate) fn remove_edit_under_lock(&self,name:&str,expected:&[u8])->Result<(),String>{
+  if self.load_edit_under_lock(name)?!=expected{return Err("Edit receipt changed; preserved".into())}
+  let dir=self.base.join("InstallRecovery");let held=crate::destination::HeldDirectory::open(&dir)?;
+  crate::publication::relative_remove_verified(&held,&format!("{name}.edit"),&digest(expected),expected.len() as u64,&mut ||held.check())?;
+  sync(&dir)
  }
  // Metadata operations share the same exclusion as installation.
  pub(crate) fn with_exclusive<T>(&self,destination:&crate::destination::HeldDirectory,run:impl FnOnce()->Result<T,String>)->Result<T,String>{
@@ -299,6 +321,13 @@ mod tests{
   assert!(ProcessLock::acquire(&dir).is_err());
   drop(first);assert!(ProcessLock::acquire(&dir).is_ok());
   assert!(t.path().join("SPARK-Recovery.lock").is_file());
+ }
+ #[test]fn metadata_receipts_share_quota(){
+  let t=tempfile::tempdir().unwrap();fs::write(t.path().join("foreign"),b"keep").unwrap();
+  assert!(check_edit_quota(t.path(),5,8).is_err());
+  assert!(check_edit_quota(t.path(),4,8).is_ok());
+  assert!(check_edit_quota(t.path(),MAX_EDIT_BYTES+1,u64::MAX).is_err());
+  assert_eq!(fs::read(t.path().join("foreign")).unwrap(),b"keep");
  }
  #[test]fn quota_admission_preserves_existing_objects(){
   let t=tempfile::tempdir().unwrap();let(r,p,_)=fixture();
