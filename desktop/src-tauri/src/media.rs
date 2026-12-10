@@ -233,6 +233,37 @@ fn pending_edit(root:&Path)->Result<bool,String>{
  }Ok(false)
 }
 fn edit_digest(bytes:&[u8])->String{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(bytes))}
+fn create_edit_stage(d:&crate::destination::Destination,seed:&str)->Result<crate::destination::HeldDirectory,String>{
+ let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
+ d.root().create_child(&format!("SPARK-EDIT-{}",edit_digest(format!("{seed}:{nonce}").as_bytes())))
+}
+fn require_editable_usb(recovery:&crate::recovery_store::AppRecovery,d:&crate::destination::Destination)->Result<(),String>{
+ if pending_edit(d.root().path())?{return Err("Pending USB metadata edit requires review".into())}
+ for entry in fs::read_dir(d.root().path()).map_err(|e|e.to_string())?{
+  let entry=entry.map_err(|e|e.to_string())?;let name=entry.file_name().to_string_lossy().into_owned();
+  if name.to_ascii_lowercase().starts_with("spark-txn-"){
+   let rid=name.strip_prefix("SPARK-TXN-").ok_or("Unexpected transaction name")?;
+   if !recovery.completed_under_lock(rid)?{return Err("Interrupted installation requires review before editing packages".into())}
+  }
+ }Ok(())
+}
+fn complete_edit(stage:&crate::destination::HeldDirectory,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ let marker=b"SPARK metadata edit complete\n";
+ crate::publication::relative_create(stage,"complete",marker,&edit_digest(marker),guard)
+}
+fn commit_edit_inventory(d:&crate::destination::Destination,stage:&crate::destination::HeldDirectory,prior:Option<&[u8]>,next:&[u8],guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ let current=crate::publication::inventory_path(d.root().path())?;
+ if usb_inventory::read_exact(d.root().path())?.as_deref()!=prior{return Err("Inventory changed before edit; preserve receipt".into())}
+ let next_hash=edit_digest(next);
+ crate::publication::relative_create(stage,"inventory.part",next,&next_hash,guard)?;
+ if let Some(old)=prior{
+  let name=current.as_ref().and_then(|p|p.file_name()).and_then(|n|n.to_str()).ok_or("Original inventory missing")?;
+  crate::publication::relative_publish(d.root(),name,stage,"inventory.previous",&edit_digest(old),old.len() as u64,guard)?;
+ }else if crate::publication::inventory_path(d.root().path())?.is_some(){return Err("Inventory appeared during edit".into())}
+ crate::publication::relative_publish(stage,"inventory.part",d.root(),usb_inventory::FILENAME,&next_hash,next.len() as u64,guard)?;
+ if usb_inventory::read_exact(d.root().path())?.as_deref()!=Some(next){return Err("Inventory edit readback failed; receipt preserved".into())}
+ Ok(())
+}
 #[tauri::command]
 pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,filename:String,sha256:String,locked:bool,confirmed:bool)->Result<(),String>{
  if !usb_execution_enabled()||!confirmed{return Err("Explicit USB write confirmation required".into())}
@@ -242,18 +273,7 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
   let _session=session.0.lock().map_err(|_|"Installation session unavailable")?;
   if _session.status.running{return Err("Installation in progress".into())}
   recovery.with_exclusive(d.root(),||{
-   if pending_edit(d.root().path())?{return Err("Pending USB metadata edit requires review".into())}
-   // Require all install stages to have durable completion evidence.
-   for entry in fs::read_dir(d.root().path()).map_err(|e|e.to_string())?{
-    let entry=entry.map_err(|e|e.to_string())?;
-    if entry.file_name().to_string_lossy().to_ascii_lowercase().starts_with("spark-txn-"){
-     // Validation of completed stages happens before taking this store lock in a later recovery adapter.
-     // Do not infer completion from marker presence alone.
-     let name=entry.file_name().to_string_lossy().into_owned();
-     let rid=name.strip_prefix("SPARK-TXN-").ok_or("Unexpected transaction name")?;
-     if !recovery.completed_under_lock(rid)?{return Err("Interrupted installation requires review before changing locks".into())}
-    }
-   }
+   require_editable_usb(&recovery,&d)?;
    let prior=usb_inventory::read_exact(d.root().path())?;
    let (rows,warnings)=scan(d.root().path())?;
    if warnings.iter().any(|w|w.contains("limited")){return Err("Incomplete inventory".into())}
@@ -261,20 +281,45 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
    let c=row.package.as_ref().unwrap();let updates=d.updates().ok_or("Missing updates directory")?;
    let next=usb_inventory::change_lock(prior.as_deref(),&filename,c,locked)?;
    if prior.as_deref()==Some(next.as_slice()){return Ok(())}
-   let current=crate::publication::inventory_path(d.root().path())?;
-   let next_hash=edit_digest(&next);
-   let stage_name=format!("SPARK-EDIT-{}",edit_digest(format!("{}:{}:{}:{}",v.id,filename,sha256,next_hash).as_bytes()));
-   let stage=d.root().create_child(&stage_name)?;
+   let stage=create_edit_stage(&d,&format!("{}:{}:{}:{}",v.id,filename,sha256,edit_digest(&next)))?;
    let mut guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(updates,&filename,&sha256,row.bytes)};
-   crate::publication::relative_create(&stage,"inventory.part",&next,&next_hash,&mut guard)?;
-   if let Some(old)=&prior{
-    let name=current.as_ref().and_then(|p|p.file_name()).and_then(|n|n.to_str()).ok_or("Original inventory missing")?;
-    crate::publication::relative_publish(d.root(),name,&stage,"inventory.previous",&edit_digest(old),old.len() as u64,&mut guard)?;
-   }else if crate::publication::inventory_path(d.root().path())?.is_some(){return Err("Inventory appeared during lock edit".into())}
-   crate::publication::relative_publish(&stage,"inventory.part",d.root(),usb_inventory::FILENAME,&next_hash,next.len() as u64,&mut guard)?;
-   if usb_inventory::read_exact(d.root().path())?.as_deref()!=Some(next.as_slice()){return Err("Lock update readback failed; receipt preserved".into())}
-   let marker=b"SPARK metadata edit complete\n";
-   crate::publication::relative_create(&stage,"complete",marker,&edit_digest(marker),&mut guard)?;
+   commit_edit_inventory(&d,&stage,prior.as_deref(),&next,&mut guard)?;
+   complete_edit(&stage,&mut guard)?;
+   Ok(())
+  })
+ }).await.map_err(|e|e.to_string())?
+}
+// Move only the exact unlocked ZIP to a non-installable staging name.
+// Keep original bytes until the updated inventory is verified.
+#[tauri::command]
+pub async fn delete_usb_package(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,filename:String,sha256:String,confirmed:bool)->Result<(),String>{
+ if !usb_execution_enabled()||!confirmed{return Err("Explicit USB write confirmation required".into())}
+ let recovery=recovery.inner().clone();let session=session.inner().clone();
+ tauri::async_runtime::spawn_blocking(move||{
+  let v=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&v.root))?;
+  let state=session.0.lock().map_err(|_|"Installation session unavailable")?;
+  if state.status.running{return Err("Installation in progress".into())}
+  recovery.with_exclusive(d.root(),||{
+   require_editable_usb(&recovery,&d)?;
+   let prior=usb_inventory::read_exact(d.root().path())?.ok_or("Package lock state is unknown; explicitly unlock before deletion")?;
+   let (rows,warnings)=scan(d.root().path())?;
+   if warnings.iter().any(|w|w.contains("limited")){return Err("Incomplete inventory".into())}
+   let row=rows.iter().find(|r|r.filename==filename&&r.package.as_ref().is_some_and(|p|p.sha256==sha256)).ok_or("Package changed or not recognized")?;
+   let c=row.package.as_ref().unwrap();let updates=d.updates().ok_or("Missing updates directory")?;
+   let next=usb_inventory::remove_unlocked(&prior,&filename,c)?;
+   if !same_volume(&v,&select_volume(&id,&root)?){return Err("USB changed before deletion".into())}
+   let stage=create_edit_stage(&d,&format!("delete:{}:{}:{}",v.id,filename,sha256))?;
+   let intent=serde_json::to_vec(&serde_json::json!({"operation":"delete","volume":v.id,"filename":filename,"sha256":sha256,"bytes":row.bytes,"previous":edit_digest(&prior),"next":edit_digest(&next)})).map_err(|e|e.to_string())?;
+   let mut guard=||{d.check()?;stage.check()};
+   crate::publication::relative_create(&stage,"edit.json",&intent,&edit_digest(&intent),&mut guard)?;
+   crate::publication::relative_create(&stage,"inventory.original",&prior,&edit_digest(&prior),&mut guard)?;
+   crate::publication::relative_publish(updates,&filename,&stage,"retired.package",&sha256,row.bytes,&mut guard)?;
+   let mut inventory_guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(&stage,"retired.package",&sha256,row.bytes)};
+   commit_edit_inventory(&d,&stage,Some(&prior),&next,&mut inventory_guard)?;
+   complete_edit(&stage,&mut inventory_guard)?;
+   if let Err(e)=crate::publication::relative_remove_verified(&stage,"retired.package",&sha256,row.bytes,&mut ||{d.check()?;stage.check()?;crate::publication::relative_verify(d.root(),usb_inventory::FILENAME,&edit_digest(&next),next.len() as u64)}){
+    eprintln!("[Warning] Deleted package receipt retained: {e}");
+   }
    Ok(())
   })
  }).await.map_err(|e|e.to_string())?
@@ -626,6 +671,7 @@ pub async fn execute_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::
 // reconstruct the original snapshot excluding ONLY verified transaction
 // finals, and compare exact previous inventory from the local journal.
 fn review_resume(volume:&Volume,destination:&crate::destination::Destination,stored:&crate::recovery_store::StoredTransaction,stage:&crate::owned_stage::OwnedStage)->Result<(crate::transaction::Recovery,u64),String>{
+ if pending_edit(destination.root().path())?{return Err("Pending USB metadata edit requires review".into())}
  use crate::{transaction::{Recovery,Next},install_transaction};
  let intent=&stored.intent;
  if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Recovery belongs to a different USB volume".into())}
@@ -673,14 +719,7 @@ pub async fn list_usb_recovery(id:String,root:String,recovery:tauri::State<'_,st
     if stored.completed()?{
      if stored.intent.volume_id!=volume.id||stored.intent.root!=volume.root||stored.intent.capacity!=volume.capacity{return Err("Completion belongs to another volume".into())}
      stage.check(&d)?;stage.review_entries(stored)?;
-     let updates=d.updates().ok_or("Missing completed updates directory")?;
-     for e in &stored.intent.entries{crate::publication::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}
-     // The inventory can legitimately advance in a later installation.
-     let metadata=usb_inventory::read_exact(d.root().path())?.ok_or("Missing current inventory")?;
-     let current=usb_inventory::parse(&metadata)?;
-     for e in &stored.intent.entries{
-      if !current.builds.iter().any(|b|b.filename==e.filename&&b.id==e.package_id&&b.version==e.version&&b.sha256==e.sha256&&b.locked==e.locked){return Err("Completed inventory record changed".into())}
-     }
+     // Historical completion remains valid after authorized package edits.
      return Ok("Verified complete")
     }
     let (state,_)=review_resume(&volume,&d,stored,&stage)?;

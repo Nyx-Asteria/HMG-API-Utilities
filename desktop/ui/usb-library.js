@@ -19,7 +19,7 @@
   if(!/\.log$/i.test(name)&&!parts.some(x=>/_logs$/i.test(x))&&!/log|crash|session/i.test(name))return null;
   return parts.some(x=>/^hmgapi$/i.test(x))?"Other HMG-API Official":"Unknown";
  }
- function internal(path){return path.split("/").some(x=>/^SPARK-(?:Inventory\.json|TXN-)/i.test(x));}
+ function internal(path){return path.split("/").some(x=>/^SPARK-(?:Inventory\.json|TXN-|EDIT-)/i.test(x));}
  function groupLogs(entries){
   const groups=new Map();
   for(const e of entries){const name=e.path.split("/").at(-1),parent=e.path.slice(0,Math.max(0,e.path.lastIndexOf("/"))),m=name.match(/^(.*?_Session_\d+)_(Short|Long)(?:\.[^.]+)?$/i);

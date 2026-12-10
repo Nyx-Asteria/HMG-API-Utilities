@@ -54,6 +54,14 @@ pub(crate) fn change_lock(prior:Option<&[u8]>,filename:&str,c:&crate::archive::C
  validate(&m)?;let bytes=serde_json::to_vec_pretty(&m).map_err(|e|e.to_string())?;
  if bytes.len() as u64>MAX_BYTES{return Err("Inventory exceeds limit".into())}Ok(bytes)
 }
+pub(crate) fn remove_unlocked(prior:&[u8],filename:&str,c:&crate::archive::Candidate)->Result<Vec<u8>,String>{
+ let mut m=parse(prior)?;
+ let index=m.builds.iter().position(|b|b.filename.eq_ignore_ascii_case(filename)).ok_or("Package lock state is unknown; explicitly unlock before deletion")?;
+ let b=&m.builds[index];
+ if b.id!=c.id||b.version!=c.version||b.sha256!=c.sha256{return Err("Package identity or digest differs from inventory; preserved".into())}
+ if b.locked{return Err("Package is locked; unlock before deletion".into())}
+ m.builds.remove(index);validate(&m)?;serde_json::to_vec_pretty(&m).map_err(|e|e.to_string())
+}
 // Build the next inventory in memory. Existing records, including unknown
 // or unmatched claims, remain unchanged; never promote their lock state.
 pub(crate) fn append_verified(prior:Option<&[u8]>,additions:&[Build])->Result<Vec<u8>,String>{
@@ -120,6 +128,16 @@ mod tests{
  use super::*;
  fn fixture()->Manifest{Manifest{schema_version:1,builds:vec![Build{filename:"example.zip".into(),id:"example".into(),version:"1.0".into(),sha256:"a".repeat(64),locked:true,provenance:None}]}}
  fn candidate()->crate::archive::Candidate{crate::archive::Candidate{path:"(archive root)".into(),id:"example".into(),name:"Example".into(),version:"1.0".into(),hmgapi:"*".into(),sha256:"a".repeat(64),bytes:100,authors:vec![],requires:vec![],conflicts:vec![]}}
+ #[test]fn deletion_requires_exact_unlocked_identity(){
+ let c=candidate();let prior=serde_json::to_vec(&fixture()).unwrap();
+ assert!(remove_unlocked(&prior,"example.zip",&c).is_err());
+ let unlocked=change_lock(Some(&prior),"example.zip",&c,false).unwrap();
+ let mut other=fixture().builds.remove(0);other.filename="other.zip".into();other.id="other".into();
+ let both=append_verified(Some(&unlocked),&[other]).unwrap();
+ let next=remove_unlocked(&both,"example.zip",&c).unwrap();assert_eq!(parse(&next).unwrap().builds.len(),1);assert_eq!(parse(&next).unwrap().builds[0].id,"other");
+ assert!(remove_unlocked(&next,"example.zip",&c).is_err());
+ let mut wrong=c;wrong.sha256="b".repeat(64);assert!(remove_unlocked(&both,"example.zip",&wrong).is_err());
+ }
  #[test]fn explicit_lock_change_preserves_identity(){
  let prior=serde_json::to_vec(&fixture()).unwrap();let c=candidate();
  let next=change_lock(Some(&prior),"example.zip",&c,false).unwrap();assert!(!parse(&next).unwrap().builds[0].locked);
