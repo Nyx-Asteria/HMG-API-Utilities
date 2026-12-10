@@ -45,3 +45,11 @@ assert.equal(duplicate[0].files.length,2);assert.equal(new Set(duplicate[0].file
 
 assert.equal(U.newestLogGroups([{path:"NCPU_logs/NCPU_Session_1_Short.log",modified:1},{path:"NCPU_logs/NCPU_Session_8_Short.log",modified:8}],"NCPU")[0].name,"NCPU_Session_8");
 assert.equal(U.newestLogGroups([{path:"Unknown_logs/X_Session_1_Short.log"},{path:"Unknown_logs/X_Session_1_Long.log"}],"Unknown").length,2);
+
+const mixed=U.newestLogGroups([{path:"Comfort_logs/legacy.log"},{path:"Comfort_logs/Comfort_Session_1_Short"},{path:"Comfort_logs/Comfort_Session_1_Long"}],"Comfort");
+assert.equal(U.logGroupSummary(mixed),"1 session · 1 standalone file");
+assert.equal(U.logGroupSummary(U.newestLogGroups([{path:"Comfort_logs/legacy.txt"}],"Comfort")),"1 standalone file");
+assert.equal(U.matchLogArtwork("Comfort",[s])[0].p.tile,"tile.png");
+assert.equal(U.matchLogArtwork("STBT",[{packages:[{name:"Standalone Turn-By-Turn"}]}]).length,1);
+assert.equal(U.matchLogArtwork("Unknown",[s]).length,0);
+assert.equal(U.matchLogArtwork("Comfort",[s,{...s,key:"other/comfort"}]).length,2);

@@ -53,6 +53,18 @@
  function visibleCategories(entries){const present=new Set(entries.filter(e=>!e.directory&&!internal(e.path)).map(e=>logCategory(e.path)));return ["NCPU","STBT","NWP","Comfort","Car Report","Other HMG-API Official","Unknown"].filter(c=>present.has(c));}
  function diagnosticPaths(entries){return [...new Set(entries.filter(e=>!e.directory&&!internal(e.path)&&logCategory(e.path)).map(e=>e.path))].sort();}
  function severity(line){const m=String(line).match(/^\s*\[(status|warning|error)\]/i);return m?m[1].toLowerCase():null;}
+ // Temporary 1.0 artwork association; ambiguous matches use generated artwork.
+ function matchLogArtwork(category,sources){
+  const aliases={NCPU:["carplay ultra","ncpu","cpul"],NWP:["wireless projection","wireless carplay","wireless carplay + aa","nwp","wcp"],STBT:["standalone turn by turn","standalone tbt","stbt"],Comfort:["comfort"],"Other HMG-API Official":["hmg-api","hmgapi"]};
+  const normalize=x=>String(x||"").toLowerCase().replace(/[-_]+/g," ").replace(/\s+/g," ").trim();
+  const names=(aliases[category]||[]).map(normalize);
+  return sources.flatMap(s=>(s.packages||[]).filter(p=>[p.name,p.id,p.internalId].some(x=>names.includes(normalize(x)))).map(p=>({s,p})));
+ }
+ function logGroupSummary(groups){
+  const sessions=groups.filter(g=>g.files.some(f=>f.kind==="short"||f.kind==="long")).length;
+  const files=groups.length-sessions;
+  return [sessions?sessions+" session"+(sessions===1?"":"s"):"",files?files+" standalone file"+(files===1?"":"s"):""].filter(Boolean).join(" · ")||"0 files";
+ }
  function updateCandidate(installed,preferred,compare){
   if(!installed||!preferred?.tag_name)return {state:"unavailable"};
   const version=preferred.inspectedVersion||preferred.tag_name;
@@ -74,6 +86,6 @@
  function deleteKey(row){return JSON.stringify([row.filename,row.package?.sha256]);}
  function deletable(row){return !!row.package&&row.association?.lock_state==="unlocked";}
  function reconcileDeletion(rows,selected){return rows.filter(r=>deletable(r)&&selected.has(deleteKey(r)));}
- const api={matchPackage,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion};
+ const api={matchPackage,matchLogArtwork,logGroupSummary,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

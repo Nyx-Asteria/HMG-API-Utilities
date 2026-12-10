@@ -465,3 +465,7 @@ Windows native validation succeeded at fa89b94. Artwork frontend now separates p
 
 ## Artwork refresh ordering
 Native and frontend validation passed at 1b1ba34. Added shared invalidation helper, generation guards for stale warning/image callbacks, per-artwork request serialization across refresh so an older cache write cannot overtake a newer one, and a frontend VM regression test exercising actual app cache functions. This does not cancel already-running HTTP requests; newer same-key requests wait for the prior one. New CI pending. Physical visual verification remains part of test pass 5.
+
+
+## Cross-page integration audit — USB and diagnostics
+Artwork refresh frontend regression passed at 5091919. Opening USB now explicitly renders cached inventory; log reads are deferred until Logs is visible, source refresh invalidates log artwork view via artwork epoch, read failures expose Retry, disconnect clears deletion and log selection. Legacy standalone files are counted separately from session groups; temporary 1.0 log artwork association recognizes hyphenated names and HMG-API, ambiguous sources retain fallback. Added frontend tests for mixed legacy/session count and artwork identity. Physical legacy export folder coverage remains unverified; manifest-driven diagnostics remains 1.1. Latest frontend CI pending.

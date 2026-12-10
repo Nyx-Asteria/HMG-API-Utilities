@@ -73,7 +73,7 @@ function enterUSB(){
  mainReturn.node.hidden=true;activePage="usb";$("usb").hidden=false;main.scrollTop=0;
  $("navigation-shell").classList.add("usb-open");$("main-nav").inert=true;$("usb-nav").inert=false;
  $("window-back").hidden=true;$("window-page-title").hidden=true;
- selectUSBTab("packages");animateUSBPage(false);
+ selectUSBTab("packages");showCachedUSB(selectedUSB());animateUSBPage(false);
  if(!usbDiscovered&&!usbBusy&&!selectionBusy)refreshUSB();
 }
 function leaveUSB(target){
@@ -357,7 +357,7 @@ function drawSources(){
   const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);const inspectBtn=el("button","Inspect local ZIP");inspectBtn.disabled=sourceBusy;inspectBtn.onclick=inspectArchive;buttons.append(inspectBtn);
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
- queueMicrotask(()=>{const v=selectedUSB(),cached=v&&usbCache.get(usbKey(v));if(cached?.inventory)renderUSBInventory(cached.inventory);for(const entry of pageStack)entry.node.refreshPackageDetails?.();refreshInstallControls();});
+ queueMicrotask(()=>{const v=selectedUSB(),cached=v&&usbCache.get(usbKey(v));if(cached?.inventory)renderUSBInventory(cached.inventory);if(activePage==="usb"&&usbTab==="logs")renderUSBExtras();for(const entry of pageStack)entry.node.refreshPackageDetails?.();refreshInstallControls();});
  $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.some(s=>s.enabled);$("link-community").disabled=sourceBusy||!sourceReady||!sources.some(s=>s.imported_snapshot&&!s.manifest_origin);drawCatalog();
 }
 $("link-community").onclick=async()=>{
@@ -1021,9 +1021,7 @@ function openUSBLog(v,e){
  logTab=SparkUsbLibrary.logCategory(e.path);logSelection=e.path;logViewKey=null;selectUSBTab("logs");
 }
 function logArtwork(category){
- const aliases={NCPU:["carplay ultra","ncpu","cpul"],NWP:["wireless projection","wireless carplay","nwp","wcp"],STBT:["standalone turn by turn","standalone tbt","stbt"],Comfort:["comfort"]};
- const names=aliases[category]||[];
- const matches=sources.flatMap(s=>s.packages.filter(p=>names.some(n=>[p.name,p.id].some(x=>String(x||"").toLowerCase()===n))).map(p=>({s,p})));
+ const matches=SparkUsbLibrary.matchLogArtwork(category,sources);
  if(matches.length===1)return artwork(matches[0].p,"tile",matches[0].s.key);
  return artwork({name:SparkUsbLibrary.labels[category]},"tile");
 }
@@ -1039,7 +1037,7 @@ function embeddedLogViewer(v,e){
   raw.onclick=()=>{logRaw=!logRaw;raw.textContent=logRaw?"Severity view":"Raw view";draw();};
   copy.onclick=async()=>{try{await invoke("copy_log_text",{text:content});status.textContent=e.path+" · Copied";}catch(err){status.textContent=String(err);}};
   save.onclick=async()=>{save.disabled=true;try{if(await invoke("export_usb_log",{id:v.id,root:v.root,relative:e.path}))status.textContent=e.path+" · Exported";}catch(err){status.textContent=String(err);}finally{save.disabled=false;}};
- }).catch(err=>{if(panel.isConnected)body.textContent="Could not read log: "+String(err);});
+ }).catch(err=>{if(panel.isConnected){body.textContent="Could not read log: "+String(err);const retry=el("button","Retry");retry.onclick=()=>{logViewKey=null;renderUSBExtras();};actions.append(retry);}});
  return panel;
 }
 function renderLogLibrary(v,tree,entries){
@@ -1048,7 +1046,7 @@ function renderLogLibrary(v,tree,entries){
  const categories=SparkUsbLibrary.visibleCategories(entries);
  if(!categories.includes(logTab)){logTab=null;logSelection=null;}
  const files=entries.filter(e=>!e.directory&&SparkUsbLibrary.logCategory(e.path));
- const key=JSON.stringify([usbKey(v),tree.fingerprint,logTab,logSelection]);
+ const key=JSON.stringify([usbKey(v),tree.fingerprint,logTab,logSelection,artworkEpoch]);
  if(logViewKey===key&&logs.childNodes.length)return;logViewKey=key;logs.replaceChildren();
  if(!categories.length){logs.append(el("p","No logs found on this USB."));return;}
  const header=el("div");header.className="actions";
@@ -1057,14 +1055,14 @@ function renderLogLibrary(v,tree,entries){
   header.append(logBundleButton(v,files,"Export all detected logs"));logs.append(header);
   for(const category of categories){
    const items=files.filter(e=>SparkUsbLibrary.logCategory(e.path)===category),groups=SparkUsbLibrary.newestLogGroups(items,category);
-   const row=el("button"),info=el("div");row.type="button";row.className="log-library-row";info.append(el("strong",SparkUsbLibrary.labels[category]),el("p",groups.length+" "+(["Car Report","Unknown","Other HMG-API Official"].includes(category)?"files":"sessions")+" · "+items.length+" logs"));row.append(logArtwork(category),info,el("span","›"));
+   const row=el("button"),info=el("div");row.type="button";row.className="log-library-row";info.append(el("strong",SparkUsbLibrary.labels[category]),el("p",SparkUsbLibrary.logGroupSummary(groups)+" · "+items.length+" logs"));row.append(logArtwork(category),info,el("span","›"));
    row.onclick=()=>{logTab=category;logSelection=null;logViewKey=null;renderUSBExtras();};logs.append(row);
   }return;
  }
  const items=files.filter(e=>SparkUsbLibrary.logCategory(e.path)===logTab),groups=SparkUsbLibrary.newestLogGroups(items,logTab);
  const back=el("button","All logs");back.onclick=()=>{resetLogPage();renderUSBExtras();};header.append(back,el("h2",SparkUsbLibrary.labels[logTab]),logBundleButton(v,items,"Export all"));logs.append(header);
  if(!items.some(e=>e.path===logSelection))logSelection=groups[0]?.files[0]?.path||null;
- logViewKey=JSON.stringify([usbKey(v),tree.fingerprint,logTab,logSelection]);
+ logViewKey=JSON.stringify([usbKey(v),tree.fingerprint,logTab,logSelection,artworkEpoch]);
  const layout=el("div"),sessions=el("div"),viewer=el("div");layout.className="log-page-layout";sessions.className="log-session-list";viewer.className="log-page-view";
  for(const group of groups){const button=el("button",group.name);button.type="button";button.title=group.files[0]?.path||"";button.setAttribute("aria-pressed",String(group.files.some(e=>e.path===logSelection)));button.onclick=()=>{logSelection=group.files[0].path;logViewKey=null;renderUSBExtras();};sessions.append(button);}
  const group=groups.find(g=>g.files.some(e=>e.path===logSelection));
@@ -1085,7 +1083,7 @@ function renderUSBExtras(){
  contents.replaceChildren();crumb.replaceChildren();
  if(!tree){renderLogLibrary(v,null,[]);contents.append(el("p","Connect a USB to view contents."));return;}
  const entries=tree.entries.filter(e=>!SparkUsbLibrary.internal(e.path)||$("usb-show-internal").checked);
- renderLogLibrary(v,tree,entries);
+ if(activePage==="usb"&&usbTab==="logs")renderLogLibrary(v,tree,entries);
  if(usbFolder&&!entries.some(e=>e.directory&&e.path===usbFolder))usbFolder="";
  const segments=usbFolder?usbFolder.split("/"):[];
  for(let i=0;i<=segments.length;i++){const path=segments.slice(0,i).join("/"),b=el("button",i?segments[i-1]:"USB");b.onclick=()=>{usbFolder=path;renderUSBExtras();};crumb.append(b);}
@@ -1098,7 +1096,7 @@ function renderUSBExtras(){
 }
 $("usb-show-internal").onchange=renderUSBExtras;
 function showCachedUSB(v){
- if(!v){usbDestination=null;$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);$("usb-status").textContent="No eligible mounted exFAT USB volumes.";usbFolder="";renderUSBExtras();return;}
+ if(!v){usbDestination=null;usbDeleteSelection.clear();resetLogPage();$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);$("usb-status").textContent="No eligible mounted exFAT USB volumes.";usbFolder="";renderUSBExtras();return;}
  if(usbDestination?.id!==v.id||usbDestination?.root!==v.root||usbDestination?.capacity!==v.capacity){usbFolder="";usbDeleteSelection.clear();resetLogPage();}
  usbDestination={id:v.id,root:v.root,capacity:v.capacity};
  const cache=usbCache.get(usbKey(v));
