@@ -158,7 +158,7 @@ pub(crate) fn execute_held(
    let d=tempfile::tempdir().unwrap();let local=d.path().join("local");let root=d.path().join("drive");
    let stage=root.join("transaction");let updates=root.join("HMGAPI/updates");
    for p in [&local,&stage,&updates]{fs::create_dir_all(p).unwrap();}
-   let r=IntentRecord{schema_version:1,volume_id:"fixture".into(),root:"fixture".into(),capacity:1_000_000,
+   let r=IntentRecord{retirements:vec![],schema_version:1,volume_id:"fixture".into(),root:"fixture".into(),capacity:1_000_000,
     destination_snapshot:digest(b"scan"),entries:[b"first".as_slice(),b"second".as_slice()].iter().enumerate().map(|(i,b)|FileIntent{filename:format!("p{i}.zip"),sha256:digest(b),bytes:b.len() as u64,package_id:format!("p{i}"),version:"1".into(),locked:i==0}).collect(),
     previous_inventory_sha256:Some(digest(b"old")),next_inventory_sha256:digest(b"new")};
    let p=InventoryPayload{previous:Some(b"old".to_vec()),next:b"new".to_vec()};
@@ -212,7 +212,7 @@ mod held_tests{
   for d in [&local,&stage,&updates]{fs::create_dir_all(d).unwrap();}
   let bytes=b"package";let hash=|b:&[u8]|format!("{:x}",Sha256::digest(b));
   let payload=InventoryPayload{previous:None,next:b"new".to_vec()};
-  let intent=IntentRecord{schema_version:1,volume_id:"fixture".into(),root:root.to_string_lossy().into_owned(),capacity:1024*1024,destination_snapshot:hash(b"snapshot"),entries:vec![FileIntent{filename:"a.zip".into(),sha256:hash(bytes),bytes:bytes.len() as u64,package_id:"a".into(),version:"1".into(),locked:false}],previous_inventory_sha256:None,next_inventory_sha256:hash(&payload.next)};
+  let intent=IntentRecord{retirements:vec![],schema_version:1,volume_id:"fixture".into(),root:root.to_string_lossy().into_owned(),capacity:1024*1024,destination_snapshot:hash(b"snapshot"),entries:vec![FileIntent{filename:"a.zip".into(),sha256:hash(bytes),bytes:bytes.len() as u64,package_id:"a".into(),version:"1".into(),locked:false}],previous_inventory_sha256:None,next_inventory_sha256:hash(&payload.next)};
   let stored=recovery_store::persist(&local,&intent,&payload,&mut |_|Ok(bytes.to_vec())).unwrap();
   let r=HeldDirectory::open(&root).unwrap();let s=HeldDirectory::open(&stage).unwrap();let u=HeldDirectory::open(&updates).unwrap();
   let mut replaced=false;

@@ -81,6 +81,13 @@ pub(crate) fn validate_transaction_inventory(r:&crate::transaction_journal::Inte
  p.validate(r)?;
  let old=match &p.previous{Some(b)=>parse(b)?,None=>Manifest{schema_version:1,builds:vec![]}};
  let new=parse(&p.next)?;
+ // Publication remains append-only. Retirement is separately authorized
+ // against the exact previous inventory, never an implicit metadata removal.
+ for target in &r.retirements{
+  let matching:Vec<_>=old.builds.iter().filter(|b|b.filename==target.filename&&b.id==target.package_id&&b.version==target.version&&b.sha256==target.sha256&&!b.locked).collect();
+  let replacement=r.entries.iter().find(|e|e.package_id==target.package_id).ok_or("Retirement replacement missing")?;
+  if matching.len()!=1||crate::version_match::compare_versions(&replacement.version,&target.version)!=Some(std::cmp::Ordering::Greater){return Err("Retirement target is not an exact unlocked older build".into())}
+ }
  if new.builds.len()!=old.builds.len()+r.entries.len(){return Err("Inventory count differs from transaction".into())}
  for (a,b) in old.builds.iter().zip(&new.builds){
   if serde_json::to_value(a).map_err(|e|e.to_string())?!=serde_json::to_value(b).map_err(|e|e.to_string())?{return Err("Existing inventory records changed".into())}

@@ -79,7 +79,7 @@ mod tests{
  use super::*;use crate::{transaction_journal::{IntentRecord,InventoryPayload,FileIntent},recovery_store};
  fn fixture(dir:&Path)->StoredTransaction{
   let p=InventoryPayload{previous:None,next:b"new".to_vec()};
-  let r=IntentRecord{schema_version:1,volume_id:"fixture".into(),root:"/fixture".into(),capacity:1024*1024,destination_snapshot:digest(b"snapshot"),entries:vec![FileIntent{filename:"a.zip".into(),sha256:digest(b"package"),bytes:7,package_id:"a".into(),version:"1".into(),locked:false}],previous_inventory_sha256:None,next_inventory_sha256:digest(&p.next)};
+  let r=IntentRecord{retirements:vec![],schema_version:1,volume_id:"fixture".into(),root:"/fixture".into(),capacity:1024*1024,destination_snapshot:digest(b"snapshot"),entries:vec![FileIntent{filename:"a.zip".into(),sha256:digest(b"package"),bytes:7,package_id:"a".into(),version:"1".into(),locked:false}],previous_inventory_sha256:None,next_inventory_sha256:digest(&p.next)};
   recovery_store::persist(dir,&r,&p,&mut |_|Ok(b"package".to_vec())).unwrap()
  }
  #[test]fn exclusive_creation_reopen_and_foreign_files(){

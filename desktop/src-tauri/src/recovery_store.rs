@@ -250,7 +250,7 @@ mod tests{
  fn fixture()->(IntentRecord,InventoryPayload,Vec<Vec<u8>>){
   let bytes=vec![b"one".to_vec(),b"two".to_vec()];
   let p=InventoryPayload{previous:Some(b"old".to_vec()),next:b"new".to_vec()};
-  let r=IntentRecord{schema_version:1,volume_id:"test".into(),root:"/test".into(),capacity:1024*1024,destination_snapshot:digest(b"snapshot"),entries:bytes.iter().enumerate().map(|(i,b)|FileIntent{filename:format!("p{i}.zip"),sha256:digest(b),bytes:b.len() as u64,package_id:format!("p{i}"),version:"1".into(),locked:i==1}).collect(),previous_inventory_sha256:p.previous.as_deref().map(digest),next_inventory_sha256:digest(&p.next)};
+  let r=IntentRecord{retirements:vec![],schema_version:1,volume_id:"test".into(),root:"/test".into(),capacity:1024*1024,destination_snapshot:digest(b"snapshot"),entries:bytes.iter().enumerate().map(|(i,b)|FileIntent{filename:format!("p{i}.zip"),sha256:digest(b),bytes:b.len() as u64,package_id:format!("p{i}"),version:"1".into(),locked:i==1}).collect(),previous_inventory_sha256:p.previous.as_deref().map(digest),next_inventory_sha256:digest(&p.next)};
   (r,p,bytes)
  }
  #[test]fn completed_payload_reclamation_preserves_shared_pending_and_unknown(){

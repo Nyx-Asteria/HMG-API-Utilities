@@ -17,6 +17,8 @@ pub(crate) struct FileIntent{
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
 pub(crate) struct IntentRecord{
+ #[serde(default,skip_serializing_if="Vec::is_empty")]
+ pub retirements:Vec<FileIntent>,
  pub schema_version:u32,pub volume_id:String,pub root:String,pub capacity:u64,
  pub destination_snapshot:String,pub entries:Vec<FileIntent>,
  // Exact old and proposed inventory bytes, not parsed/reformatted equivalence.
@@ -39,6 +41,14 @@ impl IntentRecord{
    if e.package_id.is_empty()||e.package_id.len()>128||!e.package_id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))||
     !ids.insert(e.package_id.to_ascii_lowercase())||e.version.trim().is_empty()||e.version.len()>256||e.version.chars().any(char::is_control){
     return Err("Invalid or duplicate package identity".into())
+   }
+  }
+  if self.retirements.len()>crate::limits::PACKAGES||(!self.retirements.is_empty()&&self.previous_inventory_sha256.is_none()){return Err("Invalid retirement list".into())}
+  let mut names:std::collections::HashSet<_>=self.entries.iter().map(|e|e.filename.to_ascii_lowercase()).collect();
+  for old in &self.retirements{
+   let single=Journal{volume_id:self.volume_id.clone(),root:self.root.clone(),capacity:self.capacity,entries:vec![Entry{filename:old.filename.clone(),sha256:old.sha256.clone(),bytes:old.bytes}]};
+   if !single.validate()||old.locked||!names.insert(old.filename.to_ascii_lowercase())||old.version.trim().is_empty()||old.version.len()>256||old.version.chars().any(char::is_control)||!self.entries.iter().any(|new|new.package_id==old.package_id&&new.sha256!=old.sha256&&new.version!=old.version&&!new.locked){
+    return Err("Invalid or locked retirement target".into())
    }
   }
   Ok(())
@@ -148,10 +158,19 @@ pub(crate) fn observe_inventory(record:&IntentRecord,actual:Option<&[u8]>)->Obse
 }
 #[cfg(test)]mod tests{
  use super::*;
- fn fixture()->IntentRecord{IntentRecord{schema_version:1,volume_id:"fixture-id".into(),root:"fixture-root".into(),capacity:1_000_000,destination_snapshot:digest(b"scan"),entries:vec![FileIntent{filename:"example.zip".into(),sha256:digest(b"zip"),bytes:3,package_id:"example".into(),version:"1.0".into(),locked:true}],previous_inventory_sha256:Some(digest(b"old")),next_inventory_sha256:digest(b"new")}}
+ fn fixture()->IntentRecord{IntentRecord{retirements:vec![],schema_version:1,volume_id:"fixture-id".into(),root:"fixture-root".into(),capacity:1_000_000,destination_snapshot:digest(b"scan"),entries:vec![FileIntent{filename:"example.zip".into(),sha256:digest(b"zip"),bytes:3,package_id:"example".into(),version:"1.0".into(),locked:true}],previous_inventory_sha256:Some(digest(b"old")),next_inventory_sha256:digest(b"new")}}
  #[test]fn immutable_roundtrip(){
   let d=tempfile::tempdir().unwrap();let r=fixture();let id=persist(d.path(),&r).unwrap();assert_eq!(load(d.path(),&id).unwrap(),r);assert_eq!(persist(d.path(),&r).unwrap(),id);
   let p=d.path().join(format!("{id}.json"));fs::write(&p,b"changed").unwrap();assert!(load(d.path(),&id).is_err());assert!(persist(d.path(),&r).is_err());assert_eq!(fs::read(p).unwrap(),b"changed");
+ }
+ #[test]fn legacy_digest_unchanged_and_retirement_bound(){
+  let mut r=fixture();let original=serde_json::to_vec(&r).unwrap();assert!(!String::from_utf8_lossy(&original).contains("retirements"));
+  assert_eq!(serde_json::from_slice::<IntentRecord>(&original).unwrap(),r);
+  r.entries[0].locked=false;
+  let old=FileIntent{filename:"old.zip".into(),sha256:digest(b"old"),bytes:3,package_id:"example".into(),version:"0.9".into(),locked:false};
+  r.retirements.push(old);assert!(r.validate().is_ok());
+  let d=tempfile::tempdir().unwrap();let id=persist(d.path(),&r).unwrap();assert_eq!(load(d.path(),&id).unwrap(),r);
+  r.retirements[0].locked=true;assert!(r.validate().is_err());r.retirements[0].locked=false;r.retirements[0].filename="example.zip".into();assert!(r.validate().is_err());
  }
  #[test]fn invalid_record(){
   let d=tempfile::tempdir().unwrap();let mut r=fixture();r.entries[0].filename="../example.zip".into();assert!(persist(d.path(),&r).is_err());assert!(load(d.path(),"../bad").is_err());assert_eq!(fs::read_dir(d.path()).unwrap().count(),0);

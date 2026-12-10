@@ -75,7 +75,7 @@ pub(crate) fn bind(volume:&Volume,snapshot:&str,previous:Option<Vec<u8>>,incomin
   if i.id!=r.id||i.version!=r.version||i.sha256!=r.sha256||step.filename!=i.filename||step.id!=i.id||step.version!=i.version{
    return Err("Reviewed package identities differ".into())
   }
-  if i.intent==Intent::Update||!step.retire_after_verified_commit.is_empty(){return Err("Prepared transactions are add-only".into())}
+  if i.intent==Intent::Update||!step.retire_after_verified_commit.is_empty(){return Err("Replacement execution is not yet enabled".into())}
   match step.action.as_str(){
    "already_present"|"duplicate_request"=>continue,
    "copy"=>{},
@@ -91,7 +91,7 @@ pub(crate) fn bind(volume:&Volume,snapshot:&str,previous:Option<Vec<u8>>,incomin
  }
  if indices.is_empty()||indices.len()!=batch.files.len(){return Err("Staged package count differs from copy plan".into())}
  let next=usb_inventory::append_verified(previous.as_deref(),&additions)?;
- let intent=IntentRecord{schema_version:1,volume_id:volume.id.clone(),root:volume.root.clone(),capacity:volume.capacity,destination_snapshot:snapshot.into(),entries,
+ let intent=IntentRecord{retirements:vec![],schema_version:1,volume_id:volume.id.clone(),root:volume.root.clone(),capacity:volume.capacity,destination_snapshot:snapshot.into(),entries,
   previous_inventory_sha256:previous.as_deref().map(digest),next_inventory_sha256:digest(&next)};
  let payload=InventoryPayload{previous,next};
  usb_inventory::validate_transaction_inventory(&intent,&payload)?;
@@ -112,7 +112,7 @@ mod tests{
   let (_,c)=crate::archive::exact_package_bytes(&bytes,None).unwrap();
   let previous=if with_prior{Some(serde_json::to_vec(&usb_inventory::Manifest{schema_version:1,builds:vec![Build{filename:"old.zip".into(),id:"old".into(),version:"0.9".into(),sha256:"a".repeat(64),locked:true,provenance:None}]}).unwrap())}else{None};
   let next=usb_inventory::append_verified(previous.as_deref(),&[Build{filename:"example.zip".into(),id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),locked:true,provenance:Some(Provenance{repository:"https://github.com/example/project".into(),release_tag:"v1.0".into(),asset:"example.zip".into(),asset_sha256:c.sha256.clone(),member:None,bundle:false})}]).unwrap();
-  let intent=IntentRecord{schema_version:1,volume_id:"not-a-real-volume".into(),root:"not-a-real-path".into(),capacity:1_000_000_000,destination_snapshot:digest(b"scan"),entries:vec![FileIntent{filename:"example.zip".into(),package_id:c.id,version:c.version,sha256:c.sha256,bytes:bytes.len() as u64,locked:true}],previous_inventory_sha256:previous.as_deref().map(digest),next_inventory_sha256:digest(&next)};
+  let intent=IntentRecord{retirements:vec![],schema_version:1,volume_id:"not-a-real-volume".into(),root:"not-a-real-path".into(),capacity:1_000_000_000,destination_snapshot:digest(b"scan"),entries:vec![FileIntent{filename:"example.zip".into(),package_id:c.id,version:c.version,sha256:c.sha256,bytes:bytes.len() as u64,locked:true}],previous_inventory_sha256:previous.as_deref().map(digest),next_inventory_sha256:digest(&next)};
   (intent,InventoryPayload{previous,next},bytes)
  }
  #[test]fn real_zip_and_inventory_rehearsal(){
