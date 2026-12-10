@@ -19,6 +19,9 @@
   // Never erase them merely because a package is removed from the catalog.
   return {...model,packages:model.packages.filter(p=>p.id!==id),distribution:next};
  }
- const api={removePackage};
+ function screenshots(p){
+  return Array.from({length:10},(_,index)=>({index,path:p?.["preview_"+index]})).filter(x=>typeof x.path==="string"&&x.path.trim()).map(x=>({...x,path:x.path.trim()}));
+ }
+ const api={removePackage,screenshots};
  if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.SparkManifest=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

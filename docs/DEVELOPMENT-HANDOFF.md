@@ -409,3 +409,7 @@ Latest Release is the sole automatic selection across Package Hub, individual an
 
 ## Community migration review
 Existing unlinked imports can now be reviewed through Repositories > Link community manifests. Identical entries preselected; changed entries and known local overrides require explicit selection. Review tokens bind exact old and proposed manifest content; apply refetches catalog and refuses stale review, preserves enable state/name and matching inspection caches, and refreshes artwork without removing repositories or collection references. Local metadata edit marker is retained for future reviews. Existing local edits made before this fix may not be marked, but changed entries are never preselected. Aggregate current ten repository icon/tile URLs checked as absolute; HMG-API framework mapping present. Native tests pending.
+
+
+## Canonical numbered screenshots
+Owner confirmed no published manifests use the previous screenshot array; no compatibility conversion needed. Package metadata now uses optional preview_0 through preview_9 fields, omitted when empty, preserving sparse indices in native source persistence and manifest export. Nested artwork fields normalize to the same top-level canonical keys. Manifest editor offers ten independent optional slots; carousel enumerates only occupied slots in numeric order. Old empty previews arrays are ignored; nonempty legacy arrays intentionally not imported. Added sparse native round-trip assertion. Native validation pending.

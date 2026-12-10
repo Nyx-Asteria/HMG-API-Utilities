@@ -137,7 +137,7 @@ function artwork(p,kind,repository=null,previewIndex=0){
  const box=el("div");box.className="artwork art-"+kind;
  if(kind==="icon"){box.append(el("span",Array.from((p.name||"").trim())[0]?.toUpperCase()||"?"));}
  else {const heading=el("strong",p.name||"Unnamed package");box.append(heading);if(kind==="preview"){const letter=artwork(p,"icon");box.prepend(letter);box.append(el("span",p.description||"No description provided."));}}
- const path=kind==="preview"?p.previews?.[previewIndex]:p[kind];
+ const path=kind==="preview"?SparkManifest.screenshots(p)[previewIndex]?.path:p[kind];
  if(repository&&path?.trim()){
   const failureKey=repository+"\n"+p.id+"\n"+kind+"\n"+path;
   function report(message){if(message)artworkErrors.set(failureKey,message);else artworkErrors.delete(failureKey);box.title=message||"";updateArtworkIndicators(repository);}
@@ -436,7 +436,7 @@ async function openBuilder(key){
  const fields=el("div");fields.className="builder-fields";
  function sync(){editor.value=JSON.stringify(model,null,2);}
  if(key){
-  d.append(el("p","Host artwork in your repository (assets/icon.png, assets/tile.png, assets/preview.png). Missing images use themed fallbacks."));
+  d.append(el("p","Host artwork in your repository (assets/icon.png, assets/tile.png, assets/preview_0.png). Missing images use themed fallbacks."));
   for(const p of model.packages){
    const panel=el("div");panel.className="builder-package";const previews=el("div");previews.className="builder-art";
    let artTimer;function draw(){previews.replaceChildren(...["icon","tile","preview"].map(k=>artwork(p,k,key)));sync();}function delayedDraw(){sync();clearTimeout(artTimer);artTimer=setTimeout(()=>{if(panel.isConnected)draw();},500);}
@@ -451,7 +451,7 @@ async function openBuilder(key){
     }catch(e){msg.textContent=String(e);}
    };
    header.append(el("h3",p.id),remove);
-   panel.append(header,labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Long description (optional Markdown)",p.longDescription,v=>{p.longDescription=v||null;sync();}),labelField("Preferred artwork (tile or preview)",p.preferredArtwork,v=>{p.preferredArtwork=v||null;sync();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean).slice(0,10);delayedDraw();}),previews);
+   panel.append(header,labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Long description (optional Markdown)",p.longDescription,v=>{p.longDescription=v||null;sync();}),labelField("Preferred artwork (tile or preview)",p.preferredArtwork,v=>{p.preferredArtwork=v||null;sync();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),...Array.from({length:10},(_,i)=>labelField("Screenshot "+i+" (optional URL or path)",p["preview_"+i],v=>{const k="preview_"+i;if(v.trim())p[k]=v.trim();else delete p[k];delayedDraw();})),previews);
    fields.append(panel);draw();
   }
  }
@@ -580,7 +580,7 @@ function detailArtwork(p,s){
  const hero=artwork(p,"tile",s.key);hero.classList.add("store-hero");return hero;
 }
 function screenshotCarousel(p,s){
- const paths=(p.previews||[]).filter(x=>typeof x==="string"&&x.trim()).slice(0,10);
+ const paths=SparkManifest.screenshots(p).map(x=>x.path);
  if(!paths.length)return null;
  const section=el("section");section.className="screenshot-section";
  const viewport=el("div");viewport.className="screenshot-viewport";

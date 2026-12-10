@@ -20,7 +20,20 @@ struct Package {
     #[serde(default, skip_serializing_if="Option::is_none")] preferred_artwork: Option<String>,
     #[serde(default)] icon: Option<String>,
     #[serde(default)] tile: Option<String>,
-    #[serde(default)] previews: Vec<String>,
+    #[serde(flatten)] previews: NumberedPreviews,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct NumberedPreviews {
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_0: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_1: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_2: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_3: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_4: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_5: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_6: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_7: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_8: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] preview_9: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -79,10 +92,16 @@ fn normalize_artwork(raw:&mut serde_json::Value){
             let Some(obj)=p.as_object_mut()else{continue};
             let artwork=obj.get("artwork").and_then(|v|v.as_object()).cloned().unwrap_or_default();
             for kind in ["icon","tile"]{if !obj.contains_key(kind){if let Some(v)=artwork.get(kind){obj.insert(kind.into(),v.clone());}}}
-            let mut numbered=Vec::new();let mut explicit=false;
-            for i in 0..10{let key=format!("preview_{i}");if let Some(v)=obj.get(&key).or_else(||artwork.get(&key)){explicit=true;if let Some(path)=v.as_str().filter(|s|!s.trim().is_empty()){numbered.push(serde_json::Value::String(path.into()));}}}
-            if explicit{obj.insert("previews".into(),serde_json::Value::Array(numbered));}
-            else if let Some(list)=obj.get_mut("previews").and_then(|v|v.as_array_mut()){list.retain(|v|v.as_str().is_some_and(|s|!s.trim().is_empty()));list.truncate(10);}
+            // The numbered fields are the only screenshot representation.
+            // Empty fields are omitted; missing slots never renumber later slots.
+            obj.remove("previews");
+            for i in 0..10{
+                let key=format!("preview_{i}");
+                let value=obj.get(&key).or_else(||artwork.get(&key)).cloned();
+                if let Some(path)=value.as_ref().and_then(|v|v.as_str()).map(str::trim).filter(|s|!s.is_empty()){
+                    obj.insert(key,serde_json::Value::String(path.into()));
+                }else{obj.remove(&key);}
+            }
         }
     }
 }
@@ -129,7 +148,7 @@ async fn discover(k:&str)->Result<Source,String>{
     let mut source=Source{key:k.into(),name:meta.name.clone(),enabled:true,publisher_manifest:false,packages:vec![],distribution:vec![],warning:None,imported_snapshot:false,manifest_origin:None,discovery:None,preferences:Default::default(),commit_resolution:None,package_commit_resolutions:Default::default(),default_branch:None,pushed_at:None,inspections:Default::default()};
     source.default_branch=Some(meta.default_branch.clone());source.pushed_at=meta.pushed_at.clone();
     if r.status()==StatusCode::NOT_FOUND{
-        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,long_description:None,preferred_artwork:None,icon:None,tile:None,previews:vec![]});
+        source.packages.push(Package{id:meta.name.to_ascii_lowercase(),name:meta.name,author:None,fork_by:if meta.fork{Some(meta.owner.login.clone())}else{None},upstream_repository:meta.parent.as_ref().map(|p|format!("https://github.com/{}",p.full_name)),internal_id:None,requires:vec![],conflicts:vec![],replaces:vec![],description:meta.description,long_description:None,preferred_artwork:None,icon:None,tile:None,previews:NumberedPreviews::default()});
     }else{
         if !r.status().is_success(){return Err(status_error(r.status()))}
         let m=parse_manifest(&body(r).await?)?;
@@ -499,7 +518,7 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
 #[cfg(test)]
 mod discovery_tests {
     use super::*;
-    #[test]fn numbered_previews(){let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A","artwork":{"preview_6":"six.png","preview_4":"four.png"}}]}"#).unwrap().remove(0);assert_eq!(s.packages[0].previews,vec!["four.png","six.png"]);}
+    #[test]fn numbered_previews(){let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A","artwork":{"preview_6":"six.png","preview_4":"four.png"}}]}"#).unwrap().remove(0);assert_eq!(s.packages[0].previews.preview_4.as_deref(),Some("four.png"));assert_eq!(s.packages[0].previews.preview_6.as_deref(),Some("six.png"));assert!(s.packages[0].previews.preview_0.is_none());let exported=serde_json::to_value(manifest_for(&s)).unwrap();let p=&exported["packages"][0];assert_eq!(p["preview_4"],"four.png");assert_eq!(p["preview_6"],"six.png");assert!(p.get("previews").is_none());assert!(p.get("preview_0").is_none());let again=decode_import(&serde_json::to_vec(&exported).unwrap()).unwrap();assert_eq!(again[0].packages[0].previews.preview_6.as_deref(),Some("six.png"));}
     #[test]fn diagnostics(){
         let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A"}]}"#).unwrap().remove(0);
         let d=classify(&s,vec![]);assert_eq!(d.status,"no_releases");assert_eq!(d.warnings.len(),2);
@@ -929,7 +948,7 @@ fn discover_packages_from_inspections(source:&mut Source){
         for p in &cache.result.preferred{
             if !Relation::Text(p.id.clone()).validate()||p.id.chars().any(char::is_whitespace){continue}
             let Some(c)=cache.result.assets.iter().find(|a|a.asset==p.asset).and_then(|a|a.candidates.iter().find(|c|c.path==p.path&&c.sha256==p.sha256))else{continue};
-            found.entry(c.id.clone()).or_insert_with(||Package{id:c.id.clone(),name:c.name.clone(),author:if c.authors.is_empty(){None}else{Some(c.authors.join(", "))},fork_by:template.as_ref().and_then(|p|p.fork_by.clone()),upstream_repository:template.as_ref().and_then(|p|p.upstream_repository.clone()),internal_id:Some(c.id.clone()),requires:vec![],conflicts:vec![],replaces:vec![],description:template.as_ref().and_then(|p|p.description.clone()),long_description:None,preferred_artwork:None,icon:None,tile:None,previews:vec![]});
+            found.entry(c.id.clone()).or_insert_with(||Package{id:c.id.clone(),name:c.name.clone(),author:if c.authors.is_empty(){None}else{Some(c.authors.join(", "))},fork_by:template.as_ref().and_then(|p|p.fork_by.clone()),upstream_repository:template.as_ref().and_then(|p|p.upstream_repository.clone()),internal_id:Some(c.id.clone()),requires:vec![],conflicts:vec![],replaces:vec![],description:template.as_ref().and_then(|p|p.description.clone()),long_description:None,preferred_artwork:None,icon:None,tile:None,previews:NumberedPreviews::default()});
         }
     }
     if !found.is_empty(){
