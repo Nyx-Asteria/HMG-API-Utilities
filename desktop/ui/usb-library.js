@@ -32,6 +32,7 @@
  }
  const labels={NCPU:"CarPlay Ultra",NWP:"Wireless Projection",STBT:"Standalone Turn By Turn",Comfort:"Comfort","Car Report":"Car Report","Other HMG-API Official":"HMG-API",Unknown:"Unknown"};
  function visibleCategories(entries){const present=new Set(entries.filter(e=>!e.directory&&!internal(e.path)).map(e=>logCategory(e.path)));return ["NCPU","STBT","NWP","Comfort","Car Report","Other HMG-API Official","Unknown"].filter(c=>present.has(c));}
+ function diagnosticPaths(entries){return [...new Set(entries.filter(e=>!e.directory&&!internal(e.path)&&logCategory(e.path)).map(e=>e.path))].sort();}
  function severity(line){const m=String(line).match(/^\s*\[(status|warning|error)\]/i);return m?m[1].toLowerCase():null;}
  function updateCandidate(installed,preferred,compare){
   if(!installed||!preferred?.tag_name)return {state:"unavailable"};
@@ -54,6 +55,6 @@
  function deleteKey(row){return JSON.stringify([row.filename,row.package?.sha256]);}
  function deletable(row){return !!row.package&&row.association?.lock_state==="unlocked";}
  function reconcileDeletion(rows,selected){return rows.filter(r=>deletable(r)&&selected.has(deleteKey(r)));}
- const api={matchPackage,logCategory,internal,groupLogs,labels,visibleCategories,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion};
+ const api={matchPackage,logCategory,internal,groupLogs,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

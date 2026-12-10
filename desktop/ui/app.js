@@ -992,6 +992,13 @@ async function openUSBLog(v,e){
   save.onclick=async()=>{save.disabled=true;try{if(await invoke("export_usb_log",{id:v.id,root:v.root,relative:e.path}))status.textContent="Log exported";}catch(err){status.textContent=String(err);}finally{save.disabled=false;}};
  }catch(err){status.textContent="Could not read log: "+String(err);}
 }
+function logBundleButton(v,entries,label){
+ const b=el("button",label),paths=SparkUsbLibrary.diagnosticPaths(entries);
+ b.disabled=!paths.length;b.onclick=async()=>{b.disabled=true;try{
+  if(await invoke("export_usb_logs",{id:v.id,root:v.root,paths}))await installResult("Diagnostics exported",paths.length+" log file"+(paths.length===1?"":"s")+" exported with original folder paths.");
+ }catch(e){await installResult("Diagnostic export could not complete",String(e));}finally{b.disabled=false;}};
+ return b;
+}
 async function openUSBFolder(){const v=selectedUSB();if(!v)return;try{await invoke("open_usb_folder",{id:v.id,root:v.root,relative:usbFolder});}catch(e){$("usb-status").textContent=String(e);}}
 function renderUSBExtras(){
  const v=selectedUSB(),tree=v&&usbCache.get(usbKey(v))?.tree;
@@ -1004,7 +1011,9 @@ function renderUSBExtras(){
  if(!categories.includes(logTab))logTab=categories[0]||null;
  for(const c of categories){const b=el("button",SparkUsbLibrary.labels[c]);b.setAttribute("aria-pressed",String(c===logTab));b.onclick=()=>{logTab=c;renderUSBExtras();};tabs.append(b);}
  tabs.hidden=!categories.length;if(!categories.length)logs.append(el("p","No logs found on this USB."));
- for(const group of SparkUsbLibrary.groupLogs(found.filter(x=>x.category===logTab).map(x=>x.e))){const row=el("article");row.className="usb-file-row";const info=el("div");info.append(el("strong",group.name));if(group.files.length)info.append(el("p",group.files[0].path.includes("/")?group.files[0].path.slice(0,group.files[0].path.lastIndexOf("/")):"USB root"));const actions=el("div");actions.className="actions";for(const e of group.files){const b=el("button",e.kind==="short"?"Short":e.kind==="long"?"Long":"Open");b.onclick=()=>openUSBLog(v,e);actions.append(b);}row.append(info,actions);logs.append(row);}
+ if(found.length){const actions=el("div");actions.className="actions";actions.append(logBundleButton(v,found.filter(x=>x.category===logTab).map(x=>x.e),"Export "+(SparkUsbLibrary.labels[logTab]||"category")+" logs"),logBundleButton(v,found.map(x=>x.e),"Export all detected logs"));logs.append(actions);}
+ if(tree.limited||tree.unreadable?.length)logs.append(el("p","Some directories could not be scanned completely. Exports include detected logs only."));
+ for(const group of SparkUsbLibrary.groupLogs(found.filter(x=>x.category===logTab).map(x=>x.e))){const row=el("article");row.className="usb-file-row";const info=el("div");info.append(el("strong",group.name));if(group.files.length)info.append(el("p",group.files[0].path.includes("/")?group.files[0].path.slice(0,group.files[0].path.lastIndexOf("/")):"USB root"));const actions=el("div");actions.className="actions";for(const e of group.files){const b=el("button",e.kind==="short"?"Short":e.kind==="long"?"Long":"Open");b.onclick=()=>openUSBLog(v,e);actions.append(b);}actions.append(logBundleButton(v,group.files,"Export session ZIP"));row.append(info,actions);logs.append(row);}
  if(usbFolder&&!entries.some(e=>e.directory&&e.path===usbFolder))usbFolder="";
  const segments=usbFolder?usbFolder.split("/"):[];
  for(let i=0;i<=segments.length;i++){const path=segments.slice(0,i).join("/"),b=el("button",i?segments[i-1]:"USB");b.onclick=()=>{usbFolder=path;renderUSBExtras();};crumb.append(b);}
@@ -1013,6 +1022,7 @@ function renderUSBExtras(){
  const explorer=el("button","Open in file manager");explorer.onclick=openUSBFolder;crumb.append(explorer);
  if(!children.length)contents.append(el("p","This folder is empty."));
  if(tree.limited)contents.append(el("p","Directory listing reached its scan limit. Some files may not be shown."));
+ if(tree.unreadable?.length){const details=el("details");details.append(el("summary","Unavailable paths ("+tree.unreadable.length+")"),...tree.unreadable.map(p=>el("p",p)));contents.append(details);}
 }
 $("usb-show-internal").onchange=renderUSBExtras;
 function showCachedUSB(v){

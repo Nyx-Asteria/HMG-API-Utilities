@@ -193,6 +193,70 @@ pub async fn export_usb_log(id:String,root:String,relative:String)->Result<bool,
   file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;Ok(true)
  }).await.map_err(|e|e.to_string())?
 }
+const MAX_LOG_BUNDLE:u64=256*1024*1024;
+fn bundle_log_paths(paths:&[String])->Result<(),String>{
+ if paths.is_empty()||paths.len()>1024{return Err("Select between 1 and 1024 log files".into())}
+ let mut seen=std::collections::HashSet::new();
+ for path in paths{
+  if path.is_empty()||path.len()>4096||path.contains('\\')||path.chars().any(char::is_control)||path.split('/').any(|p|p.is_empty()||p=="."||p==".."||p.contains(':')||p.to_ascii_lowercase().starts_with("spark-txn-")||p.to_ascii_lowercase().starts_with("spark-edit-")||p.eq_ignore_ascii_case("SPARK-Inventory.json")){return Err("Invalid diagnostic archive path".into())}
+  if !seen.insert(path.to_lowercase()){return Err("Duplicate diagnostic archive path".into())}
+ }
+ Ok(())
+}
+fn write_log_bundle<W:std::io::Write+std::io::Seek>(writer:W,root:&Path,paths:&[String],mut check:impl FnMut()->Result<(),String>)->Result<W,String>{
+ use std::io::Write;
+ bundle_log_paths(paths)?;
+ let mut zip=zip::ZipWriter::new(writer);let mut total=0u64;
+ let mut ordered=paths.to_vec();ordered.sort();
+ for relative in ordered{
+  check()?;
+  let path=log_path(root,&relative)?;
+  let mut bytes=Vec::new();fs::File::open(&path).map_err(|e|e.to_string())?.take(MAX_LOG_BYTES+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+  if bytes.len() as u64>MAX_LOG_BYTES{return Err(format!("Log exceeds 16 MiB limit: {relative}"))}
+  total=total.checked_add(bytes.len() as u64).ok_or("Diagnostic size overflow")?;
+  if total>MAX_LOG_BUNDLE{return Err("Diagnostic bundle exceeds 256 MiB uncompressed limit".into())}
+  zip.start_file(relative,zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).map_err(|e|e.to_string())?;
+  zip.write_all(&bytes).map_err(|e|e.to_string())?;check()?;
+ }
+ zip.finish().map_err(|e|e.to_string())
+}
+#[tauri::command]
+pub async fn export_usb_logs(id:String,root:String,paths:Vec<String>)->Result<bool,String>{
+ tauri::async_runtime::spawn_blocking(move||{
+  bundle_log_paths(&paths)?;
+  let volume=select_volume(&id,&root)?;
+  let held=crate::destination::HeldDirectory::open(Path::new(&volume.root))?;
+  let Some(path)=rfd::FileDialog::new().add_filter("ZIP archive",&["zip"]).set_file_name("SPARK-Diagnostics.zip").save_file()else{return Ok(false)};
+  let parent=path.parent().ok_or("Missing export directory")?.canonicalize().map_err(|e|e.to_string())?;
+  let output_dir=crate::destination::HeldDirectory::open(&parent)?;
+  if output_dir.same_volume(&held){return Err("Select a location outside the source USB".into())}
+  let filename=path.file_name().ok_or("Missing export filename")?;
+  let destination=parent.join(filename);
+  let mut temporary=tempfile::NamedTempFile::new_in(&parent).map_err(|e|e.to_string())?;
+  let mut check=||{held.check()?;output_dir.check()?;Ok(())};
+  write_log_bundle(temporary.as_file_mut(),held.path(),&paths,&mut check)?;
+  temporary.as_file().sync_all().map_err(|e|e.to_string())?;
+  check()?;if !same_volume(&volume,&select_volume(&id,&root)?){return Err("USB changed during diagnostic export".into())}
+  temporary.persist_noclobber(destination).map_err(|e|e.to_string())?;Ok(true)
+ }).await.map_err(|e|e.to_string())?
+}
+#[cfg(test)]
+mod log_bundle_tests{
+ use super::*;
+ #[test]fn original_paths_and_bytes_survive(){
+  let d=tempfile::tempdir().unwrap();fs::create_dir(d.path().join("NCPU_logs")).unwrap();
+  let paths=vec!["NCPU_logs/NCPU_Session_1_Short.log".to_string(),"NCPU_logs/NCPU_Session_1_Long.log".to_string()];
+  let content=b"[Status] ready\r\n\xff";
+  for p in &paths{fs::write(d.path().join(p),content).unwrap();}
+  let out=write_log_bundle(std::io::Cursor::new(Vec::new()),d.path(),&paths,||Ok(())).unwrap();
+  let mut archive=zip::ZipArchive::new(out).unwrap();assert_eq!(archive.len(),2);
+  for p in paths{let mut bytes=Vec::new();archive.by_name(&p).unwrap().read_to_end(&mut bytes).unwrap();assert_eq!(bytes,content);}
+ }
+ #[test]fn rejects_unsafe_and_duplicate_paths(){
+  for p in ["../file.log","/file.log","x/../file.log","SPARK-TXN-123/a.log","x\\a.log"]{assert!(bundle_log_paths(&[p.into()]).is_err());}
+  assert!(bundle_log_paths(&["a.log".into(),"A.log".into()]).is_err());
+ }
+}
 #[tauri::command]
 pub async fn open_usb_folder(id:String,root:String,relative:String)->Result<(),String>{
  tauri::async_runtime::spawn_blocking(move||{
