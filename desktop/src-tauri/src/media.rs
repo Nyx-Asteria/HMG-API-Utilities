@@ -722,7 +722,7 @@ fn retirement_phase(d:&crate::destination::Destination,stage:&crate::owned_stage
  for (i,e) in intent.retirements.iter().enumerate(){
   let original=p::observe(&updates.path().join(&e.filename),&e.sha256,e.bytes);
   let retired=p::observe(&stage.path().join(format!("retired-{i:03}.package")),&e.sha256,e.bytes);
-  let ok=if final_present{original==Observed::Missing&&matches!(retired,Observed::Exact|Observed::Missing)}else{matches!((original,retired),(Observed::Exact,Observed::Missing)|(Observed::Missing,Observed::Exact))};
+  let ok=if final_present{original==Observed::Missing&&retired==Observed::Exact}else{matches!((original,retired),(Observed::Exact,Observed::Missing)|(Observed::Missing,Observed::Exact))};
   if !ok{return Err("Retirement package changed or ambiguous; preserve for review".into())}
  }
  if !execute{return Ok(())}
@@ -734,6 +734,9 @@ fn retirement_phase(d:&crate::destination::Destination,stage:&crate::owned_stage
     p::relative_publish(updates,&e.filename,held,&name,&e.sha256,e.bytes,&mut guard)?;
    }
   }
+  for (i,e) in intent.retirements.iter().enumerate(){
+   p::relative_verify(held,&format!("retired-{i:03}.package"),&e.sha256,e.bytes)?;
+  }
   if append_present{
    let name=current.as_ref().and_then(|x|x.file_name()).and_then(|x|x.to_str()).ok_or("Missing appended inventory")?;
    p::relative_publish(d.root(),name,held,"retirement.inventory.previous",append_hash,append_size,&mut guard)?;
@@ -742,7 +745,8 @@ fn retirement_phase(d:&crate::destination::Destination,stage:&crate::owned_stage
  }
  guard()?;
  p::relative_verify(d.root(),usb_inventory::FILENAME,&final_hash,final_bytes.len() as u64)?;
- for e in &intent.retirements{
+ for (i,e) in intent.retirements.iter().enumerate(){
+  p::relative_verify(held,&format!("retired-{i:03}.package"),&e.sha256,e.bytes)?;
   match fs::symlink_metadata(updates.path().join(&e.filename)){
    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
    Err(e)=>return Err(e.to_string()),
@@ -751,7 +755,15 @@ fn retirement_phase(d:&crate::destination::Destination,stage:&crate::owned_stage
  }
  Ok(())
 }
-fn finish_retirement(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction)->Result<(),String>{retirement_phase(d,stage,stored,true)}
+fn finish_retirement(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction)->Result<(),String>{
+ if stored.intent.retirements.is_empty(){return Ok(())}
+ let (mut baseline,warnings)=scan(d.root().path())?;
+ baseline.retain(|row|!stored.intent.entries.iter().any(|x|row.filename==x.filename&&row.package.as_ref().is_some_and(|p|p.sha256==x.sha256&&p.id==x.package_id&&p.version==x.version&&row.bytes==x.bytes)));
+ restore_retirement_baseline(&mut baseline,stage,stored)?;
+ let metadata=usb_inventory::status_from_bytes(stored.payload.previous.as_deref());
+ if destination_snapshot(&baseline,&warnings,&metadata)?!=stored.intent.destination_snapshot{return Err("USB contents changed before retiring older packages; preserve for review".into())}
+ retirement_phase(d,stage,stored,true)
+}
 // Recognize only exact fully published new packages and inventory checkpoints.
 fn retirement_started(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction)->Result<bool,String>{
  use crate::{publication as p,transaction::Observed};
@@ -803,7 +815,7 @@ pub(crate) fn execute_fresh(
   if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Prepared transaction belongs to a different USB volume".into())}
   usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
   destination.check()?;local_guard.check()?;
-  if pending_edit(path)?{return Err("Pending USB metadata edit requires review".into())}
+  require_editable_usb(recovery,&destination)?;
   let previous=usb_inventory::read_exact(path)?;
   if previous!=stored.payload.previous{return Err("USB inventory changed after preparation; review again".into())}
   let metadata=usb_inventory::status_from_bytes(previous.as_deref());

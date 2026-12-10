@@ -71,6 +71,7 @@ impl OwnedStage{
   let mut files=Vec::new();
   for (i,e) in stored.intent.retirements.iter().enumerate(){files.push((format!("retired-{i:03}.package"),e.sha256.clone(),e.bytes));}
   files.push(("retirement.inventory.previous".into(),stored.intent.next_inventory_sha256.clone(),stored.payload.next.len() as u64));
+  files.push(("retirement.inventory.part".into(),final_hash.clone(),final_bytes.len() as u64));
   if let Some(old)=&stored.payload.previous{files.push(("inventory.previous".into(),digest(old),old.len() as u64));}
   for (name,hash,size) in &files{
    match publication::observe(&self.path().join(name),hash,*size){crate::transaction::Observed::Exact|crate::transaction::Observed::Missing=>{},_=>return Err("Unexpected retirement cleanup file; preserved".into())}
