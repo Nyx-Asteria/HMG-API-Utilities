@@ -1110,10 +1110,10 @@ function renderCachedRecovery(v,rows,enabled,recoveryError){
    const summary=el("div");summary.append(el("strong",r.status));
    const detail=el("details");detail.append(el("summary","Transaction ID"),el("p",r.recovery_id));summary.append(detail);
    card.append(summary);
-   if(r.status==="Ready for recovery"){
+   if(r.status==="Ready for recovery"||r.status==="Ready for edit recovery"){
     const button=el("button","Review and resume");button.className="primary-action";button.dataset.enabled=String(enabled);
     button.disabled=!enabled||usbBusy||selectionBusy;
-    button.onclick=()=>resumeFromUSB(v,r.recovery_id);card.append(button);
+    button.onclick=()=>r.status==="Ready for edit recovery"?resumeUSBEdit(v,r.recovery_id):resumeFromUSB(v,r.recovery_id);card.append(button);
     if(!enabled)summary.append(el("p","Resume requires experimental USB writing to be enabled."));
    }
    panel.append(card);
@@ -1121,6 +1121,12 @@ function renderCachedRecovery(v,rows,enabled,recoveryError){
  }catch(e){
   panel.hidden=false;panel.append(el("h2","Installation recovery"),el("p","Recovery discovery unavailable: "+String(e)));
  }
+}
+async function resumeUSBEdit(v,name){
+ if(usbBusy||selectionBusy)return;selectionBusy=true;usbControls();
+ try{const action=await invoke("recover_usb_edit",{id:v.id,root:v.root,name,confirmed:false});if(!await confirmAction("Recover interrupted USB edit",action+". Only the original approved files are involved.","Recover"))return;
+ const message=await invoke("recover_usb_edit",{id:v.id,root:v.root,name,confirmed:true});await installResult("USB edit recovered",message);
+ }catch(e){await installResult("Recovery needs review",String(e));}finally{selectionBusy=false;await refreshUSB();}
 }
 async function resumeFromUSB(v,recoveryId){
  if(usbBusy||selectionBusy||sourceBusy)return;

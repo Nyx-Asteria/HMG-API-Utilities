@@ -69,6 +69,7 @@ impl ProcessLock{
   dir.check()?;Ok(Self{_file:file})
  }
 }
+fn valid_edit_name(name:&str)->bool{name.strip_prefix("SPARK-EDIT-").is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))}
 impl AppRecovery{
  pub(crate) fn new(base:PathBuf)->Self{Self{base,lock:std::sync::Mutex::new(())}}
  fn open(&self,destination:&crate::destination::HeldDirectory)->Result<crate::destination::HeldDirectory,String>{
@@ -93,6 +94,24 @@ impl AppRecovery{
  }
  // Caller must already hold with_exclusive; avoids recursive mutex acquisition.
  pub(crate) fn completed_under_lock(&self,id:&str)->Result<bool,String>{is_complete(&self.base.join("InstallRecovery"),id)}
+ // Caller holds with_exclusive. The local record is the authority for
+ // an explicitly approved metadata edit; removable-media JSON is not.
+ pub(crate) fn save_edit_under_lock(&self,name:&str,bytes:&[u8])->Result<(),String>{
+  if !valid_edit_name(name)||bytes.len()>4*1024*1024{return Err("Invalid edit receipt".into())}
+  let dir=self.base.join("InstallRecovery");let path=dir.join(format!("{name}.edit"));
+  let mut file=tempfile::NamedTempFile::new_in(&dir).map_err(|e|e.to_string())?;
+  file.write_all(bytes).and_then(|_|file.as_file().sync_all()).map_err(|e|e.to_string())?;
+  file.persist_noclobber(&path).map_err(|e|e.to_string())?;sync(&dir)?;
+  if self.load_edit_under_lock(name)?!=bytes{return Err("Edit receipt readback mismatch".into())}Ok(())
+ }
+ pub(crate) fn load_edit_under_lock(&self,name:&str)->Result<Vec<u8>,String>{
+  if !valid_edit_name(name){return Err("Invalid edit receipt name".into())}
+  let p=self.base.join("InstallRecovery").join(format!("{name}.edit"));
+  let m=fs::symlink_metadata(&p).map_err(|e|e.to_string())?;
+  if !plain(&m)||m.len()>4*1024*1024{return Err("Invalid local edit receipt".into())}
+  let mut bytes=Vec::new();fs::File::open(p).map_err(|e|e.to_string())?.take(4*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+  if bytes.len() as u64!=m.len(){return Err("Local receipt changed".into())}Ok(bytes)
+ }
  // Metadata operations share the same exclusion as installation.
  pub(crate) fn with_exclusive<T>(&self,destination:&crate::destination::HeldDirectory,run:impl FnOnce()->Result<T,String>)->Result<T,String>{
   let _lock=self.lock.lock().map_err(|_|"Recovery store lock unavailable")?;

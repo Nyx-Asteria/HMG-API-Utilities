@@ -393,3 +393,7 @@ Explicit update targets now flow from USB Library into the shared install prepar
 
 ## Bulk deletion checkpoint
 Single and multiple deletion now share a native batch path. Validate all exact unlocked targets, reject duplicate/stale targets, persist original and proposed inventory and reviewed file list before moving any selected ZIP, commit one inventory, mark durable completion, then reclaim exact staged bytes. UI supports selecting unlocked builds, clearing selection and one confirmation; selection is keyed by filename plus hash and bound to selected volume. Locked/unknown builds cannot be selected. Interrupted batch edits retain exact receipts but automated recovery remains outstanding. Native and physical tests are pending. Original eleven-phase checklist remains unchanged.
+
+
+## Metadata edit recovery foundation
+Lock and bulk deletion now persist locally approved exact prior/next inventory and targets before creating a USB edit stage. Read-only recovery classifies pending edits from local receipts, offers explicit recovery confirmation, restores exact old files/inventory for uncommitted edits or finalizes verified committed edits. No fresh deletion is inferred from USB-only metadata. Existing older receipt formats, damaged bytes and ambiguous observations require manual review. Completed recovered receipts retained; quota/cleanup and full native interruption tests remain outstanding. No native build requested; all eleven phases remain in scope.
