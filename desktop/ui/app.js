@@ -819,7 +819,7 @@ async function prepareInstall(items,updateContext=null){
    writeStarted=true;
    const result=await runUsbInstall(v,review.recovery_id);
    hideInstallProgress();
-   if(result==="complete"){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("USB installation verified");await installResult("Installation complete","Packages were installed and verified on "+(v.label||v.root)+".");}
+   if(result==="complete"){await publishUSBCompletion(v);for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("USB installation verified");await installResult("Installation complete","Packages were installed and verified on "+(v.label||v.root)+".");}
    else{
     report("Installation paused");
     await installResult("Installation paused","Some packages may already be on the USB. Resume from USB Library.");
@@ -827,7 +827,7 @@ async function prepareInstall(items,updateContext=null){
      const resumed=await invoke("review_usb_recovery",{id:v.id,root:v.root,recoveryId:review.recovery_id});
      if(await confirmUsbInstall(resumed)){
       const outcome=await runUsbInstall(v,resumed.recovery_id);
-      hideInstallProgress();if(outcome==="complete"){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}}report(outcome==="complete"?"USB installation verified":"Installation paused");
+      hideInstallProgress();if(outcome==="complete"){await publishUSBCompletion(v);for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}}report(outcome==="complete"?"USB installation verified":"Installation paused");
       await installResult(outcome==="complete"?"Installation complete":"Installation paused",outcome==="complete"?"Package ZIPs and inventory verified.":"Resume from USB Library when ready.");
      }
     }
@@ -967,7 +967,7 @@ async function deleteUSBSelection(result,rows){
  if(!await confirmAction(rows.length===1?"Delete package":"Delete selected packages","Remove from "+(result.volume.label||result.volume.root)+":\n"+names+"\nLocked and unrelated files will remain unchanged.","Delete"))return;
  if(usbBusy||selectionBusy||usbKey(selectedUSB()||{})!==usbKey(result.volume))return;
  selectionBusy=true;usbControls();
- try{await invoke("delete_usb_packages",{id:result.volume.id,root:result.volume.root,targets:rows.map(r=>({filename:r.filename,sha256:r.package.sha256})),confirmed:true});usbDeleteSelection.clear();$("status").textContent=rows.length+" package"+(rows.length===1?"":"s")+" deleted";}
+ try{await invoke("delete_usb_packages",{id:result.volume.id,root:result.volume.root,targets:rows.map(r=>({filename:r.filename,sha256:r.package.sha256})),confirmed:true});applyConfirmedUSBEdit(result.volume,rows,null);$("status").textContent=rows.length+" package"+(rows.length===1?"":"s")+" deleted";}
  catch(e){await installResult("Deletion needs review",String(e));}finally{await finishUSBMutation();}
 }
 // Static SVG geometry, no user-controlled markup. Native button retains keyboard semantics.
@@ -1014,7 +1014,7 @@ function renderUSBInventory(result){
   const lock=packageActionIcon("lock",locked?"Unlock package":lockState==="unknown"?"Set package lock":"Lock package",lockState);lock.dataset.usbMutation="true";lock.dataset.blocked=String(result.metadata.status==="invalid");lock.disabled=usbBusy||selectionBusy||result.metadata.status==="invalid"||!usbCache.get(usbKey(result.volume))?.enabled;
   lock.onclick=async()=>{if(!await confirmAction(locked?"Unlock package":"Lock package",(locked?"Allow deletion and replacement of ":"Protect ")+c.name+" "+c.version+" on this USB?",locked?"Unlock":"Lock"))return;
    if(usbBusy||selectionBusy||usbKey(selectedUSB()||{})!==volumeKey)return;selectionBusy=true;usbControls();
-   try{await invoke("set_usb_package_lock",{id:result.volume.id,root:result.volume.root,filename:r.filename,sha256:c.sha256,locked:!locked,confirmed:true});lock.dataset.lockState=locked?"unlocked":"locked";$("status").textContent=locked?"Package unlocked":"Package locked";}
+   try{await invoke("set_usb_package_lock",{id:result.volume.id,root:result.volume.root,filename:r.filename,sha256:c.sha256,locked:!locked,confirmed:true});applyConfirmedUSBEdit(result.volume,[r],!locked);$("status").textContent=locked?"Package unlocked":"Package locked";}
    catch(e){await installResult("Lock change could not complete",String(e));}finally{await finishUSBMutation();}
   };
   const del=packageActionIcon("trash","Delete package");del.dataset.usbMutation="true";del.dataset.blocked=String(lockState!=="unlocked"||result.metadata.status==="invalid");del.disabled=usbBusy||selectionBusy||del.dataset.blocked==="true"||!usbCache.get(usbKey(result.volume))?.enabled;del.title=locked?"Unlock before deleting":lockState==="unknown"?"Set the package lock state before deleting":"Delete package from USB";
@@ -1113,7 +1113,7 @@ function showCachedUSB(v){
  if(usbDestination?.id!==v.id||usbDestination?.root!==v.root||usbDestination?.capacity!==v.capacity){usbFolder="";usbDeleteSelection.clear();resetLogPage();}
  usbDestination={id:v.id,root:v.root,capacity:v.capacity};
  const cache=usbCache.get(usbKey(v));
- capacity(v);
+ capacity(cache?.inventory?.volume||v);
  renderUSBExtras();
  if(cache?.inventory){renderUSBInventory(cache.inventory);renderCachedRecovery(v,cache.recovery||[],!cache.recoveryError,cache.recoveryError);}
  else{$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;$("usb-status").textContent="Reading USB packages…";}
@@ -1126,6 +1126,7 @@ async function cacheUSB(v,force=false,epoch=usbEpoch){
  if(!force&&old?.inventory&&old.tree?.fingerprint===tree.fingerprint&&old.inventory.volume.free===v.free&&!tree.limited&&!old.recoveryError){old.tree=tree;return false;}
  const inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
  if(epoch!==usbEpoch||selectionBusy)return false;
+ if(usbKey(inventory.volume)!==key)throw Error("USB identity changed during inventory scan");
  let recovery=[],recoveryError=null;
  try{recovery=await invoke("list_usb_recovery",{id:v.id,root:v.root});}catch(e){recoveryError=String(e);}
  if(epoch!==usbEpoch||selectionBusy||!usbVolumes.some(x=>usbKey(x)===key))return false;
@@ -1134,9 +1135,9 @@ async function cacheUSB(v,force=false,epoch=usbEpoch){
 }
 async function scanUSB(force,focused){
  usbRefreshRunning=true;usbBusy=force||focused;const epoch=++usbEpoch;usbControls();
- const previous=usbDestination;
  try{
   const next=await invoke("list_usb_volumes");if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;return;}usbDiscovered=true;
+  const previous=usbDestination;
   const changed=JSON.stringify(next.map(v=>[v.id,v.root,v.label,v.capacity]))!==JSON.stringify(usbVolumes.map(v=>[v.id,v.root,v.label,v.capacity]));
   const live=new Set(next.map(usbKey));for(const key of usbCache.keys())if(!live.has(key))usbCache.delete(key);
   usbVolumes=next;
@@ -1164,7 +1165,8 @@ async function scanUSB(force,focused){
 async function cacheFocusedUSB(v,epoch){
  const key=usbKey(v);
  const inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
- if(epoch!==usbEpoch||selectionBusy||usbKey(inventory.volume)!==key)return false;
+ if(epoch!==usbEpoch||selectionBusy)return false;
+ if(usbKey(inventory.volume)!==key)throw Error("USB identity changed during inventory scan");
  let recovery=[],recoveryError=null;
  try{recovery=await invoke("list_usb_recovery",{id:v.id,root:v.root});}catch(e){recoveryError=String(e);}
  if(epoch!==usbEpoch||selectionBusy||!usbVolumes.some(x=>usbKey(x)===key))return false;
@@ -1188,8 +1190,33 @@ function refreshUSB(force=true,focused=false){
  })();
  return usbRefreshTask;
 }
+// IPC success confirms only the exact edited targets, not the entire cached snapshot.
+// Keep writes disabled until the authoritative inventory and recovery scan completes.
+function applyConfirmedUSBEdit(volume,targets,locked){
+ const key=usbKey(volume),cache=usbCache.get(key);
+ if(!cache?.inventory)return;
+ const matches=row=>targets.some(t=>row.filename===t.filename&&row.package?.sha256===t.package?.sha256);
+ cache.enabled=false;
+ cache.tree=null;
+ const entries=locked===null?cache.inventory.entries.filter(row=>!matches(row)):cache.inventory.entries.map(row=>matches(row)?{...row,association:{...row.association,lock_state:locked?"locked":"unlocked",warning:null}}:row);
+ cache.inventory={...cache.inventory,entries};
+ if(usbKey(selectedUSB()||{})===key){
+  for(const target of targets)if(locked!==false)usbDeleteSelection.delete(SparkUsbLibrary.deleteKey(target));
+  renderUSBInventory(cache.inventory);usbControls();
+ }
+}
+async function publishUSBCompletion(v){
+ // Keep the transaction busy while inspecting the exact completed destination.
+ const key=usbKey(v);usbCache.delete(key);
+ try{
+  const inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
+  if(usbKey(inventory.volume)!==key)throw Error("USB identity changed after installation");
+  usbCache.set(key,{inventory,tree:null,recovery:[],enabled:false,recoveryError:null});
+  if(usbKey(selectedUSB()||{})===key){renderUSBInventory(inventory);usbControls();}
+ }catch(e){if(usbKey(selectedUSB()||{})===key){showCachedUSB(v);$("usb-status").textContent="Installation verified; inventory refresh pending: "+String(e);}}
+}
 function finishUSBMutation(){
- const v=selectedUSB();if(v){const cache=usbCache.get(usbKey(v));if(cache)cache.enabled=false;}
+ const v=usbDestination||selectedUSB();if(v){const cache=usbCache.get(usbKey(v));if(cache)cache.enabled=false;}
  ++usbEpoch;usbBusy=true;usbFocusedPending=true;selectionBusy=false;usbControls();
  return refreshUSB(true,true);
 }
@@ -1290,7 +1317,7 @@ async function resumeFromUSB(v,recoveryId){
   if(!await confirmUsbInstall(review))return;
   started=true;
   const result=await runUsbInstall(v,recoveryId);
-  hideInstallProgress();
+  hideInstallProgress();if(result==="complete")await publishUSBCompletion(v);
   $("status").textContent=result==="complete"?"USB installation verified":"Installation paused";
   await installResult(result==="complete"?"Installation complete":"Installation paused",result==="complete"?"Package ZIPs and inventory verified on "+(v.label||v.root)+".":"Recovery remains available in USB Browser.");
  }catch(e){
