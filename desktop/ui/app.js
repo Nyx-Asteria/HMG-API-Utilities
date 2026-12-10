@@ -179,39 +179,79 @@ $("selection-review").onclick=()=>prepareInstall(selectionRows().map(r=>({reposi
 $("selection-collect").onclick=()=>addToCollection(selectionRows().map(r=>({repository:r.repository,packageId:r.packageId,tag:r.manual?r.tag:null})));
 async function saveCollectionChange(edit){
  if(!collectionsReady||collectionBusy)return false;
- const expected=collectionState,next=JSON.parse(JSON.stringify(expected));edit(next.collections);
+ const expected=collectionState,next=JSON.parse(JSON.stringify(expected));
  collectionBusy=true;updateSelectionToolbar();
- try{collectionState=await invoke("save_collections",{expected,next});$("status").textContent="Collections saved";return true;}
+ try{edit(next.collections);collectionState=await invoke("save_collections",{expected,next});$("status").textContent="Collections saved";return true;}
  catch(e){$("status").textContent=String(e);await installResult("Collection could not be saved",String(e));return false;}
  finally{collectionBusy=false;drawCatalog();}
 }
-function collectionName(title,current=""){
- return new Promise(resolve=>{const d=el("dialog");d.className="spark-confirm";const input=el("input");input.value=current;input.maxLength=100;input.placeholder="Collection name";const actions=el("div");actions.className="actions";const cancel=el("button","Cancel"),ok=el("button","Save");cancel.onclick=()=>d.close("cancel");ok.onclick=()=>{if(input.value.trim())d.close("save");};input.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();ok.click();}};actions.append(cancel,ok);d.append(el("h2",title),input,actions);document.body.append(d);d.addEventListener("close",()=>{const name=d.returnValue==="save"?input.value.trim():null;d.remove();resolve(name);},{once:true});d.showModal();input.focus();});
+function collectionIdentity(title,current={}){
+ return new Promise(resolve=>{
+  const d=el("dialog");d.className="spark-confirm";
+  const name=el("input"),author=el("input"),nl=el("label","Collection name"),al=el("label","Author (optional)");name.value=current.name||"";author.value=current.author||"";name.maxLength=author.maxLength=100;name.placeholder="Collection name";author.placeholder="Your name";nl.append(name);al.append(author);
+  const actions=el("div");actions.className="actions";const cancel=el("button","Cancel"),ok=el("button","Save");cancel.onclick=()=>d.close("cancel");ok.onclick=()=>{if(name.value.trim())d.close("save");};
+  name.onkeydown=author.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();ok.click();}};
+  actions.append(cancel,ok);d.append(el("h2",title),nl,al,actions);document.body.append(d);
+  d.addEventListener("close",()=>{const value=d.returnValue==="save"?{name:name.value.trim(),author:author.value.trim()}:null;d.remove();resolve(value);},{once:true});d.showModal();name.focus();
+ });
 }
+function requireUniqueCollection(groups,name,except=null){if(groups.some(c=>c.name!==except&&c.name.toLowerCase()===name.toLowerCase()))throw Error("A collection with that name already exists.");}
+function appendCollectionMembers(group,members){for(const m of members){if(!group.members.some(x=>x.repository===m.repository&&x.packageId===m.packageId))group.members.push({...m,tag:m.tag||null});}}
 async function addToCollection(members){
  if(!members.length||!collectionsReady||collectionBusy)return;
  const choice=await chooseModal("Add to collection","Choose a collection or create a new one.",[{label:"New collection",value:{create:true}},...collectionState.collections.map(c=>({label:c.name,value:{name:c.name}}))],"Add");
  if(!choice)return;
- const name=choice.create?await collectionName("New collection"):choice.name;if(!name)return;
- await saveCollectionChange(groups=>{let group=groups.find(c=>c.name===name);if(!group){group={name,members:[]};groups.push(group);}for(const m of members){if(!group.members.some(x=>x.repository===m.repository&&x.packageId===m.packageId))group.members.push(m);}});
+ const identity=choice.create?await collectionIdentity("New collection"):null;if(choice.create&&!identity)return;
+ await saveCollectionChange(groups=>{let group;if(identity){requireUniqueCollection(groups,identity.name);group={...identity,members:[]};groups.push(group);}else{group=groups.find(c=>c.name===choice.name);if(!group)throw Error("Collection no longer exists.");}appendCollectionMembers(group,members);});
+}
+function collectionMembers(group){return group.members.map(m=>{const s=sources.find(x=>x.key===m.repository&&x.enabled),p=s?.packages.find(x=>x.id===m.packageId);return {m,s,p};});}
+function collectionInstall(group,label="Install"){
+ const button=el("button",label);button.className="primary-action";button.dataset.usbInstall="true";
+ const resolved=collectionMembers(group),blocked=!resolved.length||resolved.some(({m,s,p})=>!p||["release_error","mapping_error"].includes(s.discovery?.status)||!packageReleaseHistory(s,p).length||!!m.tag&&!packageReleaseHistory(s,p).some(r=>r.tag_name===m.tag));
+ button.dataset.installBlocked=String(blocked);button.onclick=e=>{e.stopPropagation();prepareInstall(group.members.map(m=>({...m,explicit:!!m.tag})));};
+ const wrap=installTooltip(button);setInstallAvailability(button,blocked||collectionBusy||selectionBusy||sourceBusy);return wrap;
+}
+async function addCollectionMembers(group){
+ const existing=new Set(group.members.map(m=>JSON.stringify([m.repository,m.packageId])));
+ const options=sources.filter(s=>s.enabled).flatMap(s=>s.packages.filter(p=>!existing.has(JSON.stringify([s.key,p.id]))).map(p=>({s,p})));
+ if(!options.length){await installResult("No more packages","Enable or add repositories to discover additional packages.");return;}
+ const d=el("dialog");d.className="spark-confirm collection-picker";const body=el("div"),filter=el("input"),chosen=new Set();body.className="collection-picker-list";filter.placeholder="Search packages";const actions=el("div");actions.className="actions";const cancel=el("button","Cancel"),add=el("button","Add selected");add.disabled=true;
+ function draw(){body.replaceChildren();for(const {s,p} of options){if(!((p.name+" "+s.key).toLowerCase().includes(filter.value.toLowerCase())))continue;const key=JSON.stringify([s.key,p.id]),row=el("label"),check=el("input");check.type="checkbox";check.checked=chosen.has(key);check.onchange=()=>{if(check.checked)chosen.add(key);else chosen.delete(key);add.disabled=!chosen.size;add.textContent=chosen.size?"Add "+chosen.size+" selected":"Add selected";};row.append(check,el("span",p.name+" · "+s.key));body.append(row);}}
+ filter.oninput=draw;cancel.onclick=()=>d.close("cancel");add.onclick=()=>d.close("add");actions.append(cancel,add);d.append(el("h2","Add packages to "+group.name),filter,body,actions);document.body.append(d);draw();
+ d.addEventListener("close",async()=>{const accept=d.returnValue==="add";d.remove();if(accept)await saveCollectionChange(gs=>{const c=gs.find(x=>x.name===group.name);if(!c)throw Error("Collection no longer exists.");appendCollectionMembers(c,options.filter(({s,p})=>chosen.has(JSON.stringify([s.key,p.id]))).map(({s,p})=>({repository:s.key,packageId:p.id,tag:null})));});},{once:true});d.showModal();filter.focus();
 }
 function drawCollections(){
- const root=$("collection-empty");root.replaceChildren();
- const head=el("div");head.className="actions";const create=el("button","New collection");create.disabled=!collectionsReady||collectionBusy;create.onclick=async()=>{const name=await collectionName("New collection");if(name)await saveCollectionChange(groups=>groups.push({name,members:[]}));};head.append(create);root.append(head);
+ const root=$("collection-empty");root.replaceChildren();root.classList.add("collection-library");
+ const head=el("div");head.className="actions";root.append(head);
  if(!collectionsReady){root.append(el("p","Collections unavailable or loading."));return;}
- const groups=collectionState.collections;
- if(!groups.length){root.append(el("h2","No collections"),el("p","Create a collection or select packages to add."));return;}
- const group=groups.find(c=>c.name===activeCollection);
- if(!group){for(const c of groups){const card=el("button",c.name+" · "+c.members.length+" packages");card.className="source-card";card.onclick=()=>{activeCollection=c.name;drawCollections();};root.append(card);}return;}
- const back=el("button","All collections");back.onclick=()=>{activeCollection=null;drawCollections();};head.prepend(back);
- const rename=el("button","Rename"),remove=el("button","Delete collection"),install=el("button","Install collection");install.className="primary-action";install.dataset.usbInstall="true";
- rename.onclick=async()=>{const name=await collectionName("Rename collection",group.name);if(name&&await saveCollectionChange(gs=>{gs.find(c=>c.name===group.name).name=name;})){activeCollection=name;drawCollections();}};
+ const groups=collectionState.collections,group=groups.find(c=>c.name===activeCollection);
+ if(!group){
+  const create=el("button","New collection");create.disabled=collectionBusy;create.onclick=async()=>{const identity=await collectionIdentity("New collection");if(identity&&await saveCollectionChange(gs=>{requireUniqueCollection(gs,identity.name);gs.push({...identity,members:[]});})){activeCollection=identity.name;drawCollections();}};head.append(create);
+  if(!groups.length){root.append(el("h2","No collections"),el("p","Create a collection or select packages to add."));return;}
+  for(const c of groups){
+   const row=el("article"),identity=el("button"),right=el("div");row.className="collection-list-row";identity.className="collection-identity";identity.type="button";identity.append(el("strong",c.name),el("span",c.author||"Local collection"));
+   const open=()=>{activeCollection=c.name;drawCollections();};identity.onclick=open;row.onclick=e=>{if(!e.target.closest("button,.install-tooltip"))open();};right.className="collection-list-actions";right.append(el("span",c.members.length+" package"+(c.members.length===1?"":"s")),collectionInstall(c));row.append(identity,right);root.append(row);
+  }return;
+ }
+ const back=el("button","All collections"),edit=el("button","Edit collection"),remove=el("button","Delete collection"),add=el("button","Add packages");
+ back.onclick=()=>{activeCollection=null;drawCollections();};
+ edit.disabled=remove.disabled=add.disabled=collectionBusy;
+ edit.onclick=async()=>{const identity=await collectionIdentity("Edit collection",group);if(identity&&await saveCollectionChange(gs=>{requireUniqueCollection(gs,identity.name,group.name);Object.assign(gs.find(c=>c.name===group.name),identity);})){activeCollection=identity.name;drawCollections();}};
  remove.onclick=async()=>{if(await confirmAction("Delete collection","Remove this collection only? Packages, repositories and USB files remain unchanged.","Delete")){if(await saveCollectionChange(gs=>gs.splice(gs.findIndex(c=>c.name===group.name),1))){activeCollection=null;drawCollections();}}};
- const resolved=group.members.map(m=>{const s=sources.find(x=>x.key===m.repository&&x.enabled),p=s?.packages.find(x=>x.id===m.packageId);return {m,s,p};});
- const blocked=!resolved.length||resolved.some(x=>!x.p);install.dataset.installBlocked=String(blocked);head.append(rename,remove,installTooltip(install));setInstallAvailability(install,blocked||selectionBusy||sourceBusy);
- install.onclick=()=>prepareInstall(group.members.map(m=>({...m,explicit:!!m.tag})));
- root.append(el("h2",group.name));
- for(const {m,s,p} of resolved){const row=el("article");row.className="usb-package-card";if(p)row.append(artwork(p,"tile",s.key));const info=el("div");info.append(el("strong",p?.name||m.packageId),el("p",m.repository),el("p",!p?"Repository or package unavailable":m.tag||"Follow release preference"));const del=el("button","Remove");del.onclick=()=>saveCollectionChange(gs=>{const c=gs.find(x=>x.name===group.name);c.members=c.members.filter(x=>x.repository!==m.repository||x.packageId!==m.packageId);});row.append(info,del);root.append(row);}
+ add.onclick=()=>addCollectionMembers(group);head.append(back,add,edit,remove,collectionInstall(group,"Install collection"));
+ const heading=el("div");heading.className="collection-heading";heading.append(el("h2",group.name),el("p",(group.author||"Local collection")+" · "+group.members.length+" package"+(group.members.length===1?"":"s")));root.append(heading);
+ if(!group.members.length)root.append(el("p","No packages in this collection. Add packages to get started."));
+ for(const {m,s,p} of collectionMembers(group)){
+  const row=el("article");row.className="usb-package-card collection-member";if(p)row.append(artwork(p,"tile",s.key));const info=el("div");info.append(el("strong",p?.name||m.packageId),el("p",p?(p.forkBy||p.author||m.repository):"Repository or package unavailable"));
+  const controls=el("div"),version=el("select"),del=el("button","Remove");controls.className="collection-member-controls";version.setAttribute("aria-label","Version for "+(p?.name||m.packageId));
+  const preferred=p?preferredRelease(s,p):null,preference=p?effectivePreference(s,p):null,mode=preference==="commit"?"Latest by commit":preference==="prerelease"?"Latest prerelease":"Latest stable release";
+  const automatic=el("option",p?mode+(preferred?" · "+preferred.tag_name:""):"Follow preferred release");automatic.value="";version.append(automatic);
+  const history=p?packageReleaseHistory(s,p):[];for(const release of history){const opt=el("option",release.tag_name+(release.prerelease?" · Prerelease":""));opt.value=release.tag_name;version.append(opt);}
+  if(m.tag&&!history.some(r=>r.tag_name===m.tag)){const missing=el("option",m.tag+" · Unavailable");missing.value=m.tag;version.append(missing);}
+  version.value=m.tag||"";version.disabled=!p||collectionBusy;version.onchange=()=>saveCollectionChange(gs=>{const member=gs.find(c=>c.name===group.name)?.members.find(x=>x.repository===m.repository&&x.packageId===m.packageId);if(!member)throw Error("Collection member no longer exists.");member.tag=version.value||null;});
+  del.disabled=collectionBusy;del.title="Remove from collection only";del.onclick=()=>saveCollectionChange(gs=>{const c=gs.find(x=>x.name===group.name);c.members=c.members.filter(x=>x.repository!==m.repository||x.packageId!==m.packageId);});
+  controls.append(version,del);row.append(info,controls);root.append(row);
+ }
 }
 async function loadCollections(){try{collectionState=await invoke("load_collections");collectionsReady=true;}catch(e){$("status").textContent="Collections unavailable: "+String(e);}drawCatalog();}
 
