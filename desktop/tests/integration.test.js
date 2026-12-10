@@ -1,0 +1,14 @@
+"use strict";
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict"),vm=require("node:vm");
+const app=fs.readFileSync(path.join(__dirname,"../ui/app.js"),"utf8"),html=fs.readFileSync(path.join(__dirname,"../ui/index.html"),"utf8");
+const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(x=>x[1]);
+assert.equal(new Set(ids).size,ids.length,"duplicate HTML IDs");
+for(const m of app.matchAll(/\$\("([^"]+)"\)/g))assert(ids.includes(m[1]),"Missing static element "+m[1]);
+const start=app.indexOf("function setInstallAvailability("),end=app.indexOf("function refreshInstallControls(",start);
+const ctx=vm.createContext({usbVolumes:[{}],usbBusy:false});
+vm.runInContext(app.slice(start,end)+"\nthis.apply=setInstallAvailability;",ctx);
+const wrap={classList:{contains:()=>true},setAttribute(k,v){this[k]=v;}},button={dataset:{blockReason:"Pinned release unavailable"},parentElement:wrap};
+ctx.apply(button,true);assert.equal(button.disabled,true);assert.equal(wrap.title,"Pinned release unavailable");
+ctx.apply(button,false);assert.equal(button.disabled,false);assert.equal(wrap.title,"");
+ctx.usbVolumes=[];ctx.apply(button,false);assert.equal(button.disabled,true);assert.equal(wrap.title,"Insert a USB to install");
+console.log("Static UI contract and shared install availability passed");

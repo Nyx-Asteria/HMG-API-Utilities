@@ -473,3 +473,7 @@ Artwork refresh frontend regression passed at 5091919. Opening USB now explicitl
 
 ## Collections integration review
 Frontend checks passed at 97418a6. Collection installation now re-evaluates current saved membership on click, preserves explicit pins and reports missing sources/releases instead of silently substituting latest. Shared installer rejects disappeared explicit releases, including USB update selections. Destination reuse matches full volume identity including capacity. Fixed stale collection deletion index guard. Added tests executing actual collection membership/review functions, including independent membership and missing pinned release. CI pending; real UI persistence and end-to-end USB transfer remain physical test scope.
+
+
+## Final integration audit — package details and shared install controls
+Collections frontend checks passed at c0d1a8a. Package detail pages now retain unavailable explicit selections rather than silently switching to latest, block removed/disabled sources and invalid mapping states, and explain blockers through shared accessible install tooltips. Removed obsolete Collections placeholder. Added static DOM ID contract and shared install availability regression. Final CI pending; Windows portable test artifact not yet generated. Physical UI and media testing remain test pass 5.
