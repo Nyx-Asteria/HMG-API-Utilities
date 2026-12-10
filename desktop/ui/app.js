@@ -810,11 +810,9 @@ async function prepareInstall(items,updateContext=null){
   usbDestination={id:v.id,root:v.root,capacity:v.capacity};
   showInstallProgress("Checking dependencies, downloading and rehearsing installation");
   report("Checking dependencies and verifying package bytes…");
-  const experimental=await invoke("usb_install_enabled");
-  const plan=await invoke(experimental?"prepare_usb_recovery":"preview_usb_transfer",{id:v.id,root:v.root,requests,updateTargets:updateContext?.targets||[],...(experimental?{}:{verifyBytes:true})});
-  const technical=[...(plan.blockers||[]),...(plan.steps||[]).map(x=>x.id+" "+x.version+" · "+x.action),...(plan.staged||[]).map(x=>x.id+" "+x.version+" · Exact bytes verified locally · SHA-256 "+x.sha256+(x.publisher_digest_verified?" · Publisher asset digest matched":" · No publisher asset digest supplied"))];
-  if(plan.prepared)technical.push("Prepared exact transaction · "+plan.prepared.package_count+" packages · Inventory SHA-256 "+plan.prepared.inventory_sha256+(plan.prepared.local_rehearsal_verified?" · Local publication rehearsal passed":""));
-  if(experimental&&plan.recovery_id){
+  
+  const plan=await invoke("prepare_usb_recovery",{id:v.id,root:v.root,requests,updateTargets:updateContext?.targets||[]});
+  if(plan.recovery_id){
    const review=await invoke("review_usb_install",{id:v.id,root:v.root,recoveryId:plan.recovery_id});
    hideInstallProgress();
    if(!await confirmUsbInstall(review)){report("Installation canceled · No USB files written");return;}
@@ -836,7 +834,7 @@ async function prepareInstall(items,updateContext=null){
    }
    return;
   }
-  if(experimental){
+  {
    hideInstallProgress();
    const blockers=plan.blockers||[];
    const alreadyPresent=!blockers.length&&plan.steps?.length>0&&plan.steps.every(x=>["already_present","duplicate_request"].includes(x.action));
@@ -845,10 +843,6 @@ async function prepareInstall(items,updateContext=null){
    else await installResult("Installation blocked",blockers.length?blockers.join("\n\n"):"No packages were copied to USB. Installation preparation did not return a usable transaction.");
    return;
   }
-  // Ordinary preview deliberately never executes a transfer.
-  hideInstallProgress();
-  await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". "+(plan.staged?.length?plan.staged.length+" package ZIPs verified in temporary local storage. ":"")+(plan.prepared?.local_rehearsal_verified?"Local installation rehearsal passed. ":"")+"No packages were copied to USB.",technical);
-  report("Preparation complete · No USB files written");
  }catch(e){hideInstallProgress();report(writeStarted?"Installation needs review":"Installation blocked");await installResult("Installation could not continue",String(e)+(writeStarted?" USB contents may have changed. Preserve transaction files for recovery.":" No USB files were written."));}
  finally{hideInstallProgress();selectionBusy=false;drawSources();usbControls();await refreshUSB();}
 }
@@ -1129,7 +1123,7 @@ async function cacheUSB(v,force=false,epoch=usbEpoch){
  if(!force&&old?.inventory&&old.tree.fingerprint===tree.fingerprint&&old.inventory.volume.free===v.free&&!tree.limited&&!old.recoveryError){old.tree=tree;return false;}
  const inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
  if(epoch!==usbEpoch||selectionBusy)return false;
- const enabled=await invoke("usb_install_enabled");let recovery=[],recoveryError=null;
+ const enabled=true;let recovery=[],recoveryError=null;
  try{recovery=await invoke("list_usb_recovery",{id:v.id,root:v.root});}catch(e){recoveryError=String(e);}
  if(epoch!==usbEpoch||selectionBusy||!usbVolumes.some(x=>usbKey(x)===key))return false;
  usbCache.set(key,{tree,inventory,recovery,enabled,recoveryError});
@@ -1223,7 +1217,7 @@ function renderCachedRecovery(v,rows,enabled,recoveryError){
  const panel=$("usb-recovery");panel.replaceChildren();panel.hidden=true;
  const note=$("usb-mode-note");
  try{
-  note.textContent=enabled?"Experimental USB writing enabled. Only confirmed transactions are written.":"Read-only preview. USB writes are disabled.";
+  note.textContent="Only reviewed and confirmed transactions modify USB packages.";
   if(recoveryError)throw Error(recoveryError);
   if(!rows.some(r=>r.status!=="Verified complete"))return;
   panel.hidden=false;panel.append(el("h2","Installation recovery"));
@@ -1237,7 +1231,6 @@ function renderCachedRecovery(v,rows,enabled,recoveryError){
     const button=el("button",r.status==="Ready for edit cleanup"?"Review cleanup":"Review and resume");button.className="primary-action";button.dataset.enabled=String(enabled);
     button.disabled=!enabled||usbBusy||selectionBusy;
     button.onclick=()=>r.status!=="Ready for recovery"?resumeUSBEdit(v,r.recovery_id):resumeFromUSB(v,r.recovery_id);card.append(button);
-    if(!enabled)summary.append(el("p","Resume requires experimental USB writing to be enabled."));
    }
    panel.append(card);
   }

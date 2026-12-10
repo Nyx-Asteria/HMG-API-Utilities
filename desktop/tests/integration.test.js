@@ -12,3 +12,9 @@ ctx.apply(button,true);assert.equal(button.disabled,true);assert.equal(wrap.titl
 ctx.apply(button,false);assert.equal(button.disabled,false);assert.equal(wrap.title,"");
 ctx.usbVolumes=[];ctx.apply(button,false);assert.equal(button.disabled,true);assert.equal(wrap.title,"Insert a USB to install");
 console.log("Static UI contract and shared install availability passed");
+
+assert(!app.includes("usb_install_enabled"),"Normal installation must not depend on a launch gate");
+assert(app.includes('invoke("prepare_usb_recovery"'),"Normal installation prepares a durable transaction");
+const media=fs.readFileSync(path.join(__dirname,"../src-tauri/src/media.rs"),"utf8");
+assert(!media.includes("SPARK_EXPERIMENTAL_USB_WRITE"),"Native writes must not require launch environment variable");
+assert(media.includes("Explicit installation confirmation required"),"Explicit confirmation remains required");

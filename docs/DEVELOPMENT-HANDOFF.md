@@ -477,3 +477,7 @@ Frontend checks passed at 97418a6. Collection installation now re-evaluates curr
 
 ## Final integration audit — package details and shared install controls
 Collections frontend checks passed at c0d1a8a. Package detail pages now retain unavailable explicit selections rather than silently switching to latest, block removed/disabled sources and invalid mapping states, and explain blockers through shared accessible install tooltips. Removed obsolete Collections placeholder. Added static DOM ID contract and shared install availability regression. Final CI pending; Windows portable test artifact not yet generated. Physical UI and media testing remain test pass 5.
+
+
+## Test pass 5 launch policy (supersedes earlier opt-in instructions)
+Owner explicitly removed the experimental launch gate. Open SPARK.exe normally; no PowerShell or SPARK_EXPERIMENTAL_USB_WRITE required. Normal install prepares a durable transaction, reviews it and requires confirmation before execution. Lock/delete/recovery retain their explicit confirmation and backend safeguards. Read-only preview IPC remains available for deliberate preview use, not as the default install path. Optional transfer-delay test instrumentation is separate and retained. CI pending.

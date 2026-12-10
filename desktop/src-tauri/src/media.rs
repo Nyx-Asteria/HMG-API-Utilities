@@ -380,7 +380,7 @@ fn commit_edit_inventory(d:&crate::destination::Destination,stage:&crate::destin
 }
 #[tauri::command]
 pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,filename:String,sha256:String,locked:bool,confirmed:bool)->Result<(),String>{
- if !usb_execution_enabled()||!confirmed{return Err("Explicit USB write confirmation required".into())}
+ if !confirmed{return Err("Explicit USB write confirmation required".into())}
  let recovery=recovery.inner().clone();let session=session.inner().clone();
  tauri::async_runtime::spawn_blocking(move||{
   let v=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&v.root))?;
@@ -419,7 +419,7 @@ pub async fn delete_usb_packages(recovery:tauri::State<'_,std::sync::Arc<crate::
  delete_packages(recovery.inner().clone(),session.inner().clone(),id,root,targets,confirmed).await
 }
 async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecovery>,session:std::sync::Arc<InstallSession>,id:String,root:String,targets:Vec<DeleteTarget>,confirmed:bool)->Result<(),String>{
- if !usb_execution_enabled()||!confirmed{return Err("Explicit USB write confirmation required".into())}
+ if !confirmed{return Err("Explicit USB write confirmation required".into())}
  if targets.is_empty()||targets.len()>crate::limits::PACKAGES{return Err("Select between 1 and 256 packages".into())}
  tauri::async_runtime::spawn_blocking(move||{
   let v=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&v.root))?;
@@ -511,7 +511,6 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
 }
 #[tauri::command]
 pub async fn recover_usb_edit(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,name:String,confirmed:bool,expected_action:Option<String>)->Result<String,String>{
- if confirmed&&!usb_execution_enabled(){return Err("USB writes disabled".into())}
  let recovery=recovery.inner().clone();let session=session.inner().clone();
  tauri::async_runtime::spawn_blocking(move||{
   let v=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&v.root))?;
@@ -894,11 +893,7 @@ pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::r
 }
 
 
-// Experimental execution is deliberately opt-in at launch, not enabled
-// in ordinary preview builds. No automatic execution or background retry.
-pub(crate) fn usb_execution_enabled()->bool{
- std::env::var("SPARK_EXPERIMENTAL_USB_WRITE").as_deref()==Ok("1")
-}
+// Execution requires a reviewed transaction and explicit confirmation; never automatic.
 #[derive(Clone,Serialize)]
 pub(crate) struct InstallStatus{
  running:bool,phase:String,completed:Option<usize>,total:Option<usize>,recovery_id:Option<String>,cancel_requested:bool
@@ -944,8 +939,7 @@ impl InstallSession{
   if let Ok(mut s)=self.0.lock(){s.status.running=false;s.status.phase=phase.into();s.cancel=None;}
  }
 }
-#[tauri::command]
-pub fn usb_install_enabled()->bool{usb_execution_enabled()}
+
 #[tauri::command]
 pub fn usb_install_status(session:tauri::State<'_,std::sync::Arc<InstallSession>>)->Result<InstallStatus,String>{
  Ok(session.0.lock().map_err(|_|"Installation session unavailable")?.status.clone())
@@ -976,7 +970,6 @@ fn interruption_test_delay_after_status(session:&InstallSession,event:crate::ins
 }
 #[tauri::command]
 pub async fn execute_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,recovery_id:String,confirmed:bool)->Result<String,String>{
- if !usb_execution_enabled(){return Err("Experimental USB writing is disabled".into())}
  if !confirmed{return Err("Explicit installation confirmation required".into())}
  let recovery=recovery.inner().clone();let session=session.inner().clone();
  let (cancel,resume)=session.start(&id,&root,&recovery_id)?;
