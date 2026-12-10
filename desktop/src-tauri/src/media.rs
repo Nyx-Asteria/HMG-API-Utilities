@@ -471,7 +471,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
 
 // Retirement is a second, restartable phase within the original owned stage.
 // It never starts until all replacement packages and append inventory verify.
-fn finish_retirement(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction)->Result<(),String>{
+fn retirement_phase(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction,execute:bool)->Result<(),String>{
  use crate::{publication as p,transaction::Observed};
  let intent=&stored.intent;if intent.retirements.is_empty(){return Ok(())}
  let updates=d.updates().ok_or("Missing updates directory")?;let held=stage.held();
@@ -493,6 +493,7 @@ fn finish_retirement(d:&crate::destination::Destination,stage:&crate::owned_stag
   let ok=if final_present{original==Observed::Missing&&matches!(retired,Observed::Exact|Observed::Missing)}else{matches!((original,retired),(Observed::Exact,Observed::Missing)|(Observed::Missing,Observed::Exact))};
   if !ok{return Err("Retirement package changed or ambiguous; preserve for review".into())}
  }
+ if !execute{return Ok(())}
  if !final_present{
   if pending==Observed::Missing{p::relative_create(held,"retirement.inventory.part",&final_bytes,&final_hash,&mut guard)?;}
   for (i,e) in intent.retirements.iter().enumerate(){
@@ -510,9 +511,45 @@ fn finish_retirement(d:&crate::destination::Destination,stage:&crate::owned_stag
  guard()?;
  p::relative_verify(d.root(),usb_inventory::FILENAME,&final_hash,final_bytes.len() as u64)?;
  for e in &intent.retirements{
-  if fs::symlink_metadata(updates.path().join(&e.filename)).is_ok(){return Err("Retired package still present in updates".into())}
+  match fs::symlink_metadata(updates.path().join(&e.filename)){
+   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+   Err(e)=>return Err(e.to_string()),
+   Ok(_)=>return Err("Retired package still present in updates".into())
+  }
  }
  Ok(())
+}
+fn finish_retirement(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction)->Result<(),String>{retirement_phase(d,stage,stored,true)}
+// Recognize only exact fully published new packages and inventory checkpoints.
+fn retirement_started(d:&crate::destination::Destination,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction)->Result<bool,String>{
+ use crate::{publication as p,transaction::Observed};
+ if stored.intent.retirements.is_empty(){return Ok(false)}
+ let final_bytes=usb_inventory::retirement_inventory(&stored.intent,&stored.payload)?;
+ let current=p::inventory_path(d.root().path())?;
+ let checkpoint=current.as_ref().is_some_and(|x|p::observe(x,&stored.intent.next_inventory_sha256,stored.payload.next.len() as u64)==Observed::Exact||p::observe(x,&edit_digest(&final_bytes),final_bytes.len() as u64)==Observed::Exact);
+ let backup=p::observe(&stage.path().join("retirement.inventory.previous"),&stored.intent.next_inventory_sha256,stored.payload.next.len() as u64);
+ if checkpoint||backup==Observed::Exact{retirement_phase(d,stage,stored,false)?;return Ok(true)}
+ for item in fs::read_dir(stage.path()).map_err(|e|e.to_string())?{
+  let item=item.map_err(|e|e.to_string())?;let name=item.file_name();let n=name.to_string_lossy();
+  if n.starts_with("retired-")||n.starts_with("retirement."){return Err("Retirement artifact without verified installation checkpoint".into())}
+ }
+ Ok(false)
+}
+// Reconstruct the original scan only from exact retained retirement bytes.
+fn restore_retirement_baseline(baseline:&mut Vec<Entry>,stage:&crate::owned_stage::OwnedStage,stored:&crate::recovery_store::StoredTransaction)->Result<(),String>{
+ for (i,e) in stored.intent.retirements.iter().enumerate(){
+  if baseline.iter().any(|r|r.filename==e.filename){continue}
+  let name=format!("retired-{i:03}.package");
+  crate::publication::relative_verify(stage.held(),&name,&e.sha256,e.bytes)?;
+  let mut bytes=Vec::new();fs::File::open(stage.path().join(&name)).map_err(|e|e.to_string())?.take(e.bytes+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+  if bytes.len() as u64!=e.bytes||edit_digest(&bytes)!=e.sha256{return Err("Retired bytes changed".into())}
+  let inspection=crate::archive::inspect(&bytes)?;
+  if inspection.candidates.len()!=1{return Err("Ambiguous retired package".into())}
+  let c=inspection.candidates.into_iter().next().unwrap();
+  if c.path!="(archive root)"||c.id!=e.package_id||c.version!=e.version||c.sha256!=e.sha256{return Err("Retired package identity changed".into())}
+  baseline.push(Entry{filename:e.filename.clone(),bytes:e.bytes,package:Some(c),warning:None,association:None});
+ }
+ baseline.sort_by(|a,b|a.filename.cmp(&b.filename));Ok(())
 }
 // Native fresh-install adapter. Deliberately NOT registered as IPC until
 // explicit review/approval, exclusion and real media testing are in place.
@@ -560,7 +597,8 @@ pub(crate) fn execute_fresh(
   if result==install_transaction::Outcome::Complete{
    finish_retirement(&destination,&stage,stored)?;
    crate::recovery_store::mark_complete(local,&stored.id)?;
-   if let Err(e)=stage.compact_completed(&destination,stored){eprintln!("[Warning] Completed USB stage retained: {e}");}
+   let cleanup=if stored.intent.retirements.is_empty(){stage.compact_completed(&destination,stored)}else{usb_inventory::retirement_inventory(&stored.intent,&stored.payload).and_then(|bytes|stage.compact_retirement(&destination,stored,&bytes))};
+   if let Err(e)=cleanup{eprintln!("[Warning] Completed USB stage retained: {e}");}
    if let Err(e)=crate::recovery_store::reclaim_completed(local){eprintln!("[Warning] Completed local payload retained: {e}");}
   }
   Ok(result)
@@ -724,13 +762,15 @@ fn review_resume(volume:&Volume,destination:&crate::destination::Destination,sto
  usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
  stage.check(destination)?;stage.review_entries(stored)?;
  let root=destination.root().path();let updates=destination.updates().ok_or("Recovery updates directory missing")?;
- let state=install_transaction::inspect(intent,&stored.payload,root,stage.path(),updates.path())?;
+ let retiring=retirement_started(destination,stage,stored)?;
+ let state=if retiring{Recovery::PackagesVerifiedMetadataPending}else{install_transaction::inspect(intent,&stored.payload,root,stage.path(),updates.path())?};
  let (entries,warnings)=scan(root)?;
  // The initial snapshot may have represented a missing HMGAPI/updates
  // directory. The only permitted normalization is the two known empty
  // layout warnings, never arbitrary warning removal.
  let mut baseline=entries;
  baseline.retain(|row|!intent.entries.iter().any(|x|row.filename==x.filename&&row.package.as_ref().is_some_and(|p|p.sha256==x.sha256&&p.id==x.package_id&&p.version==x.version&&row.bytes==x.bytes)));
+ if retiring{restore_retirement_baseline(&mut baseline,stage,stored)?;}
  let metadata=usb_inventory::status_from_bytes(stored.payload.previous.as_deref());
  let mut matches=destination_snapshot(&baseline,&warnings,&metadata)?==intent.destination_snapshot;
  if baseline.is_empty()&&warnings.is_empty(){
@@ -768,8 +808,8 @@ pub async fn list_usb_recovery(id:String,root:String,recovery:tauri::State<'_,st
      // Historical completion remains valid after authorized package edits.
      return Ok("Verified complete")
     }
-    let (state,_)=review_resume(&volume,&d,stored,&stage)?;
-    Ok(if state==crate::transaction::Recovery::Complete{"Verified complete"}else{"Ready for recovery"})
+    review_resume(&volume,&d,stored,&stage)?;
+    Ok("Ready for recovery")
    });
    rows.push(RecoveryCandidate{recovery_id:rid.into(),status:result.map(str::to_owned).unwrap_or_else(|e|format!("Review required: {e}"))});
   }
@@ -784,7 +824,7 @@ pub async fn review_usb_recovery(recovery:tauri::State<'_,std::sync::Arc<crate::
   let review=recovery.with_stored(d.root(),&recovery_id,|_,stored|{
    let stage=crate::owned_stage::OwnedStage::reopen(&d,stored)?;
    let (state,required_bytes)=review_resume(&volume,&d,stored,&stage)?;
-   if stored.completed()?||state==crate::transaction::Recovery::Complete{return Err("Transaction already verified complete".into())}
+   if stored.completed()?{return Err("Transaction already verified complete".into())}
    let now=select_volume(&id,&root)?;
    if !same_volume(&volume,&now)||now.free<required_bytes{return Err("USB changed or insufficient recovery space".into())}
    Ok(InstallReview{recovery_id:stored.id.clone(),volume:now,packages:stored.intent.entries.clone(),required_bytes,resume:true,warnings:vec!["Resume only the exact reviewed transaction. Already published packages are verified; unknown files are preserved.".into(),"Publisher signatures and head-unit compatibility are not independently verified.".into()]})
@@ -803,11 +843,12 @@ fn execute_resume(recovery:&crate::recovery_store::AppRecovery,id:&str,root:&str
   if !same_volume(&volume,&now)||now.free<required{return Err("USB changed or insufficient recovery space".into())}
   let updates=d.updates().ok_or("Recovery updates directory missing")?;
   let mut guard=||{stage.check(&d)?;stage.review_entries(stored)};
-  let result=install_transaction::execute_held(local,&stored.id,d.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)?;
+  let result=if retirement_started(&d,&stage,stored)?{install_transaction::Outcome::Complete}else{install_transaction::execute_held(local,&stored.id,d.root(),stage.held(),updates,&mut guard,&usb_inventory::validate_transaction_inventory,&mut |i|stored.read_package(i),canceled,progress)?};
   if result==install_transaction::Outcome::Complete{
    finish_retirement(&d,&stage,stored)?;
    crate::recovery_store::mark_complete(local,&stored.id)?;
-   if let Err(e)=stage.compact_completed(&d,stored){eprintln!("[Warning] Completed USB stage retained: {e}");}
+   let cleanup=if stored.intent.retirements.is_empty(){stage.compact_completed(&d,stored)}else{usb_inventory::retirement_inventory(&stored.intent,&stored.payload).and_then(|bytes|stage.compact_retirement(&d,stored,&bytes))};
+   if let Err(e)=cleanup{eprintln!("[Warning] Completed USB stage retained: {e}");}
    if let Err(e)=crate::recovery_store::reclaim_completed(local){eprintln!("[Warning] Completed local payload retained: {e}");}
   }
   Ok(result)

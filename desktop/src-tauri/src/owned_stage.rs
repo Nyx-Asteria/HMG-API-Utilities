@@ -39,6 +39,8 @@ impl OwnedStage{
  pub(crate) fn compact_completed(&self,destination:&Destination,stored:&StoredTransaction)->Result<(),String>{
   if !stored.completed()?{return Err("Transaction not durably completed".into())}
   self.check(destination)?;self.review_entries(stored)?;
+  if !stored.intent.retirements.is_empty(){return Err("Use retirement-specific compaction".into())}
+
   let updates=destination.updates().ok_or("Missing completed updates directory")?;
   for e in &stored.intent.entries{publication::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}
   publication::relative_verify(destination.root(),"SPARK-Inventory.json",&stored.intent.next_inventory_sha256,stored.payload.next.len() as u64)?;
@@ -56,6 +58,25 @@ impl OwnedStage{
    }
   }
   self.check(destination)
+ }
+ pub(crate) fn compact_retirement(&self,destination:&Destination,stored:&StoredTransaction,final_bytes:&[u8])->Result<(),String>{
+  if !stored.completed()?||stored.intent.retirements.is_empty(){return Err("No completed retirement".into())}
+  let updates=destination.updates().ok_or("Missing completed updates")?;
+  let final_hash=digest(final_bytes);
+  let mut guard=||{self.check(destination)?;self.review_entries(stored)?;
+   publication::relative_verify(destination.root(),"SPARK-Inventory.json",&final_hash,final_bytes.len() as u64)?;
+   for e in &stored.intent.entries{publication::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}Ok(())};
+  guard()?;
+  // Only exact named owned files are reclaimed. Missing means already reclaimed.
+  let mut files=Vec::new();
+  for (i,e) in stored.intent.retirements.iter().enumerate(){files.push((format!("retired-{i:03}.package"),e.sha256.clone(),e.bytes));}
+  files.push(("retirement.inventory.previous".into(),stored.intent.next_inventory_sha256.clone(),stored.payload.next.len() as u64));
+  if let Some(old)=&stored.payload.previous{files.push(("inventory.previous".into(),digest(old),old.len() as u64));}
+  for (name,hash,size) in &files{
+   match publication::observe(&self.path().join(name),hash,*size){crate::transaction::Observed::Exact|crate::transaction::Observed::Missing=>{},_=>return Err("Unexpected retirement cleanup file; preserved".into())}
+  }
+  for (name,hash,size) in files{if publication::observe(&self.path().join(&name),&hash,size)==crate::transaction::Observed::Exact{publication::relative_remove_verified(&self.held,&name,&hash,size,&mut guard)?;}}
+  guard()
  }
  pub(crate) fn path(&self)->&Path{self.held.path()}
  pub(crate) fn held(&self)->&HeldDirectory{&self.held}
