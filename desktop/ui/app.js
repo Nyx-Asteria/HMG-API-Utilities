@@ -64,7 +64,7 @@ async function change(key,value){
   busy=true; const next={...state,[key]:value}; render();
   try{await invoke("save_settings",{settings:next});state=next;$("status").textContent="Settings saved";drawCatalog();}
   catch(e){$("status").textContent="Settings not saved: "+String(e);}
-  finally{busy=false;render();}
+  finally{busy=false;render();queuePreferenceResolution();}
 }
 document.querySelectorAll("#main-nav button").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.page)));
 function enterUSB(){
@@ -92,7 +92,7 @@ function hubTab(collections){$("packages").setAttribute("aria-pressed",String(!c
 $("packages").addEventListener("click",()=>hubTab(false));
 $("collections").addEventListener("click",()=>hubTab(true));
 for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","display_mode"],["hub-sort","catalog_sort"],["release","release_preference"]]) $(id).addEventListener("change",e=>change(key,e.target.value));
-(async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();queueMicrotask(drawCatalog);})();
+(async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();queueMicrotask(drawCatalog);queuePreferenceResolution();})();
 
 let sources=[], sourceBusy=false, sourceReady=false;
 let refreshingSource=null;
@@ -256,7 +256,7 @@ async function sourceAction(command,params){
  if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;const refreshing=["refresh_source","refresh_linked_manifest"].includes(command);if(refreshing){refreshingSource=params.key;sourceProgress(0,0);}drawSources();$("source-status").textContent=refreshing?"Refreshing repository…":"Working…";
  try{sources=await invoke(command,params);if(command==="refresh_source"||command==="refresh_linked_manifest"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();artworkWarmed.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source"||command==="refresh_linked_manifest")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
  catch(e){$("source-status").textContent=String(e);}
- finally{clearSourceProgress();sourceBusy=false;drawSources();}
+ finally{clearSourceProgress();sourceBusy=false;drawSources();queuePreferenceResolution();}
 }
 async function pasteURL(field,button,message){
  button.disabled=true;
@@ -288,7 +288,7 @@ $("source-form").addEventListener("submit",async e=>{
   // Metadata discovery is deliberately separate from enabling or downloading packages.
   field.value="";status.textContent=added.length+" "+(added.length===1?"repository":"repositories")+" added disabled. Enable and refresh to use.";
  }catch(e){status.textContent=String(e);}
- finally{sourceBusy=false;drawSources();}
+ finally{sourceBusy=false;drawSources();queuePreferenceResolution();}
 });
 $("refresh-all").onclick=async()=>{
  if(sourceBusy||selectionBusy||!sourceReady)return;
@@ -309,7 +309,7 @@ $("refresh-all").onclick=async()=>{
  }catch(e){$("source-status").textContent=String(e);}
  finally{clearSourceProgress();sourceBusy=false;drawSources();}
 };
-(async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();})();
+(async()=>{drawSources();try{sources=await invoke("list_sources");sourceReady=true;await syncLibrary();}catch(e){$("source-status").textContent="Sources unavailable: "+String(e);}drawSources();queuePreferenceResolution();})();
 
 function confirmAction(title,message,action){
  return new Promise(resolve=>{
@@ -363,7 +363,7 @@ async function openBuilder(key){
  const actions=el("div");actions.className="actions";const close=el("button","Close"),save=el("button","Save JSON…");close.onclick=()=>d.close();
  save.onclick=async()=>{save.disabled=true;try{const saved=await invoke("save_manifest_file",{data:editor.value});msg.textContent=saved?"Manifest saved":"Export canceled";}catch(e){msg.textContent=String(e);}finally{save.disabled=false;}};
  editor.addEventListener("input",()=>{if(key){fields.hidden=true;msg.textContent="Editing raw JSON; form hidden to preserve your edits.";}});
- actions.append(close,save);if(key){const apply=el("button","Apply locally");apply.onclick=async()=>{apply.disabled=true;try{sources=await invoke("apply_manifest_metadata",{key,data:editor.value});await syncLibrary();drawSources();msg.textContent="Local metadata applied; Package Hub updated.";}catch(e){msg.textContent=String(e);}finally{apply.disabled=false;}};actions.append(apply);}d.append(actions);d.showModal();
+ actions.append(close,save);if(key){const apply=el("button","Apply locally");apply.onclick=async()=>{apply.disabled=true;try{sources=await invoke("apply_manifest_metadata",{key,data:editor.value});await syncLibrary();drawSources();msg.textContent="Local metadata applied; Package Hub updated.";queuePreferenceResolution();}catch(e){msg.textContent=String(e);}finally{apply.disabled=false;}};actions.append(apply);}d.append(actions);d.showModal();
  }catch(e){$("source-status").textContent=String(e);}
 }
 function reviewImport(incoming){
@@ -381,6 +381,26 @@ function reviewImport(incoming){
 }
 
 function effectivePreference(s,p){return s.preferences?.[p.id]||state.release_preference;}
+let preferenceResolutionRunning=false;
+async function resolvePendingPreferences(){
+ if(!ready||!sourceReady||sourceBusy||selectionBusy||preferenceResolutionRunning)return;
+ const jobs=sources.filter(s=>s.enabled).flatMap(s=>s.packages.filter(p=>effectivePreference(s,p)==="commit"&&packageReleaseHistory(s,p).length>1&&!s.package_commit_resolutions?.[p.id]).map(p=>({key:s.key,packageId:p.id})));
+ if(!jobs.length)return;
+ preferenceResolutionRunning=true;
+ try{
+  for(const job of jobs){
+   if(sourceBusy||selectionBusy)break;
+   const live=sources.find(s=>s.key===job.key),p=live?.packages.find(p=>p.id===job.packageId);
+   if(!live?.enabled||!p||effectivePreference(live,p)!=="commit"||live.package_commit_resolutions?.[p.id])continue;
+   // Serialize source mutations, but release the UI lock between packages.
+   sourceBusy=true;
+   try{sources=await invoke("resolve_latest_by_commit",job);}
+   catch(e){console.warn("Preferred release resolution:",job.key,String(e));}
+   finally{sourceBusy=false;drawSources();}
+  }
+ }finally{preferenceResolutionRunning=false;}
+}
+function queuePreferenceResolution(){queueMicrotask(()=>{void resolvePendingPreferences();});}
 function orderedReleases(s){return [...(s.discovery?.releases||[])].filter(r=>!r.draft).sort((a,b)=>(b.published_at||"").localeCompare(a.published_at||"")||a.tag_name.localeCompare(b.tag_name));}
 function inspectedCandidates(s,p,tag){
  const cache=s.inspections?.[tag],result=cache?.result;if(!result||result.warnings?.length)return [];
@@ -724,7 +744,7 @@ async function prepareInstall(items){
   await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". "+(plan.staged?.length?plan.staged.length+" package ZIPs verified in temporary local storage. ":"")+(plan.prepared?.local_rehearsal_verified?"Local installation rehearsal passed. ":"")+"No packages were copied to USB.",technical);
   report("Preparation complete · No USB files written");
  }catch(e){hideInstallProgress();report(writeStarted?"Installation needs review":"Installation blocked");await installResult("Installation could not continue",String(e)+(writeStarted?" USB contents may have changed. Preserve transaction files for recovery.":" No USB files were written."));}
- finally{hideInstallProgress();selectionBusy=false;drawSources();usbControls();await refreshUSB();}
+ finally{hideInstallProgress();selectionBusy=false;drawSources();usbControls();await refreshUSB();queuePreferenceResolution();}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}

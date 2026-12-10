@@ -213,6 +213,7 @@ pub async fn inspect_usb_volume(id:String,root:String)->Result<Inventory,String>
 #[cfg(test)]
 mod tests{
  use super::*;
+ #[test]fn bounded_test_delay(){assert_eq!(test_delay_ms(None),0);assert_eq!(test_delay_ms(Some("invalid")),0);assert_eq!(test_delay_ms(Some("3000")),3000);assert_eq!(test_delay_ms(Some("999999")),10000);}
  #[test]fn volume_identity(){let a=Volume{id:"a".into(),root:"/mnt/usb".into(),label:"USB".into(),filesystem:"exFAT".into(),capacity:100,free:50};let mut b=a.clone();b.free=20;assert!(same_volume(&a,&b));b.id="b".into();assert!(!same_volume(&a,&b));}
  #[test]fn snapshot_detects_change(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();let (a,w)=scan(d.path()).unwrap();let m=usb_inventory::read(d.path());let old=destination_snapshot(&a,&w,&m).unwrap();fs::write(p.join("unrelated.txt"),b"x").unwrap();let (b,w)=scan(d.path()).unwrap();assert_ne!(old,destination_snapshot(&b,&w,&m).unwrap());}
  #[test]fn tree_detects_external_changes(){let d=tempfile::tempdir().unwrap();let (_,_,a)=tree_snapshot(d.path()).unwrap();fs::create_dir(d.path().join("NCPU_logs")).unwrap();fs::write(d.path().join("NCPU_logs/session.txt"),b"log").unwrap();let (rows,limited,b)=tree_snapshot(d.path()).unwrap();assert!(!limited);assert_ne!(a,b);assert!(rows.iter().any(|r|r.path=="NCPU_logs/session.txt"&&!r.directory&&r.bytes==3));}
@@ -493,6 +494,23 @@ pub fn pause_usb_install(session:tauri::State<'_,std::sync::Arc<InstallSession>>
  s.cancel.as_ref().ok_or("No active cancellation handle")?.store(true,std::sync::atomic::Ordering::Release);
  s.status.cancel_requested=true;Ok(())
 }
+// Explicit development-only interruption fixture; normal execution has no delay.
+fn test_delay_ms(value:Option<&str>)->u64{
+ value.and_then(|v|v.parse::<u64>().ok()).unwrap_or(0).min(10000)
+}
+fn interruption_test_delay_after_status(session:&InstallSession,event:crate::install_transaction::Progress,cancel:&std::sync::atomic::AtomicBool,ms:u64){
+ use crate::install_transaction::Progress;
+ use std::sync::atomic::Ordering;
+ let eligible=matches!(&event,Progress::Staging{..}|Progress::Publishing{..});
+ session.update(event);
+ if ms==0||!eligible{return}
+ let until=std::time::Instant::now()+std::time::Duration::from_millis(ms);
+ while !cancel.load(Ordering::Acquire){
+  let remaining=until.saturating_duration_since(std::time::Instant::now());
+  if remaining.is_zero(){break}
+  std::thread::sleep(remaining.min(std::time::Duration::from_millis(50)));
+ }
+}
 #[tauri::command]
 pub async fn execute_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,recovery_id:String,confirmed:bool)->Result<String,String>{
  if !usb_execution_enabled(){return Err("Experimental USB writing is disabled".into())}
@@ -500,9 +518,11 @@ pub async fn execute_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::
  let recovery=recovery.inner().clone();let session=session.inner().clone();
  let (cancel,resume)=session.start(&id,&root,&recovery_id)?;
  let worker=session.clone();
+ let delay=test_delay_ms(std::env::var("SPARK_TEST_TRANSFER_DELAY_MS").ok().as_deref());
  let result=tauri::async_runtime::spawn_blocking(move||{
-  if resume{execute_resume(&recovery,&id,&root,&recovery_id,&cancel,&mut |p|worker.update(p))}
-  else{execute_fresh(&recovery,&id,&root,&recovery_id,&cancel,&mut |p|worker.update(p))}
+  let mut progress=|p|{interruption_test_delay_after_status(&worker,p,&cancel,delay);};
+  if resume{execute_resume(&recovery,&id,&root,&recovery_id,&cancel,&mut progress)}
+  else{execute_fresh(&recovery,&id,&root,&recovery_id,&cancel,&mut progress)}
  }).await;
  match result{
   Ok(Ok(crate::install_transaction::Outcome::Complete))=>{session.finish("Verified complete");Ok("complete".into())},

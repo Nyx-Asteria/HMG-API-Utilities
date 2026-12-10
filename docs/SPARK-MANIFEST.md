@@ -95,3 +95,6 @@ Package `longDescription` is optional plain text or safe Markdown; falls back to
 
 ## Package artwork and screenshots
 The Package Hub supports Icons and List views. Detail pages use the tile as a full-width, 200px banner. Optional numbered `preview_0` through `preview_9` keys may be supplied directly on each package or inside its `artwork` object. They are sorted numerically, compacted into a screenshot carousel, and take precedence over the legacy `previews` array. The legacy array is still accepted, up to ten nonempty paths. Missing screenshots are not replaced with tile artwork. Icons and tiles are preloaded into the existing bounded artwork cache.
+
+## Native interruption testing
+For disposable test media only, launch with `SPARK_EXPERIMENTAL_USB_WRITE=1` and `SPARK_TEST_TRANSFER_DELAY_MS=3000`. The optional delay is bounded at 10000 ms per staging/publishing checkpoint, checks the pause flag every 50 ms, and is not applied unless explicitly set. Omit the variable for ordinary performance. It does not authorize writes, alter verification, or delay the final inventory commit.
