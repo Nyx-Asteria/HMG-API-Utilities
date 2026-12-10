@@ -1,0 +1,25 @@
+"use strict";
+(function(root){
+ function matchPackage(candidate,sources,provenance){
+  if(!candidate?.id)return null;
+  const matches=sources.flatMap(s=>(s.packages||[]).filter(p=>(p.internalId||p.id)===candidate.id).map(p=>({s,p})));
+  const exact=matches.filter(({s,p})=>Object.values(s.inspections||{}).some(cache=>(cache.result?.assets||[]).some(a=>(a.candidates||[]).some(c=>c.id===candidate.id&&c.sha256===candidate.sha256&&c.version===candidate.version))));
+  if(exact.length===1)return exact[0];
+  if(exact.length>1)return null;
+  // Recorded origin is a presentation hint only, not proof of authenticity.
+  const scoped=matches.filter(({s})=>s.key===provenance?.repository);
+  if(scoped.length===1)return scoped[0];
+  return matches.length===1?matches[0]:null;
+ }
+ function logCategory(path){
+  const parts=path.split("/"),name=parts.at(-1)||"";
+  if(!/\.(log|txt|json)$/i.test(name)&&!/_Session_\d+_(Short|Long)$/i.test(name))return null;
+  const known=[["NCPU",/^(ncpu|cpul)(?:_|\.|$)/i],["STBT",/^stbt(?:_|\.|$)/i],["NWP",/^(nwp|wcp)(?:_|\.|$)/i],["Comfort",/^comfort(?:_|\.|$)/i],["Car Report",/^car[-_ ]?report(?:_|\.|$)/i]];
+  for(const [label,re] of known)if(parts.some(x=>re.test(x)))return label;
+  if(!/\.log$/i.test(name)&&!parts.some(x=>/_logs$/i.test(x))&&!/log|crash|session/i.test(name))return null;
+  return parts.some(x=>/^hmgapi$/i.test(x))?"Other HMG-API Official":"Unknown";
+ }
+ function internal(path){return path.split("/").some(x=>/^SPARK-(?:Inventory\.json|TXN-)/i.test(x));}
+ const api={matchPackage,logCategory,internal};
+ if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
+})(typeof globalThis!=="undefined"?globalThis:this);

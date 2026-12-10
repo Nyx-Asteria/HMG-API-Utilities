@@ -10,7 +10,7 @@ function render(){
   for(const id of ["theme","view","hub-view","hub-sort","release"]) $(id).disabled=busy||!ready;
 }
 const main=document.querySelector("main"), pageStack=[], pageScroll=new Map();
-let activePage="hub";
+let activePage="hub",mainReturn=null,usbTab="packages",usbFolder="";
 function basePage(){return $(activePage);}
 function visiblePage(){return pageStack.at(-1)?.node||basePage();}
 function updatePageChrome(){
@@ -26,6 +26,8 @@ function animatePage(node,back=false){
 }
 $("window-back").onclick=()=>{const top=pageStack.at(-1);if(top)popPage(top.node);};
 function navigate(page){
+  if(page==="usb"){enterUSB();return;}
+  if(activePage==="usb"){leaveUSB(page);return;}
   if(!document.querySelector('nav button[data-page="'+page+'"]'))return;
   if(!pageStack.length)pageScroll.set(activePage,main.scrollTop);
   while(pageStack.length)pageStack.pop().node.remove();
@@ -64,7 +66,27 @@ async function change(key,value){
   catch(e){$("status").textContent="Settings not saved: "+String(e);}
   finally{busy=false;render();}
 }
-document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.page)));
+document.querySelectorAll("#main-nav button").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.page)));
+function enterUSB(){
+ if(activePage==="usb")return;
+ mainReturn={page:activePage,node:visiblePage(),scroll:main.scrollTop};
+ mainReturn.node.hidden=true;activePage="usb";$("usb").hidden=false;main.scrollTop=0;
+ $("navigation-shell").classList.add("usb-open");$("main-nav").inert=true;$("usb-nav").inert=false;
+ $("window-back").hidden=true;$("window-page-title").hidden=true;
+ selectUSBTab("packages");animateUSBPage(false);
+ if(!usbDiscovered&&!usbBusy&&!selectionBusy)refreshUSB();
+}
+function leaveUSB(target){
+ if(activePage!=="usb")return;
+ $("usb").hidden=true;$("navigation-shell").classList.remove("usb-open");$("main-nav").inert=false;$("usb-nav").inert=true;
+ const old=mainReturn;mainReturn=null;activePage=old?.page||"hub";if(old){old.node.hidden=false;main.scrollTop=old.scroll;}else $(activePage).hidden=false;
+ updatePageChrome();animateUSBPage(true);
+ if(target&&target!==activePage)navigate(target);
+}
+function animateUSBPage(back){if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)visiblePage().animate?.([{transform:"translateX("+(back?-16:16)+"px)"},{transform:"translateX(0)"}],{duration:500,easing:"cubic-bezier(.22,1,.36,1)"});}
+function selectUSBTab(tab){usbTab=tab;for(const b of $("usb-nav").querySelectorAll("[data-usb-tab]")){if(b.dataset.usbTab===tab)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}for(const t of ["packages","logs","contents"])$("usb-"+t+"-pane").hidden=t!==tab;$("usb-title").textContent={packages:"Packages",logs:"Logs",contents:"Contents"}[tab];renderUSBExtras();main.scrollTop=0;}
+$("usb-back").onclick=()=>leaveUSB();
+for(const b of $("usb-nav").querySelectorAll("[data-usb-tab]"))b.onclick=()=>selectUSBTab(b.dataset.usbTab);
 $("open-repos").addEventListener("click",()=>navigate("repos"));
 function hubTab(collections){$("packages").setAttribute("aria-pressed",String(!collections));$("collections").setAttribute("aria-pressed",String(collections));$("package-empty").hidden=collections;$("collection-empty").hidden=!collections; drawCatalog();}
 $("packages").addEventListener("click",()=>hubTab(false));
@@ -147,7 +169,7 @@ function updateSelectionToolbar(){
  $("selection-toolbar").hidden=collections||!selected.size;
  $("selection-count").textContent=selected.size+" selected";
  $("selection-clear").disabled=selectionBusy;
- $("selection-review").disabled=selectionBusy||sourceBusy||selected.size>256;
+ setInstallAvailability($("selection-review"),selectionBusy||sourceBusy||selected.size>256);
  $("selection-review").textContent="Install "+selected.size+" selected";
 }
 $("selection-clear").onclick=()=>{selected.clear();selectedReleases.clear();drawCatalog();};
@@ -227,6 +249,7 @@ function drawSources(){
   const exportBtn=el("button","Export manifest");exportBtn.disabled=sourceBusy;exportBtn.onclick=()=>openBuilder(s.key);buttons.append(exportBtn);const inspectBtn=el("button","Inspect local ZIP");inspectBtn.disabled=sourceBusy;inspectBtn.onclick=inspectArchive;buttons.append(inspectBtn);
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
+ queueMicrotask(()=>{const v=selectedUSB(),cached=v&&usbCache.get(usbKey(v));if(cached?.inventory)renderUSBInventory(cached.inventory);});
  $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.some(s=>s.enabled);drawCatalog();
 }
 async function sourceAction(command,params){
@@ -511,8 +534,8 @@ function openPackageDetails(s,p){
  identity.append(icon,names);
  const controls=el("div");controls.className="store-controls";
  const install=el("button","Install"),versions=el("select"),msg=el("p");
- install.className="primary-action";versions.setAttribute("aria-label","Published version");
- controls.append(install,versions);top.append(identity,controls);d.append(top);
+ install.className="primary-action";install.dataset.usbInstall="true";versions.setAttribute("aria-label","Published version");
+ controls.append(installTooltip(install),versions);top.append(identity,controls);d.append(top);
  const description=el("div");description.className="store-description";
  if(p.longDescription?.trim()){const rendered=SparkMarkdown.render(document,p.longDescription);rendered.className="store-long-description";description.append(rendered);}
  else description.append(el("p",p.description||"No description supplied."));
@@ -541,7 +564,7 @@ function openPackageDetails(s,p){
   const actual=r?inspectedVersion(current,p,r.tag_name):null;
   const version=actual?("v"+actual.replace(/^v/,"")):r?.tag_name;
   install.textContent=r?"Install "+version:"Install";
-  install.disabled=selectionBusy||!packageReleaseHistory(current,p).length;
+  install.dataset.installBlocked=String(!packageReleaseHistory(current,p).length);setInstallAvailability(install,selectionBusy||sourceBusy||install.dataset.installBlocked==="true");
   msg.textContent=!packageReleaseHistory(current,p).length?(current.discovery?.status==="catalog_only"?"Use the publisher’s installation instructions for this framework.":"No installable published package available."):"";
   relations.replaceChildren();
   const candidate=r?SparkSelection.uniqueCandidate(inspectedCandidates(current,p,r.tag_name)):null;
@@ -609,7 +632,7 @@ function chooseInstallVersions(rows){
  });
 }
 async function prepareInstall(items){
- if(selectionBusy||sourceBusy||usbBusy||!items.length||items.length>256)return;
+ if(selectionBusy||sourceBusy||usbBusy||!usbVolumes.length||!items.length||items.length>256)return;
  selectionBusy=true;updateSelectionToolbar();usbControls();
  const report=text=>{$("status").textContent=text;};
  let requests=[];const rows=[],inspected=new Set();
@@ -767,16 +790,20 @@ function effectiveRelations(s,p,key){
  return [...new Map([...declared,...native].map(r=>[JSON.stringify(relationParts(r)),r])).values()];
 }
 
-let usbVolumes=[],usbBusy=false,usbDiscovered=false;
+var usbVolumes=[],usbBusy=false,usbDiscovered=false;
 let usbDestination=null;
 const usbCache=new Map();
 let usbPolling=false;
 const usbKey=v=>JSON.stringify([v.id,v.root]);
+function installTooltip(button){const wrap=el("span");wrap.className="install-tooltip";wrap.append(button);return wrap;}
+function setInstallAvailability(button,blocked){const missing=!usbVolumes?.length;button.disabled=blocked||missing||usbBusy;const wrap=button.parentElement;if(wrap?.classList.contains("install-tooltip")){wrap.title=missing?"Insert a USB to install":"";wrap.tabIndex=missing?0:-1;wrap.setAttribute("aria-label",missing?"Insert a USB to install":"");}button.title=missing?"Insert a USB to install":"";}
+function refreshInstallControls(){updateSelectionToolbar();for(const b of document.querySelectorAll("[data-usb-install]"))setInstallAvailability(b,selectionBusy||sourceBusy||b.dataset.installBlocked==="true");}
 function selectedUSB(){
  const value=$("usb-volume").value;
  return value===""?null:usbVolumes[Number(value)]||null;
 }
 function usbControls(){
+ refreshInstallControls();
  $("usb-refresh").disabled=usbBusy||selectionBusy;
  $("usb-volume").disabled=usbBusy||selectionBusy||!usbVolumes.length;
  for(const b of $("usb-recovery").querySelectorAll("button"))b.disabled=usbBusy||selectionBusy||b.dataset.enabled!=="true";
@@ -794,31 +821,48 @@ function capacity(v){
 }
 function renderUSBInventory(result){
  const out=$("usb-inventory");out.replaceChildren();
- const recognized=result.entries.filter(r=>r.package).length;
- $("usb-status").textContent=recognized+" packages · "+result.entries.length+" entries · inventory";
+ const rows=result.entries.filter(r=>r.package);
+ $("usb-status").textContent=rows.length+" package"+(rows.length===1?"":"s")+" on USB";
  capacity(result.volume);
- if(!result.entries.length){
-  const empty=el("div");empty.className="usb-empty";
-  const plus=el("button","+");plus.className="usb-add";plus.type="button";plus.setAttribute("aria-label","Add packages in Package Hub");plus.onclick=()=>{hubTab(false);navigate("hub");};
-  empty.append(plus,el("h2","No packages found"),el("p","Add packages in Package Hub"),el("p","Logs have not been scanned yet."));out.append(empty);
+ if(!rows.length){const empty=el("div");empty.className="usb-empty";const plus=el("button","+");plus.className="usb-add";plus.type="button";plus.setAttribute("aria-label","Add packages");plus.onclick=()=>{leaveUSB("hub");hubTab(false);};empty.append(plus,el("h2","No packages found"),el("p","Add packages from Package Hub"));out.append(empty);}
+ for(const r of rows){
+  const c=r.package,match=SparkUsbLibrary.matchPackage(c,sources,r.association?.provenance);
+  const p=match?.p||{name:c.name,id:c.id};const card=el("article");card.className="usb-package-card";
+  const info=el("div");info.append(el("h3",p.name||c.name),el("p",p.forkBy?p.forkBy+" · Fork of "+(p.author||"upstream project"):p.author||c.authors?.join(", ")||"Unknown author"),el("p","Installed on USB · "+c.version));
+  card.append(artwork(p,"tile",match?.s.key),info);
+  if(r.association?.lock_state==="locked"){const locked=el("span","Locked");locked.className="secondary";card.append(locked);}
+  out.append(card);
  }
- const diagnostic=el("details");diagnostic.append(el("summary","Inventory diagnostics"),el("p",result.metadata.message));for(const w of result.warnings)diagnostic.append(el("p",w));out.append(diagnostic);
- for(const r of result.entries){
-  const card=el("article");card.className="source-card";card.append(el("strong",r.filename),el("p",r.bytes.toLocaleString()+" bytes"));
-  if(r.package)card.append(el("p",r.package.name+" · "+r.package.id+" · "+r.package.version),el("p","SHA-256: "+r.package.sha256),el("p","Origin and signature not verified"));
-  if(r.association&&r.package){
-   card.append(el("p","Lock state: "+r.association.lock_state));
-   if(r.association.provenance){const p=r.association.provenance;card.append(el("p","Recorded origin (unverified): "+p.repository+" · "+p.releaseTag+" · "+p.asset+(p.member?" · "+p.member:"")));}
-   if(r.association.warning)card.append(el("p","⚠ "+r.association.warning));
-  }
-  if(r.warning)card.append(el("p","⚠ "+r.warning));out.append(card);
- }
+ if(result.metadata.status==="invalid"){out.append(el("p","USB inventory needs review. Existing files are preserved."));}
 }
+let logTab=null;
+function renderUSBExtras(){
+ const v=selectedUSB(),tree=v&&usbCache.get(usbKey(v))?.tree;
+ const logs=$("usb-log-list"),tabs=$("usb-log-tabs"),contents=$("usb-content-list"),crumb=$("usb-breadcrumb");
+ logs.replaceChildren();tabs.replaceChildren();contents.replaceChildren();crumb.replaceChildren();
+ if(!tree){logs.append(el("p","Connect a USB to view logs."));contents.append(el("p","Connect a USB to view contents."));return;}
+ const entries=tree.entries.filter(e=>!SparkUsbLibrary.internal(e.path)||$("usb-show-internal").checked);
+ const found=entries.filter(e=>!e.directory).map(e=>({e,category:SparkUsbLibrary.logCategory(e.path)})).filter(x=>x.category);
+ const categories=["NCPU","STBT","NWP","Comfort","Car Report","Other HMG-API Official","Unknown"].filter(c=>found.some(x=>x.category===c));
+ if(!categories.includes(logTab))logTab=categories[0]||null;
+ for(const c of categories){const b=el("button",c);b.setAttribute("aria-pressed",String(c===logTab));b.onclick=()=>{logTab=c;renderUSBExtras();};tabs.append(b);}
+ if(!found.length)logs.append(el("p","No recognized logs found."));
+ for(const {e,category} of found.filter(x=>x.category===logTab)){const row=el("article");row.className="usb-file-row";row.append(el("strong",e.path.split("/").at(-1)),el("p",e.path+" · "+e.bytes.toLocaleString()+" bytes"));logs.append(row);}
+ if(usbFolder&&!entries.some(e=>e.directory&&e.path===usbFolder))usbFolder="";
+ const segments=usbFolder?usbFolder.split("/"):[];
+ for(let i=0;i<=segments.length;i++){const path=segments.slice(0,i).join("/"),b=el("button",i?segments[i-1]:"USB");b.onclick=()=>{usbFolder=path;renderUSBExtras();};crumb.append(b);}
+ const children=entries.filter(e=>e.path.slice(0,e.path.lastIndexOf("/"))===usbFolder||!usbFolder&&!e.path.includes("/")).filter(e=>usbFolder?e.path.startsWith(usbFolder+"/"):!e.path.includes("/")).sort((a,b)=>Number(b.directory)-Number(a.directory)||a.path.localeCompare(b.path));
+ for(const e of children){const row=el(e.directory?"button":"div");row.className="usb-file-row";row.append(el("strong",(e.directory?"▸ ":"")+e.path.split("/").at(-1)));if(!e.directory)row.append(el("span",e.bytes.toLocaleString()+" bytes"));else row.onclick=()=>{usbFolder=e.path;renderUSBExtras();};contents.append(row);}
+ if(!children.length)contents.append(el("p","This folder is empty."));
+ if(tree.limited)contents.append(el("p","Directory listing reached its scan limit. Some files may not be shown."));
+}
+$("usb-show-internal").onchange=renderUSBExtras;
 function showCachedUSB(v){
- if(!v){usbDestination=null;$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);$("usb-status").textContent="No eligible mounted exFAT USB volumes.";return;}
+ if(!v){usbDestination=null;$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);$("usb-status").textContent="No eligible mounted exFAT USB volumes.";usbFolder="";renderUSBExtras();return;}
  usbDestination={id:v.id,root:v.root};
  const cache=usbCache.get(usbKey(v));
  capacity(v);
+ renderUSBExtras();
  if(cache?.inventory){renderUSBInventory(cache.inventory);renderCachedRecovery(v,cache.recovery||[],cache.enabled,cache.recoveryError);}
  else{$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;$("usb-status").textContent="Reading USB packages…";}
 }

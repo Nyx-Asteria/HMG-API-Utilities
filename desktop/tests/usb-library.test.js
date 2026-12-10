@@ -1,0 +1,13 @@
+"use strict";
+const assert=require("node:assert/strict"),U=require("../ui/usb-library.js");
+const c={id:"dev.lemoyne.comfort",version:"2.0.0",sha256:"abc"};
+const s={key:"owner/comfort",packages:[{id:"comfort",internalId:c.id,tile:"tile.png"}]};
+assert.equal(U.matchPackage(c,[s]).p.tile,"tile.png");
+assert.equal(U.matchPackage(c,[s,{...s,key:"other/comfort"}]),null);
+assert.equal(U.matchPackage(c,[s,{...s,key:"other/comfort"}],{repository:s.key}).s.key,s.key);
+assert.equal(U.matchPackage({...c,id:"unknown"},[s]),null);
+assert.equal(U.logCategory("NCPU_logs/NCPU_Session_1_Short"),"NCPU");
+assert.equal(U.logCategory("HMGAPI/Comfort_logs/Comfort_Session_2_Long.txt"),"Comfort");
+assert.equal(U.logCategory("photos/image.png"),null);
+assert.equal(U.internal("HMGAPI/SPARK-TXN-123/file"),true);
+console.log("USB Library identity and log classification checks passed");
