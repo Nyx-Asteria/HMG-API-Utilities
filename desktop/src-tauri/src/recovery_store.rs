@@ -91,6 +91,14 @@ impl AppRecovery{
   if !base.same_volume(&held)||held.same_volume(destination){return Err("Recovery directory crosses filesystem boundary".into())}
   Ok(held)
  }
+ // Caller must already hold with_exclusive; avoids recursive mutex acquisition.
+ pub(crate) fn completed_under_lock(&self,id:&str)->Result<bool,String>{is_complete(&self.base.join("InstallRecovery"),id)}
+ // Metadata operations share the same exclusion as installation.
+ pub(crate) fn with_exclusive<T>(&self,destination:&crate::destination::HeldDirectory,run:impl FnOnce()->Result<T,String>)->Result<T,String>{
+  let _lock=self.lock.lock().map_err(|_|"Recovery store lock unavailable")?;
+  let dir=self.open(destination)?;let _process=ProcessLock::acquire(&dir)?;
+  destination.check()?;dir.check()?;let result=run()?;dir.check()?;destination.check()?;Ok(result)
+ }
  // Hold the same local store lock through the entire execution callback.
  // The OS lock also excludes other SPARK processes sharing this store.
  pub(crate) fn with_stored<T>(&self,destination:&crate::destination::HeldDirectory,id:&str,run:impl FnOnce(&Path,&StoredTransaction)->Result<T,String>)->Result<T,String>{

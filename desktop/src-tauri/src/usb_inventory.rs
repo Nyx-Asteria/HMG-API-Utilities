@@ -43,6 +43,17 @@ pub(crate) fn parse(bytes:&[u8])->Result<Manifest,String>{
  if bytes.len() as u64>MAX_BYTES{return Err("Inventory exceeds 1 MiB".into())}
  let m:Manifest=serde_json::from_slice(bytes).map_err(|e|format!("Invalid inventory: {e}"))?;validate(&m)?;Ok(m)
 }
+// Explicit lock changes may adopt an inspected, previously untracked build,
+ // but never overwrite a conflicting existing record or invent provenance.
+pub(crate) fn change_lock(prior:Option<&[u8]>,filename:&str,c:&crate::archive::Candidate,locked:bool)->Result<Vec<u8>,String>{
+ let mut m=match prior{Some(b)=>parse(b)?,None=>Manifest{schema_version:1,builds:vec![]}};
+ if let Some(b)=m.builds.iter_mut().find(|b|b.filename.eq_ignore_ascii_case(filename)){
+  if b.id!=c.id||b.version!=c.version||b.sha256!=c.sha256{return Err("Inventory identity changed; preserve for review".into())}
+  b.locked=locked;
+ }else{m.builds.push(Build{filename:filename.into(),id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),locked,provenance:None});}
+ validate(&m)?;let bytes=serde_json::to_vec_pretty(&m).map_err(|e|e.to_string())?;
+ if bytes.len() as u64>MAX_BYTES{return Err("Inventory exceeds limit".into())}Ok(bytes)
+}
 // Build the next inventory in memory. Existing records, including unknown
 // or unmatched claims, remain unchanged; never promote their lock state.
 pub(crate) fn append_verified(prior:Option<&[u8]>,additions:&[Build])->Result<Vec<u8>,String>{
@@ -109,6 +120,12 @@ mod tests{
  use super::*;
  fn fixture()->Manifest{Manifest{schema_version:1,builds:vec![Build{filename:"example.zip".into(),id:"example".into(),version:"1.0".into(),sha256:"a".repeat(64),locked:true,provenance:None}]}}
  fn candidate()->crate::archive::Candidate{crate::archive::Candidate{path:"(archive root)".into(),id:"example".into(),name:"Example".into(),version:"1.0".into(),hmgapi:"*".into(),sha256:"a".repeat(64),bytes:100,authors:vec![],requires:vec![],conflicts:vec![]}}
+ #[test]fn explicit_lock_change_preserves_identity(){
+ let prior=serde_json::to_vec(&fixture()).unwrap();let c=candidate();
+ let next=change_lock(Some(&prior),"example.zip",&c,false).unwrap();assert!(!parse(&next).unwrap().builds[0].locked);
+ let adopted=change_lock(None,"example.zip",&c,true).unwrap();assert!(parse(&adopted).unwrap().builds[0].locked);assert!(parse(&adopted).unwrap().builds[0].provenance.is_none());
+ let mut wrong=c;wrong.sha256="b".repeat(64);assert!(change_lock(Some(&prior),"example.zip",&wrong,false).is_err());assert!(change_lock(Some(b"bad"),"example.zip",&wrong,true).is_err());
+ }
  #[test]fn exact_lock(){let m=status("present","",Some(fixture()));let mut c=candidate();assert_eq!(associate(&m,"EXAMPLE.zip",Some(&c)).lock_state,"locked");c.sha256="b".repeat(64);assert_eq!(associate(&m,"example.zip",Some(&c)).lock_state,"unknown");}
  #[test]fn missing_metadata_preserved(){let d=tempfile::tempdir().unwrap();assert_eq!(read(d.path()).status,"missing");assert!(!d.path().join(FILENAME).exists());}
  #[test]fn corrupt_metadata_preserved(){let d=tempfile::tempdir().unwrap();let p=d.path().join(FILENAME);fs::write(&p,b"invalid").unwrap();assert_eq!(read(d.path()).status,"invalid");assert_eq!(fs::read(p).unwrap(),b"invalid");}

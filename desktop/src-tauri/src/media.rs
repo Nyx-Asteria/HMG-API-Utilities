@@ -219,6 +219,66 @@ pub async fn inspect_usb_tree(id:String,root:String)->Result<UsbTree,String>{
 pub async fn list_usb_volumes()->Result<Vec<Volume>,String>{
  tauri::async_runtime::spawn_blocking(discover).await.map_err(|e|e.to_string())?
 }
+// A separate metadata-edit receipt preserves exact old/new bytes. Pending
+// receipts block subsequent writes until manually reviewed, never auto-adopted.
+fn pending_edit(root:&Path)->Result<bool,String>{
+ for entry in fs::read_dir(root).map_err(|e|e.to_string())?{
+  let entry=entry.map_err(|e|e.to_string())?;let name=entry.file_name().to_string_lossy().into_owned();
+  if name.to_ascii_lowercase().starts_with("spark-edit-"){
+   let path=entry.path();crate::publication::directory(&path)?;
+   // Completion is a fixed marker; unknown/malformed receipts block edits.
+   let done=path.join("complete");
+   if crate::publication::observe(&done,&edit_digest(b"SPARK metadata edit complete\n"),b"SPARK metadata edit complete\n".len() as u64)!=crate::transaction::Observed::Exact{return Ok(true)}
+  }
+ }Ok(false)
+}
+fn edit_digest(bytes:&[u8])->String{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(bytes))}
+#[tauri::command]
+pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,filename:String,sha256:String,locked:bool,confirmed:bool)->Result<(),String>{
+ if !usb_execution_enabled()||!confirmed{return Err("Explicit USB write confirmation required".into())}
+ let recovery=recovery.inner().clone();let session=session.inner().clone();
+ tauri::async_runtime::spawn_blocking(move||{
+  let v=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&v.root))?;
+  let _session=session.0.lock().map_err(|_|"Installation session unavailable")?;
+  if _session.status.running{return Err("Installation in progress".into())}
+  recovery.with_exclusive(d.root(),||{
+   if pending_edit(d.root().path())?{return Err("Pending USB metadata edit requires review".into())}
+   // Require all install stages to have durable completion evidence.
+   for entry in fs::read_dir(d.root().path()).map_err(|e|e.to_string())?{
+    let entry=entry.map_err(|e|e.to_string())?;
+    if entry.file_name().to_string_lossy().to_ascii_lowercase().starts_with("spark-txn-"){
+     // Validation of completed stages happens before taking this store lock in a later recovery adapter.
+     // Do not infer completion from marker presence alone.
+     let name=entry.file_name().to_string_lossy().into_owned();
+     let rid=name.strip_prefix("SPARK-TXN-").ok_or("Unexpected transaction name")?;
+     if !recovery.completed_under_lock(rid)?{return Err("Interrupted installation requires review before changing locks".into())}
+    }
+   }
+   let prior=usb_inventory::read_exact(d.root().path())?;
+   let (rows,warnings)=scan(d.root().path())?;
+   if warnings.iter().any(|w|w.contains("limited")){return Err("Incomplete inventory".into())}
+   let row=rows.iter().find(|r|r.filename==filename&&r.package.as_ref().is_some_and(|p|p.sha256==sha256)).ok_or("Package changed or not recognized")?;
+   let c=row.package.as_ref().unwrap();let updates=d.updates().ok_or("Missing updates directory")?;
+   let next=usb_inventory::change_lock(prior.as_deref(),&filename,c,locked)?;
+   if prior.as_deref()==Some(next.as_slice()){return Ok(())}
+   let current=crate::publication::inventory_path(d.root().path())?;
+   let next_hash=edit_digest(&next);
+   let stage_name=format!("SPARK-EDIT-{}",edit_digest(format!("{}:{}:{}:{}",v.id,filename,sha256,next_hash).as_bytes()));
+   let stage=d.root().create_child(&stage_name)?;
+   let mut guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(updates,&filename,&sha256,row.bytes)};
+   crate::publication::relative_create(&stage,"inventory.part",&next,&next_hash,&mut guard)?;
+   if let Some(old)=&prior{
+    let name=current.as_ref().and_then(|p|p.file_name()).and_then(|n|n.to_str()).ok_or("Original inventory missing")?;
+    crate::publication::relative_publish(d.root(),name,&stage,"inventory.previous",&edit_digest(old),old.len() as u64,&mut guard)?;
+   }else if crate::publication::inventory_path(d.root().path())?.is_some(){return Err("Inventory appeared during lock edit".into())}
+   crate::publication::relative_publish(&stage,"inventory.part",d.root(),usb_inventory::FILENAME,&next_hash,next.len() as u64,&mut guard)?;
+   if usb_inventory::read_exact(d.root().path())?.as_deref()!=Some(next.as_slice()){return Err("Lock update readback failed; receipt preserved".into())}
+   let marker=b"SPARK metadata edit complete\n";
+   crate::publication::relative_create(&stage,"complete",marker,&edit_digest(marker),&mut guard)?;
+   Ok(())
+  })
+ }).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 pub async fn inspect_usb_volume(id:String,root:String)->Result<Inventory,String>{
  tauri::async_runtime::spawn_blocking(move||{
@@ -296,6 +356,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
   let destination=crate::destination::Destination::open(path)?;
+  if pending_edit(path)?{return Err("Pending USB metadata edit requires review".into())}
   let raw_inventory=usb_inventory::read_exact(path);
   let metadata=match &raw_inventory{Ok(bytes)=>usb_inventory::status_from_bytes(bytes.as_deref()),Err(_)=>usb_inventory::read(path)};
   let (entries,warnings)=scan(path)?;
@@ -383,6 +444,7 @@ pub(crate) fn execute_fresh(
   if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Prepared transaction belongs to a different USB volume".into())}
   usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
   destination.check()?;local_guard.check()?;
+  if pending_edit(path)?{return Err("Pending USB metadata edit requires review".into())}
   let previous=usb_inventory::read_exact(path)?;
   if previous!=stored.payload.previous{return Err("USB inventory changed after preparation; review again".into())}
   let metadata=usb_inventory::status_from_bytes(previous.as_deref());
