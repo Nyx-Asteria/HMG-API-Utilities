@@ -449,3 +449,7 @@ Retirement now rechecks the original destination snapshot (excluding exact verif
 
 ## Full replacement rehearsal foundation
 Preparation now reads only exact reviewed old target bytes from the held USB destination, copies them into a private sandbox, and exercises the same native retirement phase after normal package publication. Rechecks final checkpoint, marks local completion and compacts staging, without writing the source USB. Added native replacement rehearsal fixture and mismatched old-byte rejection. Locked prior metadata retention asserted; physical locked-file and multi-target interruption fixtures still pending. Native tests have not run yet.
+
+
+## Replacement checkpoint fixtures and native validation
+Added two-package retirement fixture covering five exact checkpoint layouts from appended inventory through final publication. Fixture verifies locked and unrelated file bytes, new package bytes, retirement inventory, reopen and idempotent cleanup. Fixed tree snapshot moved-name use. Added separate Windows native validation workflow (tests only, no release artifact), triggered by its initial commit or manual dispatch. Existing frontend and journal checks passed on earlier commits; full native results pending.

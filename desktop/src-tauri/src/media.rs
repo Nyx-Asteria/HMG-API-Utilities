@@ -135,7 +135,7 @@ fn tree_snapshot(root:&Path)->Result<(Vec<UsbTreeEntry>,bool,String,Vec<String>)
    if kind.is_symlink()||(!kind.is_dir()&&!kind.is_file()){continue}
    let name=item.file_name().to_string_lossy().into_owned();
    if name.contains('/')||name.contains('\\')||name.chars().any(char::is_control){continue}
-   let path=if prefix.is_empty(){name}else{format!("{prefix}/{name}")};
+   let path=if prefix.is_empty(){name.clone()}else{format!("{prefix}/{name}")};
    let meta=match fs::symlink_metadata(item.path()){Ok(v)=>v,Err(e) if matches!(e.kind(),std::io::ErrorKind::PermissionDenied|std::io::ErrorKind::NotFound)=>{if unreadable.len()<128{unreadable.push(path.clone());}else{limited=true;}continue},Err(e)=>return Err(e.to_string())};
    if meta.file_type().is_symlink(){continue}
    #[cfg(target_os="windows")] {use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{continue}}
