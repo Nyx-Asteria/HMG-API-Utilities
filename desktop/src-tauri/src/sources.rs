@@ -361,6 +361,55 @@ pub async fn link_community_snapshots(store:tauri::State<'_,SourceStore>)->Resul
  }
  save(&p,&state)?;Ok(state.sources)
 }
+#[derive(Serialize)]
+pub(crate) struct CommunityMigration{key:String,name:String,identical:bool,local_override:bool,changes:Vec<String>,expected:String,proposed:String}
+fn manifest_token(s:&Source)->Result<String,String>{
+ use sha2::{Digest,Sha256};
+ Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(&manifest_for(s)).map_err(|e|e.to_string())?)))
+}
+fn migration_preview(old:&Source,new:&Source)->Result<Option<CommunityMigration>,String>{
+ if !old.imported_snapshot||old.publisher_manifest||old.manifest_origin.is_some()||old.key!=new.key{return Ok(None)}
+ let (_,issues)=distribution_rules(new);if !issues.is_empty(){return Err(issues.join("; "))}
+ let expected=manifest_token(old)?;let proposed=manifest_token(new)?;
+ let mut changes=Vec::new();
+ if old.distribution!=new.distribution{changes.push("Package distribution mappings changed".into());}
+ for p in &old.packages{
+  match new.packages.iter().find(|q|q.id==p.id){
+   None=>changes.push(format!("Package removed: {}",p.name)),
+   Some(q) if serde_json::to_value(p).map_err(|e|e.to_string())?!=serde_json::to_value(q).map_err(|e|e.to_string())?=>changes.push(format!("Package metadata or artwork changed: {}",p.name)),
+   _=>{}
+  }
+ }
+ for p in &new.packages{if !old.packages.iter().any(|q|q.id==p.id){changes.push(format!("Package added: {}",p.name));}}
+ if expected!=proposed&&changes.is_empty(){changes.push("Manifest ordering or metadata changed".into());}
+ Ok(Some(CommunityMigration{key:old.key.clone(),name:old.name.clone(),identical:expected==proposed,local_override:old.warning.as_deref()==Some("Local manifest overrides applied"),changes,expected,proposed}))
+}
+#[tauri::command]
+pub async fn preview_community_migration(store:tauri::State<'_,SourceStore>)->Result<Vec<CommunityMigration>,String>{
+ let data=fetch_manifest_url(COMMUNITY_MANIFEST.into()).await?;let incoming=decode_import(data.as_bytes())?;
+ let p=store.0.lock().map_err(|e|e.to_string())?;let state=read(&p)?;let mut rows=Vec::new();
+ for old in &state.sources{if let Some(new)=incoming.iter().find(|s|s.key==old.key){if let Some(row)=migration_preview(old,new)?{rows.push(row);}}}
+ Ok(rows)
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MigrationChoice{key:String,expected:String,proposed:String}
+#[tauri::command]
+pub async fn apply_community_migration(store:tauri::State<'_,SourceStore>,choices:Vec<MigrationChoice>,confirmed:bool)->Result<Vec<Source>,String>{
+ if !confirmed||choices.is_empty()||choices.len()>256{return Err("Select and confirm the reviewed repositories".into())}
+ let data=fetch_manifest_url(COMMUNITY_MANIFEST.into()).await?;let incoming=decode_import(data.as_bytes())?;
+ let p=store.0.lock().map_err(|e|e.to_string())?;let mut state=read(&p)?;let mut seen=HashSet::new();
+ for choice in choices{
+  if !seen.insert(choice.key.clone()){return Err("Duplicate migration selection".into())}
+  let old=state.sources.iter_mut().find(|s|s.key==choice.key).ok_or("Repository no longer configured")?;
+  let new=incoming.iter().find(|s|s.key==choice.key).ok_or("Repository missing from community catalog")?;
+  let preview=migration_preview(old,new)?.ok_or("Repository no longer eligible for migration")?;
+  if preview.expected!=choice.expected||preview.proposed!=choice.proposed{return Err("Manifest changed since review; review again".into())}
+  if preview.identical{old.manifest_origin=Some(COMMUNITY_MANIFEST.into());old.warning=None;}
+  else{let mut linked=old.clone();linked.manifest_origin=Some(COMMUNITY_MANIFEST.into());*old=merge_linked_manifest(&linked,new.clone())?;}
+ }
+ save(&p,&state)?;Ok(state.sources)
+}
 #[cfg(test)]
 mod import_tests{
     use super::*;
@@ -378,6 +427,14 @@ mod import_tests{
       old.manifest_origin=Some(COMMUNITY_MANIFEST.into());old.enabled=true;old.preferences.insert("one".into(),"stable".into());
       let next=merge_linked_manifest(&old,new).unwrap();
       assert!(next.enabled);assert_eq!(next.packages[0].name,"New");assert_eq!(next.manifest_origin,old.manifest_origin);assert_eq!(next.preferences,old.preferences);
+    }
+    #[test]fn migration_review_detects_changed_distribution_and_local_metadata(){
+      let old=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"one","name":"Old"}]}"#).unwrap().remove(0);
+      let new=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"one","name":"New"}]}"#).unwrap().remove(0);
+      let same=migration_preview(&old,&old).unwrap().unwrap();assert!(same.identical);
+      let different=migration_preview(&old,&new).unwrap().unwrap();assert!(!different.identical);assert_eq!(different.changes.len(),1);assert_ne!(different.expected,different.proposed);
+      let mut local=old.clone();local.warning=Some("Local manifest overrides applied".into());assert!(migration_preview(&local,&new).unwrap().unwrap().local_override);
+      local.manifest_origin=Some(COMMUNITY_MANIFEST.into());assert!(migration_preview(&local,&new).unwrap().is_none());
     }
     #[test]fn missing_source(){assert!(decode_import(br#"{"schemaVersion":1,"packages":[{"id":"a","name":"A"}]}"#).is_err());}
 }
@@ -436,7 +493,7 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
         next
     });
     edited.inspections.clear();retain_matching_inspections(&mut edited,old);
-    edited.commit_resolution=None;edited.warning=None;*old=edited;
+    edited.commit_resolution=None;edited.warning=Some("Local manifest overrides applied".into());*old=edited;
     save(&p,&state)?;Ok(state.sources)
 }
 #[cfg(test)]

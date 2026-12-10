@@ -331,8 +331,23 @@ function drawSources(){
   const artDetails=el("div");artDetails.className="artwork-failure-details";const folder=el("button","Open repository folder");folder.disabled=sourceBusy;folder.onclick=async()=>{try{await invoke("sync_repository_manifest",{repository:s.key});await invoke("open_repository_folder",{repository:s.key});}catch(e){$("source-status").textContent=String(e);}};buttons.append(folder);body.append(artDetails,buttons);row.append(body);setExpanded(expandedSources.has(s.key));root.append(row);updateArtworkIndicators(s.key);
  }
  queueMicrotask(()=>{const v=selectedUSB(),cached=v&&usbCache.get(usbKey(v));if(cached?.inventory)renderUSBInventory(cached.inventory);for(const entry of pageStack)entry.node.refreshPackageDetails?.();refreshInstallControls();});
- $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.some(s=>s.enabled);drawCatalog();
+ $("add-source").disabled=sourceBusy||!sourceReady;$("paste-source").disabled=sourceBusy||!sourceReady;$("refresh-all").disabled=sourceBusy||!sourceReady||!sources.some(s=>s.enabled);$("link-community").disabled=sourceBusy||!sourceReady||!sources.some(s=>s.imported_snapshot&&!s.manifest_origin);drawCatalog();
 }
+$("link-community").onclick=async()=>{
+ if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;drawSources();
+ try{
+  const rows=await invoke("preview_community_migration");
+  if(!rows.length){await installResult("No matching imports","No unlinked repositories match the community catalog.");return;}
+  const d=el("dialog");d.className="spark-confirm source-import-review";const list=el("div");list.className="manifest-import-list";const selected=new Set();const actions=el("div");actions.className="actions";const cancel=el("button","Cancel"),apply=el("button","Link selected");apply.className="primary-action";
+  function update(){apply.disabled=!selected.size;apply.textContent="Link "+selected.size+" selected";}
+  for(const row of rows){const label=el("label"),check=el("input"),info=el("div");check.type="checkbox";check.checked=row.identical&&!row.local_override;if(check.checked)selected.add(row.key);check.onchange=()=>{if(check.checked)selected.add(row.key);else selected.delete(row.key);update();};info.append(el("strong",row.name),el("p",row.identical?"Identical metadata — link only":"Community metadata differs — review before replacing"));if(row.local_override)info.append(el("p","Local edits detected"));for(const change of row.changes)info.append(el("p",change));label.append(check,info);list.append(label);}
+  update();cancel.onclick=()=>d.close("cancel");apply.onclick=()=>d.close("apply");actions.append(cancel,apply);d.append(el("h2","Link community manifests"),el("p","Existing enable states and package references are preserved. Changed metadata will be replaced only for selected repositories."),list,actions);document.body.append(d);d.showModal();
+  const accepted=await new Promise(resolve=>d.addEventListener("close",()=>{resolve(d.returnValue==="apply");d.remove();},{once:true}));if(!accepted)return;
+  const choices=rows.filter(r=>selected.has(r.key)).map(({key,expected,proposed})=>({key,expected,proposed}));
+  sources=await invoke("apply_community_migration",{choices,confirmed:true});for(const c of choices)refreshArtwork.add(c.key);artworkRequests.clear();artworkRevalidations.clear();artworkWarmed.clear();await syncLibrary();$("source-status").textContent=choices.length+" repositories linked";
+ }catch(e){await installResult("Manifest migration needs review",String(e));}
+ finally{sourceBusy=false;drawSources();}
+};
 async function sourceAction(command,params){
  if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;const refreshing=["refresh_source","refresh_linked_manifest"].includes(command);if(refreshing){refreshingSource=params.key;sourceProgress(0,0);}drawSources();$("source-status").textContent=refreshing?"Refreshing repository…":"Working…";
  try{sources=await invoke(command,params);if(command==="refresh_source"||command==="refresh_linked_manifest"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();artworkWarmed.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source"||command==="refresh_linked_manifest")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
