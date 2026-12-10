@@ -92,3 +92,6 @@ Package `longDescription` is optional plain text or safe Markdown; falls back to
 
 ## Framework update distribution (development)
 `framework-update` is restricted to Open-HMG/HMG-API, package `hmgapi`, pattern `hmgapi-*-update.zip`, with no nested member mapping. The full original archive belongs in `HMGAPI/updates/`. Recognize VERSION, install.sh, and release signing metadata at the documented release root; validate declared file digests and preserve the original ZIP bytes. This is structural recognition, not release-key signature authentication. Native tests and real archive validation are required before release. Initial installers, SDKs and companion assets are excluded.
+
+## Package artwork and screenshots
+The Package Hub supports Icons and List views. Detail pages use the tile as a full-width, 200px banner. Optional numbered `preview_0` through `preview_9` keys may be supplied directly on each package or inside its `artwork` object. They are sorted numerically, compacted into a screenshot carousel, and take precedence over the legacy `previews` array. The legacy array is still accepted, up to ten nonempty paths. Missing screenshots are not replaced with tile artwork. Icons and tiles are preloaded into the existing bounded artwork cache.

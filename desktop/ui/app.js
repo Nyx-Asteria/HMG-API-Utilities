@@ -85,6 +85,14 @@ let activeArtwork=0;const artworkQueue=[];
 function queueArtwork(task){return new Promise((resolve,reject)=>{artworkQueue.push({task,resolve,reject});pumpArtwork();});}
 function pumpArtwork(){while(activeArtwork<3&&artworkQueue.length){const {task,resolve,reject}=artworkQueue.shift();activeArtwork++;Promise.resolve().then(task).then(resolve,reject).finally(()=>{activeArtwork--;pumpArtwork();});}}
 const refreshArtwork=new Set(),artworkRevalidations=new Map();
+const artworkWarmed=new Set();
+function warmArtwork(){
+ for(const s of sources)for(const p of s.packages)for(const kind of ["icon","tile"]){
+  const path=p[kind]?.trim();if(!path)continue;
+  const k=[s.key,p.id,kind,path].join("\n");if(artworkWarmed.has(k))continue;artworkWarmed.add(k);
+  fetchArtwork(s.key,path,p.id,kind).then(result=>{if(result.warning)artworkErrors.set(k,result.warning);else artworkErrors.delete(k);updateArtworkIndicators(s.key);}).catch(e=>{artworkErrors.set(k,String(e));updateArtworkIndicators(s.key);});
+ }
+}
 function fetchArtwork(repository,path,packageId,kind){
  const k=[repository,packageId,kind,path].join("\n");
  if(!artworkRequests.has(k)){
@@ -158,6 +166,7 @@ function drawCatalog(){
  $("package-empty").hidden=collection||packages.length>0;
  $("package-empty").querySelector("h2").textContent=sources.length?"No packages from enabled sources":"No repositories added";
  $("package-empty").querySelector("p").textContent=sources.length?"Enable or refresh a repository to discover its packages.":"Add a source to discover packages. SPARK starts with no configured sources.";
+ warmArtwork();
  if(collection)return;
  for(const {s,p} of packages){
   const k=s.key+"/"+p.id,card=el("article"),title=el("button",p.name),check=el("input");
@@ -167,7 +176,7 @@ function drawCatalog(){
   check.onchange=()=>{if(check.checked)selected.add(k);else {selected.delete(k);selectedReleases.delete(k);}card.classList.toggle("is-selected",check.checked);updateSelectionToolbar();$("source-summary").textContent=sources.filter(s=>s.enabled).length+" enabled / "+sources.length+" sources · "+packages.length+" packages"+(selected.size?" · "+selected.size+" selected":"");};
   card.onclick=()=>openPackageDetails(s,p);
   title.type="button";title.className="package-title";title.setAttribute("aria-label","Open "+p.name+" details");
-  const visuals=el("div");visuals.className="package-art";visuals.append(artwork(p,mode==="list"?"tile":mode==="previews"?"preview":"icon",s.key));
+  const visuals=el("div");visuals.className="package-art";visuals.append(artwork(p,mode==="list"?"tile":"icon",s.key));
   const info=el("div");info.className="package-info";info.append(title);
   if(mode==="list"){const description=el("p",p.description||"No description supplied.");description.className="package-description";info.append(description);}
   if(mode!=="icons"){
@@ -222,7 +231,7 @@ function drawSources(){
 }
 async function sourceAction(command,params){
  if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;const refreshing=["refresh_source","refresh_linked_manifest"].includes(command);if(refreshing){refreshingSource=params.key;sourceProgress(0,0);}drawSources();$("source-status").textContent=refreshing?"Refreshing repository…":"Working…";
- try{sources=await invoke(command,params);if(command==="refresh_source"||command==="refresh_linked_manifest"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source"||command==="refresh_linked_manifest")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
+ try{sources=await invoke(command,params);if(command==="refresh_source"||command==="refresh_linked_manifest"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();artworkWarmed.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source"||command==="refresh_linked_manifest")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
  catch(e){$("source-status").textContent=String(e);}
  finally{clearSourceProgress();sourceBusy=false;drawSources();}
 }
@@ -271,7 +280,7 @@ $("refresh-all").onclick=async()=>{
    catch(e){failures.push(job.name+": "+String(e));}
    sourceProgress(++done,jobs.length);
   }
-  artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();for(const job of jobs)refreshArtwork.add(job.key);
+  artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();artworkWarmed.clear();for(const job of jobs)refreshArtwork.add(job.key);
   await syncLibrary();
   $("source-status").textContent=failures.length?"Refresh finished · "+failures.length+" need attention: "+failures.join("; "):"Refreshed "+done+" repositories";
  }catch(e){$("source-status").textContent=String(e);}
@@ -323,7 +332,7 @@ async function openBuilder(key){
     }catch(e){msg.textContent=String(e);}
    };
    header.append(el("h3",p.id),remove);
-   panel.append(header,labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Long description (optional Markdown)",p.longDescription,v=>{p.longDescription=v||null;sync();}),labelField("Preferred artwork (tile or preview)",p.preferredArtwork,v=>{p.preferredArtwork=v||null;sync();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean);delayedDraw();}),previews);
+   panel.append(header,labelField("Package name",p.name,v=>{p.name=v;draw();}),labelField("Short description",p.description,v=>{p.description=v||null;draw();}),labelField("Long description (optional Markdown)",p.longDescription,v=>{p.longDescription=v||null;sync();}),labelField("Preferred artwork (tile or preview)",p.preferredArtwork,v=>{p.preferredArtwork=v||null;sync();}),labelField("Author",p.author,v=>{p.author=v||null;sync();}),labelField("Fork by",p.forkBy,v=>{p.forkBy=v||null;sync();}),labelField("Upstream repository",p.upstreamRepository,v=>{p.upstreamRepository=v||null;sync();}),labelField("Internal package ID",p.internalId,v=>{p.internalId=v||null;sync();}),labelField("Icon URL or path",p.icon,v=>{p.icon=v||null;delayedDraw();}),labelField("Tile URL or path",p.tile,v=>{p.tile=v||null;delayedDraw();}),labelField("Preview URLs or paths (comma separated)",p.previews.join(", "),v=>{p.previews=v.split(",").map(x=>x.trim()).filter(Boolean).slice(0,10);delayedDraw();}),previews);
    fields.append(panel);draw();
   }
  }
@@ -461,12 +470,29 @@ function releaseDate(value){
  return Number.isNaN(date.getTime())?"":date.toLocaleDateString(undefined,{year:"numeric",month:"long",day:"numeric"});
 }
 function detailArtwork(p,s){
- const hasPreview=(p.previews||[]).some(x=>x?.trim()),hasTile=!!p.tile?.trim();
- const kind=hasPreview&&!(p.preferredArtwork==="tile"&&hasTile)?"preview":hasTile?"tile":null;
- if(!kind)return null;
- const hero=artwork(p,kind,s.key,kind==="preview"?p.previews.findIndex(x=>x?.trim()):0);
- hero.classList.add("store-hero");
- return hero;
+ const hero=artwork(p,"tile",s.key);hero.classList.add("store-hero");return hero;
+}
+function screenshotCarousel(p,s){
+ const paths=(p.previews||[]).filter(x=>typeof x==="string"&&x.trim()).slice(0,10);
+ if(!paths.length)return null;
+ const section=el("section");section.className="screenshot-section";
+ const viewport=el("div");viewport.className="screenshot-viewport";
+ const track=el("div");track.className="screenshot-track";viewport.append(track);
+ const controls=el("div");controls.className="screenshot-controls";
+ const prev=el("button","‹"),next=el("button","›"),dots=el("div");dots.className="screenshot-dots";
+ prev.type=next.type="button";prev.setAttribute("aria-label","Previous screenshot");next.setAttribute("aria-label","Next screenshot");
+ let active=0;
+ const slides=paths.map((path,i)=>{
+  const slide=el("div");slide.className="screenshot-slide";
+  const img=el("img");img.alt=p.name+" screenshot "+(i+1);img.draggable=false;
+  const status=el("span","Loading screenshot…");slide.append(status);
+  fetchArtwork(s.key,path.trim(),p.id,"preview").then(result=>{img.onload=()=>{slide.replaceChildren(img);};img.onerror=()=>{status.textContent="Screenshot unavailable";};img.src=result.data;}).catch(()=>{status.textContent="Screenshot unavailable";});
+  track.append(slide);return slide;
+ });
+ const buttons=paths.map((_,i)=>{const b=el("button");b.type="button";b.className="screenshot-dot";b.setAttribute("aria-label","Screenshot "+(i+1));b.onclick=()=>show(i);dots.append(b);return b;});
+ function show(i){active=Math.max(0,Math.min(i,paths.length-1));track.style.transform="translateX(-"+active*100+"%)";buttons.forEach((b,j)=>b.setAttribute("aria-current",String(j===active)));slides.forEach((slide,j)=>slide.setAttribute("aria-hidden",String(j!==active)));prev.disabled=active===0;next.disabled=active===paths.length-1;}
+ prev.onclick=()=>show(active-1);next.onclick=()=>show(active+1);prev.hidden=next.hidden=paths.length===1;
+ controls.append(prev,dots,next);section.append(el("h2","Screenshots"),viewport,controls);show(0);return section;
 }
 function relationName(raw){
  const r=relationParts(raw);
@@ -491,6 +517,7 @@ function openPackageDetails(s,p){
  if(p.longDescription?.trim()){const rendered=SparkMarkdown.render(document,p.longDescription);rendered.className="store-long-description";description.append(rendered);}
  else description.append(el("p",p.description||"No description supplied."));
  d.append(description);
+ const screenshots=screenshotCarousel(p,s);if(screenshots)d.append(screenshots);
  const relations=el("div");relations.className="store-relations";
  const changelog=el("details");changelog.className="store-section";
  const credits=el("details");credits.className="store-section";

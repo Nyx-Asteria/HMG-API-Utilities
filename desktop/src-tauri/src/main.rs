@@ -31,7 +31,7 @@ impl Default for Settings {
 impl Settings {
     fn validate(&self) -> Result<(), String> {
         if self.schema_version != 1 || !["kia","hyundai_light","hyundai_dark","genesis"].contains(&self.theme.as_str())
-            || !["icons","previews","list"].contains(&self.display_mode.as_str())
+            || !["icons","list"].contains(&self.display_mode.as_str())
             || !["updated","alphabetical","release_date"].contains(&self.catalog_sort.as_str())
             || !["stable","prerelease","commit"].contains(&self.release_preference.as_str()) {
             return Err("Unsupported settings values or schema".into());
@@ -42,7 +42,7 @@ impl Settings {
 struct Store(Mutex<PathBuf>);
 fn read_settings(path: &std::path::Path) -> Result<Settings, String> {
     match fs::read(path) {
-        Ok(bytes) => { let s: Settings = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?; s.validate()?; Ok(s) },
+        Ok(bytes) => { let mut s: Settings = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?; if s.display_mode=="previews"{s.display_mode="icons".into();} s.validate()?; Ok(s) },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(e) => Err(e.to_string())
     }

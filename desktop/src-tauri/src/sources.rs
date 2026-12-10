@@ -72,8 +72,24 @@ pub(crate) fn key(input:&str)->Result<String,String>{
     if repo.is_empty(){return Err("Missing repository name".into())}
     Ok(format!("{}/{}",parts[0],repo).to_ascii_lowercase())
 }
+fn normalize_artwork(raw:&mut serde_json::Value){
+    if let Some(repos)=raw.get_mut("repositories").and_then(|v|v.as_array_mut()){for repo in repos{normalize_artwork(repo);}}
+    if let Some(packages)=raw.get_mut("packages").and_then(|v|v.as_array_mut()){
+        for p in packages{
+            let Some(obj)=p.as_object_mut()else{continue};
+            let artwork=obj.get("artwork").and_then(|v|v.as_object()).cloned().unwrap_or_default();
+            for kind in ["icon","tile"]{if !obj.contains_key(kind){if let Some(v)=artwork.get(kind){obj.insert(kind.into(),v.clone());}}}
+            let mut numbered=Vec::new();let mut explicit=false;
+            for i in 0..10{let key=format!("preview_{i}");if let Some(v)=obj.get(&key).or_else(||artwork.get(&key)){explicit=true;if let Some(path)=v.as_str().filter(|s|!s.trim().is_empty()){numbered.push(serde_json::Value::String(path.into()));}}}
+            if explicit{obj.insert("previews".into(),serde_json::Value::Array(numbered));}
+            else if let Some(list)=obj.get_mut("previews").and_then(|v|v.as_array_mut()){list.retain(|v|v.as_str().is_some_and(|s|!s.trim().is_empty()));list.truncate(10);}
+        }
+    }
+}
 fn parse_manifest(bytes:&[u8])->Result<Manifest,String>{
-    let m:Manifest=serde_json::from_slice(bytes).map_err(|e|format!("Invalid Spark-Manifest.json: {e}"))?;
+    let mut raw:serde_json::Value=serde_json::from_slice(bytes).map_err(|e|format!("Invalid Spark-Manifest.json: {e}"))?;
+    normalize_artwork(&mut raw);
+    let m:Manifest=serde_json::from_value(raw).map_err(|e|format!("Invalid Spark-Manifest.json: {e}"))?;
     if m.schema_version!=1 || m.packages.is_empty() || m.packages.len()>256 {return Err("Unsupported manifest schema or package count".into())}
     let mut ids=HashSet::new();
     for p in &m.packages {
@@ -207,7 +223,8 @@ fn manifest_for(s:&Source)->Manifest {
 }
 fn decode_import(bytes:&[u8])->Result<Vec<Source>,String>{
     if bytes.len()>2*1024*1024{return Err("Manifest exceeds 2 MiB".into())}
-    let raw:serde_json::Value=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+    let mut raw:serde_json::Value=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+    normalize_artwork(&mut raw);
     let manifests=if raw.get("kind").is_some(){
         let a:Aggregate=serde_json::from_value(raw).map_err(|e|e.to_string())?;
         if a.schema_version!=1||a.kind!="spark-repositories"||a.repositories.is_empty()||a.repositories.len()>256{return Err("Unsupported aggregate manifest".into())}
@@ -425,6 +442,7 @@ pub fn apply_manifest_metadata(store:tauri::State<'_,SourceStore>,key:String,dat
 #[cfg(test)]
 mod discovery_tests {
     use super::*;
+    #[test]fn numbered_previews(){let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A","artwork":{"preview_6":"six.png","preview_4":"four.png"}}]}"#).unwrap().remove(0);assert_eq!(s.packages[0].previews,vec!["four.png","six.png"]);}
     #[test]fn diagnostics(){
         let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/a/b","packages":[{"id":"a","name":"A"}]}"#).unwrap().remove(0);
         let d=classify(&s,vec![]);assert_eq!(d.status,"no_releases");assert_eq!(d.warnings.len(),2);
