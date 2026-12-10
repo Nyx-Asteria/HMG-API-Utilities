@@ -7,7 +7,8 @@
   if(exact.length===1)return exact[0];
   if(exact.length>1)return null;
   // Recorded origin is a presentation hint only, not proof of authenticity.
-  const scoped=matches.filter(({s})=>s.key===provenance?.repository);
+  const origin=String(provenance?.repository||"").replace(/^https:\/\/github\.com\//i,"").replace(/\/$/,"").toLowerCase();
+  const scoped=matches.filter(({s})=>s.key===origin);
   if(scoped.length===1)return scoped[0];
   return matches.length===1?matches[0]:null;
  }
@@ -32,6 +33,24 @@
  const labels={NCPU:"CarPlay Ultra",NWP:"Wireless Projection",STBT:"Standalone Turn By Turn",Comfort:"Comfort","Car Report":"Car Report","Other HMG-API Official":"HMG-API",Unknown:"Unknown"};
  function visibleCategories(entries){const present=new Set(entries.filter(e=>!e.directory&&!internal(e.path)).map(e=>logCategory(e.path)));return ["NCPU","STBT","NWP","Comfort","Car Report","Other HMG-API Official","Unknown"].filter(c=>present.has(c));}
  function severity(line){const m=String(line).match(/^\s*\[(status|warning|error)\]/i);return m?m[1].toLowerCase():null;}
- const api={matchPackage,logCategory,internal,groupLogs,labels,visibleCategories,severity};
+ function updateCandidate(installed,preferred,compare){
+  if(!installed||!preferred?.tag_name)return {state:"unavailable"};
+  const version=preferred.inspectedVersion||preferred.tag_name;
+  if(preferred.sha256===installed.sha256)return {state:"current"};
+  const order=compare(version,installed.version);
+  if(order===null)return {state:"review",tag:preferred.tag_name};
+  if(order<=0)return {state:order===0&&preferred.sha256&&preferred.sha256!==installed.sha256?"review":"current"};
+  return {state:"available",tag:preferred.tag_name,version,verified:!!preferred.sha256};
+ }
+ function updateGroups(rows){
+  const groups=new Map();
+  for(const r of rows){if(r.update?.state!=="available"||!r.repository||!r.packageId)continue;
+   const key=JSON.stringify([r.repository,r.packageId]);
+   if(!groups.has(key))groups.set(key,{repository:r.repository,packageId:r.packageId,tag:r.update.tag,rows:[]});
+   groups.get(key).rows.push(r);
+  }
+  return [...groups.values()].filter(g=>g.rows.every(r=>r.update.tag===g.tag));
+ }
+ const api={matchPackage,logCategory,internal,groupLogs,labels,visibleCategories,severity,updateCandidate,updateGroups};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

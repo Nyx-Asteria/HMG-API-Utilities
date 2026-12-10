@@ -17,3 +17,11 @@ const grouped=U.groupLogs([{path:"NCPU_logs/NCPU_Session_1_Long.txt"},{path:"NCP
 assert.equal(U.labels.NCPU,"CarPlay Ultra");assert.equal(U.labels.NWP,"Wireless Projection");assert.deepEqual(U.visibleCategories([{path:"NCPU_logs/NCPU_Session_1_Short"},{path:"Comfort_logs/Comfort_Session_1_Short.txt"},{path:"photos/image.png"}]),["NCPU","Comfort"]);assert.deepEqual(U.visibleCategories([]),[]);assert.deepEqual(U.visibleCategories([{path:"SPARK-TXN-123/unknown.log"}]),[]);
 
 assert.equal(U.severity("[Status] ready"),"status");assert.equal(U.severity("  [WARNING] check"),"warning");assert.equal(U.severity("[Error] failed"),"error");assert.equal(U.severity("legacy error text"),null);assert.equal(U.severity("a value [Error] in text"),null);
+
+const compare=require("../ui/versions.js").compare;
+assert.equal(U.updateCandidate({version:"2.0.0",sha256:"a"},{tag_name:"v2.1.0"},compare).state,"available");
+assert.equal(U.updateCandidate({version:"2.0.0",sha256:"a"},{tag_name:"v1.9.0"},compare).state,"current");
+assert.equal(U.updateCandidate({version:"2.0.0",sha256:"a"},{tag_name:"main"},compare).state,"review");
+assert.equal(U.updateCandidate({version:"2.0.0",sha256:"a"},{tag_name:"v3.0.0",sha256:"a"},compare).state,"current");
+assert.equal(U.updateCandidate({version:"2.0.0",sha256:"a"},{tag_name:"v2.0.0",sha256:"b"},compare).state,"review");
+const updates=U.updateGroups([{repository:"a/b",packageId:"x",update:{state:"available",tag:"v2"}},{repository:"a/b",packageId:"x",update:{state:"available",tag:"v2"}}]);assert.equal(updates.length,1);assert.equal(updates[0].rows.length,2);

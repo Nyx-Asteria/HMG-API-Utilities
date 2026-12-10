@@ -29,6 +29,7 @@ fn compare(a:&Version,b:&Version)->Ordering{
  }
  a.pre.len().cmp(&b.pre.len())
 }
+pub(crate) fn compare_versions(a:&str,b:&str)->Option<Ordering>{Some(compare(&parse(a)?,&parse(b)?))}
 pub(crate) fn satisfies(value:&str,range:Option<&str>)->Option<bool>{
  let r=range.unwrap_or("").trim();
  if r.is_empty()||r=="*"{return Some(true)}

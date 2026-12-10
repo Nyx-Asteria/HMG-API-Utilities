@@ -882,14 +882,31 @@ function capacity(v){
  bar.max=Math.max(1,v.capacity);bar.value=Math.min(bar.max,used);
  bar.setAttribute("aria-valuetext",gib(used)+" used, "+gib(v.free)+" free");
 }
+function usbUpdateRows(result){
+ return result.entries.filter(r=>r.package).map(r=>{
+  const match=SparkUsbLibrary.matchPackage(r.package,sources,r.association?.provenance);
+  if(!match?.s.enabled)return {r,update:{state:"unavailable"}};
+  const {s,p}=match;
+  if(["release_error","mapping_error"].includes(s.discovery?.status))return {r,update:{state:"unavailable"}};
+  const release=preferredRelease(s,p),candidate=release&&SparkSelection.uniqueCandidate(inspectedCandidates(s,p,release.tag_name));
+  const preferred=release?{...release,inspectedVersion:candidate?.candidate.version,sha256:candidate?.candidate.sha256}:null;
+  return {r,match,repository:s.key,packageId:p.id,update:SparkUsbLibrary.updateCandidate(r.package,preferred,SparkVersions.compare)};
+ });
+}
 function renderUSBInventory(result){
  const out=$("usb-inventory");out.replaceChildren();
- const rows=result.entries.filter(r=>r.package);
+ const updateRows=usbUpdateRows(result),rows=updateRows.map(x=>x.r);
  $("usb-status").textContent=rows.length+" package"+(rows.length===1?"":"s")+" on USB";
  capacity(result.volume);
  if(!rows.length){const empty=el("div");empty.className="usb-empty";const plus=el("button","+");plus.className="usb-add";plus.type="button";plus.setAttribute("aria-label","Add packages");plus.onclick=()=>{leaveUSB("hub");hubTab(false);};empty.append(plus,el("h2","No packages found"),el("p","Add packages from Package Hub"));out.append(empty);}
- for(const r of rows){
-  const c=r.package,match=SparkUsbLibrary.matchPackage(c,sources,r.association?.provenance);
+ const groups=SparkUsbLibrary.updateGroups(updateRows);
+ if(rows.length){const actions=el("div");actions.className="actions";
+  const check=el("button","Check for updates");check.disabled=sourceBusy||selectionBusy||!sourceReady;check.onclick=async()=>{await $("refresh-all").onclick();};
+  actions.append(check,el("span",groups.length?groups.length+" package"+(groups.length===1?"":"s")+" with updates available":"No confirmed newer preferred releases"));
+  out.append(actions);
+ }
+ for(const {r,match,update} of updateRows){
+  const c=r.package;
   const p=match?.p||{name:c.name,id:c.id};const card=el("article");card.className="usb-package-card";
   const info=el("div");info.append(el("h3",p.name||c.name),el("p",p.forkBy?p.forkBy+" · Fork of "+(p.author||"upstream project"):p.author||c.authors?.join(", ")||"Unknown author"),el("p","Installed on USB · "+c.version));
   card.append(artwork(p,"tile",match?.s.key),info);
@@ -906,6 +923,8 @@ function renderUSBInventory(result){
    try{await invoke("delete_usb_package",{id:result.volume.id,root:result.volume.root,filename:r.filename,sha256:c.sha256,confirmed:true});$("status").textContent="Package deleted";}
    catch(e){await installResult("Deletion needs review",String(e));}finally{selectionBusy=false;await refreshUSB();}
   };
+  if(update.state==="available"){const note=el("p","Update available · "+update.version+(update.verified?"":" · Archive not yet inspected"));note.className="package-version";info.append(note);}
+  else if(update.state==="review"){info.append(el("p","Preferred release needs manual version review"));}
   card.append(el("span",locked?"Locked":lockState==="unknown"?"Lock not set":"Unlocked"),lock,del);
   out.append(card);
  }

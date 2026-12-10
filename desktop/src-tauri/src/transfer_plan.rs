@@ -35,6 +35,15 @@ fn filename(s:&str)->bool{
  let stem=s.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
  !stem.is_empty()&&!["CON","PRN","AUX","NUL"].contains(&stem.as_str())&&!(stem.len()==4&&(stem.starts_with("COM")||stem.starts_with("LPT"))&&stem.as_bytes()[3].is_ascii_digit())
 }
+// Replacement must refer to an exact older build, not just a different ZIP.
+pub(crate) fn verify_update_target(existing:&[Existing],incoming:&Incoming)->Result<(),String>{
+ let hash=incoming.supersedes.as_deref().ok_or("Missing superseded build")?;
+ let matches:Vec<_>=existing.iter().filter(|e|e.id.as_deref()==Some(incoming.id.as_str())&&e.sha256.as_deref()==Some(hash)).collect();
+ if matches.len()!=1{return Err("Superseded build missing or ambiguous".into())}
+ let old=matches[0].version.as_deref().ok_or("Unknown installed version")?;
+ if crate::version_match::compare_versions(&incoming.version,old)!=Some(std::cmp::Ordering::Greater){return Err("Replacement is not a verified newer version".into())}
+ Ok(())
+}
 fn valid(i:&Incoming)->bool{
  filename(&i.filename)&&!i.id.is_empty()&&i.id.len()<=128&&i.id.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))&&!i.version.trim().is_empty()&&i.version.len()<=256&&!i.version.chars().any(char::is_control)&&digest(&i.sha256)&&i.bytes>0
 }
@@ -58,6 +67,7 @@ pub(crate) fn plan(existing:&[Existing],incoming:&[Incoming],free:u64,complete:b
    else if names.contains(&i.filename.to_ascii_lowercase())||!targets.insert(i.filename.to_ascii_lowercase()){fail=Some("Destination filename occupied; never overwrite");}
    else {
     if i.intent==Intent::Update{
+     if verify_update_target(existing,i).is_err(){fail=Some("Replacement must identify an exact older build");}
      match &i.supersedes{
       Some(hash) if digest(hash)=> {
        let matching:Vec<_>=related.iter().filter(|e|e.sha256.as_ref()==Some(hash)).collect();
@@ -96,6 +106,7 @@ mod tests{
  #[test]fn same_version_different_hash(){let mut i=new();i.version="1".into();assert_eq!(run(&[old(Lock::Unlocked)],&[i]).steps[0].action,"blocked");}
  #[test]fn no_coexistence(){assert!(!plan(&[old(Lock::Unlocked)],&[new()],10_000_000,true,true,false).blockers.is_empty());}
  #[test]fn space_and_corruption(){assert!(!plan(&[],&[new()],0,false,false,false).blockers.is_empty());}
+ #[test]fn refuses_downgrade_and_unknown_update(){let mut i=new();i.version="0.9".into();assert!(!run(&[old(Lock::Unlocked)],&[i]).blockers.is_empty());i.version="main".into();assert!(!run(&[old(Lock::Unlocked)],&[i]).blockers.is_empty());}
  #[test]fn historical_locks(){let mut i=new();i.intent=Intent::AddHistorical;i.supersedes=None;assert!(run(&[],&[i]).steps[0].lock_new);}
  #[test]fn unknown_file_collision(){let e=Existing{filename:"example-2.zip".into(),id:None,version:None,sha256:None,lock:Lock::Unknown};let mut i=new();i.intent=Intent::AddPreferred;assert_eq!(run(&[e],&[i]).steps[0].action,"blocked");}
  #[test]fn unsafe_filename(){let mut i=new();i.filename="../escape.zip".into();assert_eq!(run(&[],&[i]).steps[0].action,"blocked");}
