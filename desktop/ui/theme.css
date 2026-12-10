@@ -205,7 +205,7 @@ html[data-theme=kia] .log-severity-error,html[data-theme=hyundai_dark] .log-seve
 .lock-action[data-lock-state="unlocked"] .lock-shackle,.lock-action[data-lock-state="unknown"] .lock-shackle{transform:translateY(-2px) rotate(-25deg)}
 .lock-action:not(:disabled)[data-lock-state="locked"]:hover .lock-shackle,.lock-action:not(:disabled)[data-lock-state="locked"]:focus-visible .lock-shackle{transform:translateY(-2px) rotate(-25deg)}
 .lock-action:not(:disabled)[data-lock-state="unlocked"]:hover .lock-shackle,.lock-action:not(:disabled)[data-lock-state="unlocked"]:focus-visible .lock-shackle{transform:none}
-.trash-lid{transform-box:fill-box;transform-origin:right bottom;transition:transform 200ms cubic-bezier(.22,1,.36,1)}
+.trash-lid{transform-box:fill-box;transform-origin:right bottom;transition:transform 320ms cubic-bezier(.22,1,.36,1)}
 .trash-action:not(:disabled):hover .trash-lid,.trash-action:not(:disabled):focus-visible .trash-lid{transform:translateY(-2px) rotate(25deg)}
 .package-action-icon:disabled{cursor:not-allowed;opacity:.45}
 @media(prefers-reduced-motion:reduce){.lock-shackle,.trash-lid{transition:none}}
@@ -217,8 +217,8 @@ html[data-theme=kia] .log-severity-error,html[data-theme=hyundai_dark] .log-seve
 .package-action-icon svg{position:relative;z-index:1;transition:color 200ms ease}
 .lock-action[data-lock-state="locked"]{color:var(--locked-ink)}
 .lock-action[data-lock-state="unlocked"],.lock-action[data-lock-state="unknown"]{color:var(--muted)}
-.trash-action:not(:disabled){color:var(--trash-ink);background:var(--panel)}
-.trash-action::before{content:"";position:absolute;inset:0;background:var(--trash-fill);clip-path:circle(0% at 50% 50%);transition:clip-path 280ms cubic-bezier(.22,1,.36,1);pointer-events:none;z-index:0}
+.trash-action:not(:disabled){color:var(--trash-ink);background:var(--panel);transition:color 320ms ease,border-color 320ms ease}
+.trash-action::before{content:"";position:absolute;inset:0;background:var(--trash-fill);clip-path:circle(0% at 50% 50%);transition:clip-path 400ms cubic-bezier(.22,1,.36,1);pointer-events:none;z-index:0}
 .trash-action:not(:disabled):is(:hover,:focus-visible){background:var(--panel);border-color:var(--trash-fill);color:white}
 .trash-action:not(:disabled):is(:hover,:focus-visible)::before{clip-path:circle(75% at 50% 50%)}
 .trash-action:disabled{color:var(--muted);background:var(--panel);border-color:var(--line);opacity:.4}
