@@ -481,3 +481,7 @@ Collections frontend checks passed at c0d1a8a. Package detail pages now retain u
 
 ## Test pass 5 launch policy (supersedes earlier opt-in instructions)
 Owner explicitly removed the experimental launch gate. Open SPARK.exe normally; no PowerShell or SPARK_EXPERIMENTAL_USB_WRITE required. Normal install prepares a durable transaction, reviews it and requires confirmation before execution. Lock/delete/recovery retain their explicit confirmation and backend safeguards. Read-only preview IPC remains available for deliberate preview use, not as the default install path. Optional transfer-delay test instrumentation is separate and retained. CI pending.
+
+
+## Test pass 5 build preparation
+Frontend and full Windows native validation passed at 2194348 after launch-gate removal. Added consolidated physical test guide and Windows portable build workflow trigger on deliberate workflow-file change on main (normal tag/manual triggers remain). Artifact includes SHA-256 sidecar, not publisher signing. No release or version tag created. Build result pending; physical tests and detailed visual refinement remain open.

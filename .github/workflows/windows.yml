@@ -1,6 +1,9 @@
-name: Windows foundation
+name: Windows portable test build
 on:
   push:
+    branches: ['main']
+    paths:
+      - '.github/workflows/windows.yml'
     tags:
       - 'v*'
       - '[0-9]*'
@@ -30,8 +33,16 @@ jobs:
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
       - name: Build portable executable
         run: cargo build --release --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Record portable build checksum
+        shell: pwsh
+        run: |
+          $exe = "desktop/src-tauri/target/release/SPARK.exe"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  SPARK.exe" | Set-Content -Encoding ascii "desktop/src-tauri/target/release/SPARK.exe.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: SPARK-windows-x64-preview
-          path: desktop/src-tauri/target/release/SPARK.exe
+          path: |
+            desktop/src-tauri/target/release/SPARK.exe
+            desktop/src-tauri/target/release/SPARK.exe.sha256
           if-no-files-found: error
