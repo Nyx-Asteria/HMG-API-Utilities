@@ -1295,13 +1295,21 @@
           "name": "HMG-API",
           "author": "Open-HMG",
           "description": "The essential modding framework for Hyundai, Kia and Genesis Gen5W head units.",
-          "longDescription": "**HMG-API is an open-source modding framework for Hyundai, Kia and Genesis Gen5W infotainment systems.**\n\nDeveloped and maintained by the Open-HMG community, HMG-API provides a unified platform for extending the capabilities of your vehicle's infotainment system.\n\n### Features\n\n- Integrated mod management, installation and updates.\n- Runtime hooks into factory infotainment software.\n- Shared APIs for vehicle information, controls and phone projection.\n- Individual mod settings and logging.\n- Custom launcher applications and configurable button actions.\n- Vehicle compatibility reporting.\n- Restoration of modifications when mods are removed.\n\n### Extensibility\n\nHMG-API provides the foundation for community-developed applications, including wireless phone projection, turn-by-turn navigation, cabin comfort automation, ambient lighting customization and interface personalization.\n\nAvailable functionality depends on your vehicle, firmware, installed mods and hook-map support.\n\n### Open-source development\n\nHMG-API is free, community-maintained software licensed under AGPL-3.0.\n\n[Official repository](https://github.com/Open-HMG/HMG-API) · [Documentation](https://github.com/Open-HMG/HMG-API/wiki) · [Support the developers](https://github.com/Open-HMG/HMG-API/wiki/Support)\n\n**Installation:** Framework installation and self-updates use distinct installer formats. SPARK currently catalogs this framework without ordinary mod distribution mappings. Use the official installation guide and publisher releases.",
+          "longDescription": "**HMG-API is an open-source modding framework for Hyundai, Kia and Genesis Gen5W infotainment systems.**\n\nDeveloped and maintained by the Open-HMG community, HMG-API provides a unified platform for extending the capabilities of your vehicle's infotainment system.\n\n### Features\n\n- Integrated mod management, installation and updates.\n- Runtime hooks into factory infotainment software.\n- Shared APIs for vehicle information, controls and phone projection.\n- Individual mod settings and logging.\n- Custom launcher applications and configurable button actions.\n- Vehicle compatibility reporting.\n- Restoration of modifications when mods are removed.\n\n### Extensibility\n\nHMG-API provides the foundation for community-developed applications, including wireless phone projection, turn-by-turn navigation, cabin comfort automation, ambient lighting customization and interface personalization.\n\nAvailable functionality depends on your vehicle, firmware, installed mods and hook-map support.\n\n### Open-source development\n\nHMG-API is free, community-maintained software licensed under AGPL-3.0.\n\n[Official repository](https://github.com/Open-HMG/HMG-API) · [Documentation](https://github.com/Open-HMG/HMG-API/wiki) · [Support the developers](https://github.com/Open-HMG/HMG-API/wiki/Support)\n\n**Installation:** SPARK targets published HMG-API framework update archives for existing installations. Initial USB, ADB and NEMESIS installers, SDKs and companion mods are excluded.",
           "icon": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/HMG-API/artwork/icon.png",
           "tile": "https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Repositories/Open-HMG/HMG-API/artwork/tile.png",
           "previews": []
         }
       ],
-      "distribution": []
+      "distribution": [
+        {
+          "assetPattern": "hmgapi-*-update.zip",
+          "format": "framework-update",
+          "packages": [
+            "hmgapi"
+          ]
+        }
+      ]
     },
     {
       "schemaVersion": 1,
