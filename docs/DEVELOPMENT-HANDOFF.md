@@ -469,3 +469,7 @@ Native and frontend validation passed at 1b1ba34. Added shared invalidation help
 
 ## Cross-page integration audit — USB and diagnostics
 Artwork refresh frontend regression passed at 5091919. Opening USB now explicitly renders cached inventory; log reads are deferred until Logs is visible, source refresh invalidates log artwork view via artwork epoch, read failures expose Retry, disconnect clears deletion and log selection. Legacy standalone files are counted separately from session groups; temporary 1.0 log artwork association recognizes hyphenated names and HMG-API, ambiguous sources retain fallback. Added frontend tests for mixed legacy/session count and artwork identity. Physical legacy export folder coverage remains unverified; manifest-driven diagnostics remains 1.1. Latest frontend CI pending.
+
+
+## Collections integration review
+Frontend checks passed at 97418a6. Collection installation now re-evaluates current saved membership on click, preserves explicit pins and reports missing sources/releases instead of silently substituting latest. Shared installer rejects disappeared explicit releases, including USB update selections. Destination reuse matches full volume identity including capacity. Fixed stale collection deletion index guard. Added tests executing actual collection membership/review functions, including independent membership and missing pinned release. CI pending; real UI persistence and end-to-end USB transfer remain physical test scope.

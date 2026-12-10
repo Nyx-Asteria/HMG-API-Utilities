@@ -232,10 +232,24 @@ async function addToCollection(members){
  await saveCollectionChange(groups=>{let group;if(identity){requireUniqueCollection(groups,identity.name);group={...identity,members:[]};groups.push(group);}else{group=groups.find(c=>c.name===choice.name);if(!group)throw Error("Collection no longer exists.");}appendCollectionMembers(group,members);});
 }
 function collectionMembers(group){return group.members.map(m=>{const s=sources.find(x=>x.key===m.repository&&x.enabled),p=s?.packages.find(x=>x.id===m.packageId);return {m,s,p};});}
+function collectionInstallReview(group){
+ const requests=[],issues=[];
+ if(!group.members.length)issues.push("Collection is empty.");
+ for(const {m,s,p} of collectionMembers(group)){
+  const name=p?.name||m.packageId;
+  if(!p){issues.push(name+": repository or package unavailable.");continue;}
+  if(["release_error","mapping_error"].includes(s.discovery?.status)){issues.push(name+": refresh or correct repository metadata.");continue;}
+  const history=packageReleaseHistory(s,p),tag=m.tag||preferredRelease(s,p)?.tag_name;
+  if(!tag||!history.some(r=>r.tag_name===tag)){issues.push(name+": "+(m.tag?"pinned release "+m.tag+" unavailable.":"no published release available."));continue;}
+  requests.push({repository:m.repository,packageId:m.packageId,tag:m.tag||null,explicit:!!m.tag});
+ }
+ return {requests,issues};
+}
 function collectionInstall(group,label="Install"){
  const button=el("button",label);button.className="primary-action";button.dataset.usbInstall="true";
- const resolved=collectionMembers(group),blocked=!resolved.length||resolved.some(({m,s,p})=>!p||["release_error","mapping_error"].includes(s.discovery?.status)||!packageReleaseHistory(s,p).length||!!m.tag&&!packageReleaseHistory(s,p).some(r=>r.tag_name===m.tag));
- button.dataset.installBlocked=String(blocked);button.onclick=e=>{e.stopPropagation();prepareInstall(group.members.map(m=>({...m,explicit:!!m.tag})));};
+ const review=collectionInstallReview(group),blocked=review.issues.length>0;
+ button.dataset.installBlocked=String(blocked);button.onclick=e=>{e.stopPropagation();const current=collectionState.collections.find(c=>c.name===group.name);if(!current||collectionBusy)return;const live=collectionInstallReview(current);if(live.issues.length){void installResult("Collection needs attention",live.issues.join("\n"));return;}prepareInstall(live.requests);};
+ if(blocked)button.title=review.issues.join("\n");
  const wrap=installTooltip(button);setInstallAvailability(button,blocked||collectionBusy||selectionBusy||sourceBusy);return wrap;
 }
 async function addCollectionMembers(group){
@@ -264,7 +278,7 @@ function drawCollections(){
  back.onclick=()=>{activeCollection=null;drawCollections();};
  edit.disabled=remove.disabled=add.disabled=collectionBusy;
  edit.onclick=async()=>{const identity=await collectionIdentity("Edit collection",group);if(identity&&await saveCollectionChange(gs=>{requireUniqueCollection(gs,identity.name,group.name);Object.assign(gs.find(c=>c.name===group.name),identity);})){activeCollection=identity.name;drawCollections();}};
- remove.onclick=async()=>{if(await confirmAction("Delete collection","Remove this collection only? Packages, repositories and USB files remain unchanged.","Delete")){if(await saveCollectionChange(gs=>gs.splice(gs.findIndex(c=>c.name===group.name),1))){activeCollection=null;drawCollections();}}};
+ remove.onclick=async()=>{if(await confirmAction("Delete collection","Remove this collection only? Packages, repositories and USB files remain unchanged.","Delete")){if(await saveCollectionChange(gs=>{const index=gs.findIndex(c=>c.name===group.name);if(index<0)throw Error("Collection no longer exists.");gs.splice(index,1);})){activeCollection=null;drawCollections();}}};
  add.onclick=()=>addCollectionMembers(group);head.append(back,add,edit,remove,collectionInstall(group,"Install collection"));
  const heading=el("div");heading.className="collection-heading";heading.append(el("h2",group.name),el("p",(group.author||"Local collection")+" · "+group.members.length+" package"+(group.members.length===1?"":"s")));root.append(heading);
  if(!group.members.length)root.append(el("p","No packages in this collection. Add packages to get started."));
@@ -758,7 +772,7 @@ async function prepareInstall(items,updateContext=null){
    const history=packageReleaseHistory(source,pkg);
    let tag=item.explicit?item.tag:preferredRelease(source,pkg)?.tag_name;
    if(!history.length)throw Error(pkg.name+": no published package release available.");
-   if(!history.some(r=>r.tag_name===tag))tag=null;
+   if(!history.some(r=>r.tag_name===tag)){if(item.explicit)throw Error(pkg.name+": selected release "+(tag||"(none)")+" is no longer available. Select another version explicitly.");tag=null;}
    rows.push({repository:source.key,packageId:pkg.id,name:pkg.name,tag,history,preferred:preferredRelease(source,pkg)?.tag_name});
    showInstallProgress("Resolving selected releases",rows.length,items.length);
   }
@@ -787,7 +801,8 @@ async function prepareInstall(items,updateContext=null){
   showInstallProgress("Checking USB destination");report("Checking USB destination…");
   const volumes=await invoke("list_usb_volumes");
   if(!volumes.length){hideInstallProgress();await installResult("Connect a USB drive","Connect a mounted exFAT USB drive and try again.");report("No eligible USB drive");return;}
-  let v=volumes.find(x=>x.id===(updateContext?.volume.id||usbDestination?.id)&&x.root===(updateContext?.volume.root||usbDestination?.root));
+  const requestedVolume=updateContext?.volume||usbDestination;
+  let v=volumes.find(x=>requestedVolume&&usbKey(x)===usbKey(requestedVolume));
   if(updateContext&&!v)throw Error("Original USB was disconnected; reconnect it before updating.");
   if(!v){v=await chooseModal("Choose USB destination","Select the drive for the selected packages.",volumes.map(x=>({label:(x.label||"USB")+" · "+x.root,value:x})));}
   if(!v){report("Installation canceled");return;}
