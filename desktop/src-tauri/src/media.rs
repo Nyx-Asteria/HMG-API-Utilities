@@ -113,6 +113,45 @@ fn scan(root:&Path)->Result<(Vec<Entry>,Vec<String>),String>{
  }
  rows.sort_by(|a,b|a.filename.cmp(&b.filename));Ok((rows,warnings))
 }
+#[derive(Debug,Serialize)]
+pub struct UsbTreeEntry{path:String,directory:bool,bytes:u64,modified:Option<u64>}
+#[derive(Debug,Serialize)]
+pub struct UsbTree{volume:Volume,entries:Vec<UsbTreeEntry>,limited:bool,fingerprint:String}
+fn tree_snapshot(root:&Path)->Result<(Vec<UsbTreeEntry>,bool,String),String>{
+ use sha2::{Digest,Sha256};
+ let mut pending=vec![(root.to_path_buf(),String::new(),0usize)];
+ let mut entries=Vec::new();let mut limited=false;
+ while let Some((dir,prefix,depth))=pending.pop(){
+  if depth>24{limited=true;continue}
+  for item in fs::read_dir(&dir).map_err(|e|e.to_string())?{
+   if entries.len()>=8192{limited=true;break}
+   let item=item.map_err(|e|e.to_string())?;
+   let kind=item.file_type().map_err(|e|e.to_string())?;
+   if kind.is_symlink()||(!kind.is_dir()&&!kind.is_file()){continue}
+   let name=item.file_name().to_string_lossy().into_owned();
+   if name.contains('/')||name.contains('\\')||name.chars().any(char::is_control){continue}
+   let path=if prefix.is_empty(){name}else{format!("{prefix}/{name}")};
+   let meta=item.metadata().map_err(|e|e.to_string())?;
+   let modified=meta.modified().ok().and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis().min(u64::MAX as u128) as u64);
+   entries.push(UsbTreeEntry{path:path.clone(),directory:kind.is_dir(),bytes:if kind.is_dir(){0}else{meta.len()},modified});
+   if kind.is_dir(){pending.push((item.path(),path,depth+1));}
+  }
+  if entries.len()>=8192{limited=true;break}
+ }
+ entries.sort_by(|a,b|a.path.cmp(&b.path));
+ let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&(&entries,limited)).map_err(|e|e.to_string())?));
+ Ok((entries,limited,fingerprint))
+}
+#[tauri::command]
+pub async fn inspect_usb_tree(id:String,root:String)->Result<UsbTree,String>{
+ tauri::async_runtime::spawn_blocking(move||{
+  let volume=select_volume(&id,&root)?;
+  let (entries,limited,fingerprint)=tree_snapshot(Path::new(&volume.root))?;
+  let current=select_volume(&id,&root)?;
+  if !same_volume(&volume,&current){return Err("Volume changed during directory scan".into())}
+  Ok(UsbTree{volume:current,entries,limited,fingerprint})
+ }).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 pub async fn list_usb_volumes()->Result<Vec<Volume>,String>{
  tauri::async_runtime::spawn_blocking(discover).await.map_err(|e|e.to_string())?
@@ -135,6 +174,7 @@ mod tests{
  use super::*;
  #[test]fn volume_identity(){let a=Volume{id:"a".into(),root:"/mnt/usb".into(),label:"USB".into(),filesystem:"exFAT".into(),capacity:100,free:50};let mut b=a.clone();b.free=20;assert!(same_volume(&a,&b));b.id="b".into();assert!(!same_volume(&a,&b));}
  #[test]fn snapshot_detects_change(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();let (a,w)=scan(d.path()).unwrap();let m=usb_inventory::read(d.path());let old=destination_snapshot(&a,&w,&m).unwrap();fs::write(p.join("unrelated.txt"),b"x").unwrap();let (b,w)=scan(d.path()).unwrap();assert_ne!(old,destination_snapshot(&b,&w,&m).unwrap());}
+ #[test]fn tree_detects_external_changes(){let d=tempfile::tempdir().unwrap();let (_,_,a)=tree_snapshot(d.path()).unwrap();fs::create_dir(d.path().join("NCPU_logs")).unwrap();fs::write(d.path().join("NCPU_logs/session.txt"),b"log").unwrap();let (rows,limited,b)=tree_snapshot(d.path()).unwrap();assert!(!limited);assert_ne!(a,b);assert!(rows.iter().any(|r|r.path=="NCPU_logs/session.txt"&&!r.directory&&r.bytes==3));}
  #[test]fn missing_dirs_not_created(){let d=tempfile::tempdir().unwrap();assert!(scan(d.path()).unwrap().0.is_empty());assert!(!d.path().join("HMGAPI").exists());}
  #[test]fn unknown_preserved(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();fs::write(p.join("keep.txt"),b"hello").unwrap();let (r,_)=scan(d.path()).unwrap();assert_eq!(r.len(),1);assert!(r[0].package.is_none());assert_eq!(fs::read(p.join("keep.txt")).unwrap(),b"hello");}
  #[cfg(target_os="linux")]

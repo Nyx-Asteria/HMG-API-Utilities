@@ -34,7 +34,7 @@ function navigate(page){
   for(const s of main.children)s.hidden=s.id!==page;
   main.scrollTop=pageScroll.get(page)||0;
   updatePageChrome();animatePage(basePage());
-  if(page==="usb"&&!usbBusy&&!selectionBusy)refreshUSB();
+  if(page==="usb"&&!usbDiscovered&&!usbBusy&&!selectionBusy)refreshUSB();
 }
 function pushPage(node){
   const origin=visiblePage();
@@ -701,7 +701,7 @@ async function prepareInstall(items){
   await installResult("Installation preparation complete",requests.length+" package"+(requests.length===1?"":"s")+" reviewed for "+(v.label||v.root)+". "+(plan.staged?.length?plan.staged.length+" package ZIPs verified in temporary local storage. ":"")+(plan.prepared?.local_rehearsal_verified?"Local installation rehearsal passed. ":"")+"No packages were copied to USB.",technical);
   report("Preparation complete · No USB files written");
  }catch(e){hideInstallProgress();report(writeStarted?"Installation needs review":"Installation blocked");await installResult("Installation could not continue",String(e)+(writeStarted?" USB contents may have changed. Preserve transaction files for recovery.":" No USB files were written."));}
- finally{hideInstallProgress();selectionBusy=false;drawSources();usbControls();if(activePage==="usb")await refreshUSB();}
+ finally{hideInstallProgress();selectionBusy=false;drawSources();usbControls();await refreshUSB();}
 }
 
 async function syncLibrary(){for(const s of sources){try{await invoke("sync_repository_manifest",{repository:s.key});}catch(e){artworkErrors.set(s.key+"\nLibrary\nManifest","Library write failed: "+String(e));}}}
@@ -769,6 +769,9 @@ function effectiveRelations(s,p,key){
 
 let usbVolumes=[],usbBusy=false,usbDiscovered=false;
 let usbDestination=null;
+const usbCache=new Map();
+let usbPolling=false;
+const usbKey=v=>JSON.stringify([v.id,v.root]);
 function selectedUSB(){
  const value=$("usb-volume").value;
  return value===""?null:usbVolumes[Number(value)]||null;
@@ -811,32 +814,59 @@ function renderUSBInventory(result){
   if(r.warning)card.append(el("p","⚠ "+r.warning));out.append(card);
  }
 }
-async function scanSelectedUSB(){
- const v=selectedUSB();$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(v);
- if(!v){usbDestination=null;$("usb-status").textContent="No eligible mounted exFAT USB volumes.";return;}
+function showCachedUSB(v){
+ if(!v){usbDestination=null;$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);$("usb-status").textContent="No eligible mounted exFAT USB volumes.";return;}
  usbDestination={id:v.id,root:v.root};
- $("usb-status").textContent="Inspecting HMGAPI/updates…";
- try{const result=await invoke("inspect_usb_volume",{id:v.id,root:v.root});renderUSBInventory(result);await renderUSBRecovery(v);}
- catch(e){$("usb-status").textContent="Scan failed: "+String(e);capacity(null);usbDestination=null;}
+ const cache=usbCache.get(usbKey(v));
+ capacity(v);
+ if(cache?.inventory){renderUSBInventory(cache.inventory);renderCachedRecovery(v,cache.recovery||[],cache.enabled,cache.recoveryError);}
+ else{$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;$("usb-status").textContent="Reading USB packages…";}
 }
-async function refreshUSB(){
+async function cacheUSB(v,force=false){
+ const key=usbKey(v),old=usbCache.get(key);
+ const tree=await invoke("inspect_usb_tree",{id:v.id,root:v.root});
+ // Metadata fingerprint is only a UI cache hint, never write authorization.
+ if(!force&&old?.inventory&&old.tree.fingerprint===tree.fingerprint&&old.inventory.volume.free===v.free&&!tree.limited&&!old.recoveryError){old.tree=tree;return false;}
+ const inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
+ const enabled=await invoke("usb_install_enabled");let recovery=[],recoveryError=null;
+ try{recovery=await invoke("list_usb_recovery",{id:v.id,root:v.root});}catch(e){recoveryError=String(e);}
+ usbCache.set(key,{tree,inventory,recovery,enabled,recoveryError});
+ return true;
+}
+async function refreshUSB(force=true){
  if(usbBusy||selectionBusy)return;usbBusy=true;usbControls();
- const previous=usbDestination;const out=$("usb-inventory");out.replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);
- $("usb-status").textContent="Discovering mounted exFAT USB drives…";
+ const previous=usbDestination;
  try{
-  usbVolumes=await invoke("list_usb_volumes");usbDiscovered=true;
-  const select=$("usb-volume");select.replaceChildren(...usbVolumes.map((v,i)=>{const o=el("option",(v.label||"USB")+" · "+v.root);o.value=String(i);return o;}));
-  if(usbVolumes.length){
-   const match=usbVolumes.findIndex(v=>v.id===previous?.id&&v.root===previous?.root);
-   select.value=String(match>=0?match:0);
+  const next=await invoke("list_usb_volumes");usbDiscovered=true;
+  const changed=JSON.stringify(next.map(v=>[v.id,v.root,v.label,v.capacity]))!==JSON.stringify(usbVolumes.map(v=>[v.id,v.root,v.label,v.capacity]));
+  const live=new Set(next.map(usbKey));for(const key of usbCache.keys())if(!live.has(key))usbCache.delete(key);
+  usbVolumes=next;
+  const select=$("usb-volume");const match=usbVolumes.findIndex(v=>v.id===previous?.id&&v.root===previous?.root);
+  if(changed||select.options.length!==next.length){select.replaceChildren(...next.map((v,i)=>{const o=el("option",(v.label||"USB")+" · "+v.root);o.value=String(i);return o;}));}
+  if(next.length)select.value=String(match>=0?match:0);
+  const v=selectedUSB();
+  if(!v){showCachedUSB(null);return;}
+  const switched=v.id!==previous?.id||v.root!==previous?.root;
+  if(force||changed||switched||!usbCache.has(usbKey(v)))showCachedUSB(v);
+  for(const volume of [v,...next.filter(x=>usbKey(x)!==usbKey(v))]){
+   try{
+    const updated=await cacheUSB(volume,force);
+    if(usbKey(volume)===usbKey(v)&&(updated||force||changed||switched))showCachedUSB(volume);
+   }catch(e){
+    usbCache.delete(usbKey(volume));
+    if(usbKey(volume)===usbKey(v)){showCachedUSB(volume);$("usb-status").textContent="USB scan failed: "+String(e);}
+   }
   }
-  await scanSelectedUSB();
- }catch(e){usbVolumes=[];usbDestination=null;$("usb-volume").replaceChildren();$("usb-status").textContent="Drive discovery failed: "+String(e);capacity(null);}
+ }catch(e){usbVolumes=[];usbDestination=null;usbCache.clear();$("usb-volume").replaceChildren();showCachedUSB(null);$("usb-status").textContent="Drive discovery failed: "+String(e);}
  finally{usbBusy=false;usbControls();}
 }
-$("usb-refresh").onclick=refreshUSB;
-$("usb-volume").onchange=async()=>{if(usbBusy||selectionBusy)return;usbBusy=true;usbControls();try{await scanSelectedUSB();}finally{usbBusy=false;usbControls();}};
+$("usb-refresh").onclick=()=>refreshUSB(true);
+$("usb-volume").onchange=()=>{if(usbBusy||selectionBusy)return;const v=selectedUSB();showCachedUSB(v);if(v&&!usbCache.has(usbKey(v)))refreshUSB(true);};
 usbControls();
+async function pollUSB(){if(usbPolling||usbBusy||selectionBusy)return;usbPolling=true;try{await refreshUSB(false);}finally{usbPolling=false;}}
+void pollUSB();
+setInterval(pollUSB,15000);
+window.addEventListener("focus",pollUSB);
 
 async function previewUSB(requests){
  const d=makeDialog("Preview USB transfer"),status=el("p","Discovering USB drives…"),select=el("select"),run=el("button","Plan transfer"),out=el("div"),close=el("button","Close");run.disabled=true;close.onclick=()=>d.close();d.append(status,select,run,out,close);d.showModal();
@@ -879,13 +909,12 @@ async function runUsbInstall(volume,recoveryId){
 }
 
 
-async function renderUSBRecovery(v){
+function renderCachedRecovery(v,rows,enabled,recoveryError){
  const panel=$("usb-recovery");panel.replaceChildren();panel.hidden=true;
  const note=$("usb-mode-note");
  try{
-  const enabled=await invoke("usb_install_enabled");
   note.textContent=enabled?"Experimental USB writing enabled. Only confirmed transactions are written.":"Read-only preview. USB writes are disabled.";
-  const rows=await invoke("list_usb_recovery",{id:v.id,root:v.root});
+  if(recoveryError)throw Error(recoveryError);
   if(!rows.length)return;
   panel.hidden=false;panel.append(el("h2","Installation recovery"));
   for(const r of rows){
