@@ -106,7 +106,7 @@ mod tests{
  #[test]fn same_version_different_hash(){let mut i=new();i.version="1".into();assert_eq!(run(&[old(Lock::Unlocked)],&[i]).steps[0].action,"blocked");}
  #[test]fn no_coexistence(){assert!(!plan(&[old(Lock::Unlocked)],&[new()],10_000_000,true,true,false).blockers.is_empty());}
  #[test]fn space_and_corruption(){assert!(!plan(&[],&[new()],0,false,false,false).blockers.is_empty());}
- #[test]fn refuses_downgrade_and_unknown_update(){let mut i=new();i.version="0.9".into();assert!(!run(&[old(Lock::Unlocked)],&[i]).blockers.is_empty());i.version="main".into();assert!(!run(&[old(Lock::Unlocked)],&[i]).blockers.is_empty());}
+ #[test]fn refuses_downgrade_and_unknown_update(){let mut i=new();i.version="0.9".into();assert!(!run(&[old(Lock::Unlocked)],std::slice::from_ref(&i)).blockers.is_empty());i.version="main".into();assert!(!run(&[old(Lock::Unlocked)],&[i]).blockers.is_empty());}
  #[test]fn historical_locks(){let mut i=new();i.intent=Intent::AddHistorical;i.supersedes=None;assert!(run(&[],&[i]).steps[0].lock_new);}
  #[test]fn unknown_file_collision(){let e=Existing{filename:"example-2.zip".into(),id:None,version:None,sha256:None,lock:Lock::Unknown};let mut i=new();i.intent=Intent::AddPreferred;assert_eq!(run(&[e],&[i]).steps[0].action,"blocked");}
  #[test]fn unsafe_filename(){let mut i=new();i.filename="../escape.zip".into();assert_eq!(run(&[],&[i]).steps[0].action,"blocked");}

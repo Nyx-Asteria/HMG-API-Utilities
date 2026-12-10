@@ -197,3 +197,15 @@ html[data-theme=kia] .log-severity-error,html[data-theme=hyundai_dark] .log-seve
 
 /* Embedded diagnostic library and session viewer */
 .log-library-row{display:grid;grid-template-columns:150px minmax(0,1fr) auto;align-items:center;gap:18px;width:100%;text-align:left;margin:8px 0;padding:12px}.log-library-row p{margin:4px 0;opacity:.75}.log-library-row .artwork{width:150px;height:50px}.log-page-layout{display:grid;grid-template-columns:190px minmax(0,1fr);gap:16px;align-items:start}.log-session-list{display:flex;flex-direction:column;gap:6px;max-height:460px;overflow:auto}.log-session-list button{text-align:left;overflow-wrap:anywhere}.log-page-view{min-width:0}.embedded-log-viewer pre{height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;border:1px solid var(--border,#777);border-radius:6px;font-family:monospace;font-size:13px;line-height:1.5}.embedded-log-viewer p{overflow-wrap:anywhere}.log-page-view .actions{flex-wrap:wrap}
+
+/* Compact native package actions. Actual lock state changes only after IPC succeeds. */
+.package-action-icon{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;min-width:38px;padding:6px;flex-shrink:0}
+.package-action-icon svg{width:24px;height:24px;overflow:visible}
+.lock-shackle{transform-box:fill-box;transform-origin:left bottom;transition:transform 220ms cubic-bezier(.22,1,.36,1)}
+.lock-action[data-lock-state="unlocked"] .lock-shackle,.lock-action[data-lock-state="unknown"] .lock-shackle{transform:translateY(-2px) rotate(-25deg)}
+.lock-action:not(:disabled)[data-lock-state="locked"]:hover .lock-shackle,.lock-action:not(:disabled)[data-lock-state="locked"]:focus-visible .lock-shackle{transform:translateY(-2px) rotate(-25deg)}
+.lock-action:not(:disabled)[data-lock-state="unlocked"]:hover .lock-shackle,.lock-action:not(:disabled)[data-lock-state="unlocked"]:focus-visible .lock-shackle{transform:none}
+.trash-lid{transform-box:fill-box;transform-origin:right bottom;transition:transform 200ms cubic-bezier(.22,1,.36,1)}
+.trash-action:not(:disabled):hover .trash-lid,.trash-action:not(:disabled):focus-visible .trash-lid{transform:translateY(-2px) rotate(25deg)}
+.package-action-icon:disabled{cursor:not-allowed;opacity:.45}
+@media(prefers-reduced-motion:reduce){.lock-shackle,.trash-lid{transition:none}}

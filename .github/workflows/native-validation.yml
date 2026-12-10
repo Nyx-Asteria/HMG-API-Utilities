@@ -4,6 +4,9 @@ on:
     branches: ['main']
     paths:
       - '.github/workflows/native-validation.yml'
+      - 'desktop/src-tauri/src/**'
+      - 'desktop/src-tauri/Cargo.toml'
+      - 'desktop/src-tauri/Cargo.lock'
   workflow_dispatch:
 permissions:
   contents: read
