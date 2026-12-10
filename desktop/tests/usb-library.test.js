@@ -25,3 +25,5 @@ assert.equal(U.updateCandidate({version:"2.0.0",sha256:"a"},{tag_name:"main"},co
 assert.equal(U.updateCandidate({version:"2.0.0",sha256:"a"},{tag_name:"v3.0.0",sha256:"a"},compare).state,"current");
 assert.equal(U.updateCandidate({version:"2.0.0",sha256:"a"},{tag_name:"v2.0.0",sha256:"b"},compare).state,"review");
 const updates=U.updateGroups([{repository:"a/b",packageId:"x",update:{state:"available",tag:"v2"}},{repository:"a/b",packageId:"x",update:{state:"available",tag:"v2"}}]);assert.equal(updates.length,1);assert.equal(updates[0].rows.length,2);
+
+const deletionRows=[{filename:"one.zip",package:{sha256:"a"},association:{lock_state:"unlocked"}},{filename:"two.zip",package:{sha256:"b"},association:{lock_state:"locked"}},{filename:"three.zip",package:{sha256:"c"},association:{lock_state:"unknown"}}];const deletionSelection=new Set(deletionRows.map(U.deleteKey));assert.deepEqual(U.reconcileDeletion(deletionRows,deletionSelection).map(r=>r.filename),["one.zip"]);assert.equal(U.reconcileDeletion([{...deletionRows[0],package:{sha256:"changed"}}],deletionSelection).length,0);

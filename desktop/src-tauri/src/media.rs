@@ -291,10 +291,20 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
 }
 // Move only the exact unlocked ZIP to a non-installable staging name.
 // Keep original bytes until the updated inventory is verified.
+#[derive(Clone,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteTarget{filename:String,sha256:String}
 #[tauri::command]
 pub async fn delete_usb_package(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,filename:String,sha256:String,confirmed:bool)->Result<(),String>{
+ delete_packages(recovery.inner().clone(),session.inner().clone(),id,root,vec![DeleteTarget{filename,sha256}],confirmed).await
+}
+#[tauri::command]
+pub async fn delete_usb_packages(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,targets:Vec<DeleteTarget>,confirmed:bool)->Result<(),String>{
+ delete_packages(recovery.inner().clone(),session.inner().clone(),id,root,targets,confirmed).await
+}
+async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecovery>,session:std::sync::Arc<InstallSession>,id:String,root:String,targets:Vec<DeleteTarget>,confirmed:bool)->Result<(),String>{
  if !usb_execution_enabled()||!confirmed{return Err("Explicit USB write confirmation required".into())}
- let recovery=recovery.inner().clone();let session=session.inner().clone();
+ if targets.is_empty()||targets.len()>crate::limits::PACKAGES{return Err("Select between 1 and 256 packages".into())}
  tauri::async_runtime::spawn_blocking(move||{
   let v=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&v.root))?;
   let state=session.0.lock().map_err(|_|"Installation session unavailable")?;
@@ -303,22 +313,36 @@ pub async fn delete_usb_package(recovery:tauri::State<'_,std::sync::Arc<crate::r
    require_editable_usb(&recovery,&d)?;
    let prior=usb_inventory::read_exact(d.root().path())?.ok_or("Package lock state is unknown; explicitly unlock before deletion")?;
    let (rows,warnings)=scan(d.root().path())?;
-   if warnings.iter().any(|w|w.contains("limited")){return Err("Incomplete inventory".into())}
-   let row=rows.iter().find(|r|r.filename==filename&&r.package.as_ref().is_some_and(|p|p.sha256==sha256)).ok_or("Package changed or not recognized")?;
-   let c=row.package.as_ref().unwrap();let updates=d.updates().ok_or("Missing updates directory")?;
-   let next=usb_inventory::remove_unlocked(&prior,&filename,c)?;
+   if warnings.iter().any(|w|w.contains("limited"))||rows.iter().any(|r|r.warning.as_deref().is_some_and(|w|w.contains("budget")||w.contains("changed"))){return Err("Incomplete inventory".into())}
+   let updates=d.updates().ok_or("Missing updates directory")?;
+   let mut next=prior.clone();let mut reviewed=Vec::new();let mut names=std::collections::HashSet::new();
+   // Validate the ENTIRE selection before moving any archive.
+   for target in &targets{
+    if !names.insert(target.filename.to_ascii_lowercase()){return Err("Duplicate deletion target".into())}
+    let row=rows.iter().find(|r|r.filename==target.filename&&r.package.as_ref().is_some_and(|p|p.sha256==target.sha256)).ok_or("Package changed or not recognized")?;
+    let c=row.package.as_ref().unwrap();
+    next=usb_inventory::remove_unlocked(&next,&row.filename,c)?;
+    crate::publication::relative_verify(updates,&row.filename,&c.sha256,row.bytes)?;
+    reviewed.push(crate::transaction_journal::FileIntent{filename:row.filename.clone(),sha256:c.sha256.clone(),bytes:row.bytes,package_id:c.id.clone(),version:c.version.clone(),locked:false});
+   }
    if !same_volume(&v,&select_volume(&id,&root)?){return Err("USB changed before deletion".into())}
-   let stage=create_edit_stage(&d,&format!("delete:{}:{}:{}",v.id,filename,sha256))?;
-   let intent=serde_json::to_vec(&serde_json::json!({"operation":"delete","volume":v.id,"filename":filename,"sha256":sha256,"bytes":row.bytes,"previous":edit_digest(&prior),"next":edit_digest(&next)})).map_err(|e|e.to_string())?;
+   if usb_inventory::read_exact(d.root().path())?.as_deref()!=Some(prior.as_slice()){return Err("Inventory changed before deletion".into())}
+   let stage=create_edit_stage(&d,&format!("delete:{}:{}",v.id,edit_digest(&next)))?;
+   let intent=serde_json::to_vec(&serde_json::json!({"operation":"delete-batch","volume":v.id,"targets":reviewed,"previous":edit_digest(&prior),"next":edit_digest(&next)})).map_err(|e|e.to_string())?;
    let mut guard=||{d.check()?;stage.check()};
    crate::publication::relative_create(&stage,"edit.json",&intent,&edit_digest(&intent),&mut guard)?;
    crate::publication::relative_create(&stage,"inventory.original",&prior,&edit_digest(&prior),&mut guard)?;
-   crate::publication::relative_publish(updates,&filename,&stage,"retired.package",&sha256,row.bytes,&mut guard)?;
-   let mut inventory_guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(&stage,"retired.package",&sha256,row.bytes)};
+   crate::publication::relative_create(&stage,"inventory.proposed",&next,&edit_digest(&next),&mut guard)?;
+   for (i,e) in reviewed.iter().enumerate(){
+    crate::publication::relative_publish(updates,&e.filename,&stage,&format!("retired-{i:03}.package"),&e.sha256,e.bytes,&mut guard)?;
+   }
+   let mut inventory_guard=||{d.check()?;stage.check()?;for (i,e) in reviewed.iter().enumerate(){crate::publication::relative_verify(&stage,&format!("retired-{i:03}.package"),&e.sha256,e.bytes)?;}Ok(())};
    commit_edit_inventory(&d,&stage,Some(&prior),&next,&mut inventory_guard)?;
    complete_edit(&stage,&mut inventory_guard)?;
-   if let Err(e)=crate::publication::relative_remove_verified(&stage,"retired.package",&sha256,row.bytes,&mut ||{d.check()?;stage.check()?;crate::publication::relative_verify(d.root(),usb_inventory::FILENAME,&edit_digest(&next),next.len() as u64)}){
-    eprintln!("[Warning] Deleted package receipt retained: {e}");
+   for (i,e) in reviewed.iter().enumerate(){
+    if let Err(err)=crate::publication::relative_remove_verified(&stage,&format!("retired-{i:03}.package"),&e.sha256,e.bytes,&mut ||{d.check()?;stage.check()?;crate::publication::relative_verify(d.root(),usb_inventory::FILENAME,&edit_digest(&next),next.len() as u64)}){
+     eprintln!("[Warning] Deleted package receipt retained: {err}");
+    }
    }
    Ok(())
   })

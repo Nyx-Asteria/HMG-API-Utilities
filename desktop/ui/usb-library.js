@@ -51,6 +51,9 @@
   }
   return [...groups.values()].filter(g=>g.rows.every(r=>r.update.tag===g.tag));
  }
- const api={matchPackage,logCategory,internal,groupLogs,labels,visibleCategories,severity,updateCandidate,updateGroups};
+ function deleteKey(row){return JSON.stringify([row.filename,row.package?.sha256]);}
+ function deletable(row){return !!row.package&&row.association?.lock_state==="unlocked";}
+ function reconcileDeletion(rows,selected){return rows.filter(r=>deletable(r)&&selected.has(deleteKey(r)));}
+ const api={matchPackage,logCategory,internal,groupLogs,labels,visibleCategories,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

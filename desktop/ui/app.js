@@ -899,9 +899,21 @@ function runUSBUpdates(result,groups){
  const targets=groups.flatMap(g=>g.rows.map(x=>({repository:g.repository,packageId:g.packageId,filename:x.r.filename,sha256:x.r.package.sha256})));
  return prepareInstall(items,{volume:result.volume,targets});
 }
+let usbDeleteVolume=null;const usbDeleteSelection=new Set();
+async function deleteUSBSelection(result,rows){
+ if(!rows.length||usbBusy||selectionBusy)return;
+ const names=rows.map(r=>r.package.name+" "+r.package.version).join("\n");
+ if(!await confirmAction(rows.length===1?"Delete package":"Delete selected packages","Remove from "+(result.volume.label||result.volume.root)+":\n"+names+"\nLocked and unrelated files will remain unchanged.","Delete"))return;
+ if(usbBusy||selectionBusy||usbKey(selectedUSB()||{})!==usbKey(result.volume))return;
+ selectionBusy=true;usbControls();
+ try{await invoke("delete_usb_packages",{id:result.volume.id,root:result.volume.root,targets:rows.map(r=>({filename:r.filename,sha256:r.package.sha256})),confirmed:true});usbDeleteSelection.clear();$("status").textContent=rows.length+" package"+(rows.length===1?"":"s")+" deleted";}
+ catch(e){await installResult("Deletion needs review",String(e));}finally{selectionBusy=false;await refreshUSB();}
+}
 function renderUSBInventory(result){
  const out=$("usb-inventory");out.replaceChildren();
  const updateRows=usbUpdateRows(result),rows=updateRows.map(x=>x.r);
+ const volumeKey=usbKey(result.volume);if(usbDeleteVolume!==volumeKey){usbDeleteSelection.clear();usbDeleteVolume=volumeKey;}
+ const eligible=rows.filter(SparkUsbLibrary.deletable),validKeys=new Set(eligible.map(SparkUsbLibrary.deleteKey));for(const key of usbDeleteSelection)if(!validKeys.has(key))usbDeleteSelection.delete(key);
  $("usb-status").textContent=rows.length+" package"+(rows.length===1?"":"s")+" on USB";
  capacity(result.volume);
  if(!rows.length){const empty=el("div");empty.className="usb-empty";const plus=el("button","+");plus.className="usb-add";plus.type="button";plus.setAttribute("aria-label","Add packages");plus.onclick=()=>{leaveUSB("hub");hubTab(false);};empty.append(plus,el("h2","No packages found"),el("p","Add packages from Package Hub"));out.append(empty);}
@@ -911,6 +923,13 @@ function renderUSBInventory(result){
   const all=el("button","Update All");all.dataset.usbMutation="true";all.dataset.blocked=String(!groups.length||result.metadata.status==="invalid");all.disabled=sourceBusy||selectionBusy||usbBusy||all.dataset.blocked==="true"||!usbCache.get(usbKey(result.volume))?.enabled;all.onclick=()=>runUSBUpdates(result,groups);
   actions.append(check,all,el("span",groups.length?groups.length+" package"+(groups.length===1?"":"s")+" with updates available":"No confirmed newer preferred releases"));
   out.append(actions);
+  const deletionActions=el("div");deletionActions.className="actions";
+  const selectAll=el("button","Select unlocked"),clear=el("button","Clear selection"),delSelected=el("button","Delete "+usbDeleteSelection.size+" selected");
+  selectAll.disabled=!eligible.length||selectionBusy||usbBusy;selectAll.onclick=()=>{for(const row of eligible)usbDeleteSelection.add(SparkUsbLibrary.deleteKey(row));renderUSBInventory(result);};
+  clear.disabled=!usbDeleteSelection.size||selectionBusy;clear.onclick=()=>{usbDeleteSelection.clear();renderUSBInventory(result);};
+  delSelected.dataset.usbMutation="true";delSelected.dataset.blocked=String(!usbDeleteSelection.size||result.metadata.status==="invalid");delSelected.disabled=usbBusy||selectionBusy||delSelected.dataset.blocked==="true"||!usbCache.get(volumeKey)?.enabled;
+  delSelected.onclick=()=>deleteUSBSelection(result,SparkUsbLibrary.reconcileDeletion(rows,usbDeleteSelection));
+  deletionActions.append(selectAll,clear,delSelected);out.append(deletionActions);
  }
  for(const {r,match,update} of updateRows){
   const c=r.package;
@@ -925,14 +944,11 @@ function renderUSBInventory(result){
    catch(e){await installResult("Lock change could not complete",String(e));}finally{selectionBusy=false;await refreshUSB();}
   };
   const del=el("button","Delete");del.dataset.usbMutation="true";del.dataset.blocked=String(lockState!=="unlocked"||result.metadata.status==="invalid");del.disabled=usbBusy||selectionBusy||del.dataset.blocked==="true"||!usbCache.get(usbKey(result.volume))?.enabled;del.title=locked?"Unlock before deleting":lockState==="unknown"?"Set the package lock state before deleting":"Delete package from USB";
-  del.onclick=async()=>{if(!await confirmAction("Delete package","Delete "+c.name+" "+c.version+" from this USB? Other packages and files will remain unchanged.","Delete"))return;
-   if(usbBusy||selectionBusy)return;selectionBusy=true;usbControls();
-   try{await invoke("delete_usb_package",{id:result.volume.id,root:result.volume.root,filename:r.filename,sha256:c.sha256,confirmed:true});$("status").textContent="Package deleted";}
-   catch(e){await installResult("Deletion needs review",String(e));}finally{selectionBusy=false;await refreshUSB();}
-  };
+  del.onclick=()=>deleteUSBSelection(result,[r]);
   if(update.state==="available"){const note=el("p","Update available · "+update.version+(update.verified?"":" · Archive not yet inspected"));note.className="package-version";info.append(note);const up=el("button","Update");up.dataset.usbMutation="true";up.dataset.blocked=String(result.metadata.status==="invalid");up.disabled=sourceBusy||selectionBusy||usbBusy||up.dataset.blocked==="true"||!usbCache.get(usbKey(result.volume))?.enabled;up.onclick=()=>runUSBUpdates(result,groups.filter(g=>g.repository===match.s.key&&g.packageId===match.p.id));card.append(up);}
   else if(update.state==="review"){info.append(el("p","Preferred release needs manual version review"));}
-  card.append(el("span",locked?"Locked":lockState==="unknown"?"Lock not set":"Unlocked"),lock,del);
+  const pick=el("input");pick.type="checkbox";pick.checked=usbDeleteSelection.has(SparkUsbLibrary.deleteKey(r));pick.disabled=!SparkUsbLibrary.deletable(r)||selectionBusy||usbBusy||result.metadata.status==="invalid";pick.setAttribute("aria-label","Select "+c.name+" "+c.version+" for deletion");pick.onchange=()=>{const key=SparkUsbLibrary.deleteKey(r);if(pick.checked)usbDeleteSelection.add(key);else usbDeleteSelection.delete(key);renderUSBInventory(result);};
+  card.append(el("span",locked?"Locked":lockState==="unknown"?"Lock not set":"Unlocked"),lock,del,pick);
   out.append(card);
  }
  if(result.metadata.status==="invalid"){out.append(el("p","USB inventory needs review. Existing files are preserved."));}
