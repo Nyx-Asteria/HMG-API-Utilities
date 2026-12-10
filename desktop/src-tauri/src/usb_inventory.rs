@@ -62,6 +62,17 @@ pub(crate) fn remove_unlocked(prior:&[u8],filename:&str,c:&crate::archive::Candi
  if b.locked{return Err("Package is locked; unlock before deletion".into())}
  m.builds.remove(index);validate(&m)?;serde_json::to_vec_pretty(&m).map_err(|e|e.to_string())
 }
+pub(crate) fn retirement_inventory(r:&crate::transaction_journal::IntentRecord,p:&crate::transaction_journal::InventoryPayload)->Result<Vec<u8>,String>{
+ validate_transaction_inventory(r,p)?;
+ let mut m=parse(&p.next)?;
+ for target in &r.retirements{
+  let index=m.builds.iter().position(|b|b.filename==target.filename&&b.id==target.package_id&&b.version==target.version&&b.sha256==target.sha256&&!b.locked).ok_or("Retirement metadata changed")?;
+  m.builds.remove(index);
+ }
+ validate(&m)?;let bytes=serde_json::to_vec_pretty(&m).map_err(|e|e.to_string())?;
+ if bytes.len() as u64>MAX_BYTES{return Err("Final inventory exceeds limit".into())}
+ Ok(bytes)
+}
 // Build the next inventory in memory. Existing records, including unknown
 // or unmatched claims, remain unchanged; never promote their lock state.
 pub(crate) fn append_verified(prior:Option<&[u8]>,additions:&[Build])->Result<Vec<u8>,String>{

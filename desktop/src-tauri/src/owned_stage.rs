@@ -65,7 +65,7 @@ impl OwnedStage{
   for entry in fs::read_dir(self.path()).map_err(|e|e.to_string())?{
    let entry=entry.map_err(|e|e.to_string())?;
    let n=entry.file_name();let n=n.to_str().ok_or("Non-Unicode stage entry")?;
-   let allowed=n==MARKER||n=="inventory.part"||(stored.payload.previous.is_some()&&n=="inventory.previous")||(0..stored.intent.entries.len()).any(|i|n==format!("package-{i:03}.part"));
+   let allowed=n==MARKER||n=="inventory.part"||(stored.payload.previous.is_some()&&n=="inventory.previous")||(0..stored.intent.entries.len()).any(|i|n==format!("package-{i:03}.part"))||(!stored.intent.retirements.is_empty()&&(n=="retirement.inventory.part"||n=="retirement.inventory.previous"||(0..stored.intent.retirements.len()).any(|i|n==format!("retired-{i:03}.package"))));
    if !allowed{return Err(format!("Unexpected stage entry {n}; preserved"))}
    let m=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
    if !m.is_file()||m.file_type().is_symlink(){return Err("Unexpected stage object; preserved".into())}
