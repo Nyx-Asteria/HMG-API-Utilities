@@ -7,7 +7,7 @@ function render(){
   document.documentElement.dataset.theme=state.theme;
   $("theme").value=state.theme; $("view").value=state.display_mode;
   $("hub-sort").value=state.catalog_sort||"alphabetical"; $("hub-view").value=state.display_mode; $("catalog").dataset.mode=state.display_mode;
-  for(const id of ["theme","view","hub-view","hub-sort","release"]) $(id).disabled=busy||!ready;
+  for(const id of ["theme","view","hub-view","hub-sort"]) $(id).disabled=busy||!ready;
 }
 const main=document.querySelector("main"), pageStack=[], pageScroll=new Map();
 let activePage="hub",mainReturn=null,usbTab="packages",usbFolder="";
@@ -974,23 +974,62 @@ function renderUSBInventory(result){
  }
  if(result.metadata.status==="invalid"){out.append(el("p","USB inventory needs review. Existing files are preserved."));}
 }
-let logTab=null;
-async function openUSBLog(v,e){
- const d=el("dialog");d.className="spark-confirm usb-log-dialog";const status=el("p","Reading log…"),body=el("pre"),actions=el("div");actions.className="actions";
- const raw=el("button","Raw view"),copy=el("button","Copy"),save=el("button","Export"),close=el("button","Close");raw.disabled=copy.disabled=save.disabled=true;close.onclick=()=>d.close();actions.append(raw,copy,save,close);d.append(el("h2",e.path.split("/").at(-1)),status,body,actions);document.body.append(d);d.addEventListener("close",()=>d.remove(),{once:true});d.showModal();
- try{
-  const content=await invoke("read_usb_log",{id:v.id,root:v.root,relative:e.path});if(!d.isConnected)return;
-  let rawMode=false;
-  function drawLog(){body.replaceChildren();if(rawMode){body.textContent=content;return;}
-   // Preserve original whitespace and line endings; no HTML interpretation.
-   const frag=document.createDocumentFragment();
-   for(const line of content.split(/(?<=\n)/)){const kind=SparkUsbLibrary.severity(line);if(kind){const span=el("span",line);span.className="log-severity-"+kind;frag.append(span);}else frag.append(document.createTextNode(line));}body.append(frag);
-  }
-  drawLog();status.textContent=e.path;raw.disabled=copy.disabled=save.disabled=false;
-  raw.onclick=()=>{rawMode=!rawMode;raw.textContent=rawMode?"Severity view":"Raw view";drawLog();};
-  copy.onclick=async()=>{try{await invoke("copy_log_text",{text:content});status.textContent="Copied log";}catch(err){status.textContent=String(err);}};
-  save.onclick=async()=>{save.disabled=true;try{if(await invoke("export_usb_log",{id:v.id,root:v.root,relative:e.path}))status.textContent="Log exported";}catch(err){status.textContent=String(err);}finally{save.disabled=false;}};
- }catch(err){status.textContent="Could not read log: "+String(err);}
+let logTab=null,logSelection=null,logRaw=false,logViewKey=null;
+function resetLogPage(){logTab=null;logSelection=null;logRaw=false;logViewKey=null;}
+function openUSBLog(v,e){
+ if(usbKey(selectedUSB()||{})!==usbKey(v))return;
+ logTab=SparkUsbLibrary.logCategory(e.path);logSelection=e.path;logViewKey=null;selectUSBTab("logs");
+}
+function logArtwork(category){
+ const aliases={NCPU:["carplay ultra","ncpu","cpul"],NWP:["wireless projection","wireless carplay","nwp","wcp"],STBT:["standalone turn by turn","standalone tbt","stbt"],Comfort:["comfort"]};
+ const names=aliases[category]||[];
+ const matches=sources.flatMap(s=>s.packages.filter(p=>names.some(n=>[p.name,p.id].some(x=>String(x||"").toLowerCase()===n))).map(p=>({s,p})));
+ if(matches.length===1)return artwork(matches[0].p,"tile",matches[0].s.key);
+ return artwork({name:SparkUsbLibrary.labels[category]},"tile");
+}
+function embeddedLogViewer(v,e){
+ const panel=el("div");panel.className="embedded-log-viewer";
+ const status=el("p",e.path),body=el("pre","Reading log…"),actions=el("div");actions.className="actions";
+ const raw=el("button",logRaw?"Severity view":"Raw view"),copy=el("button","Copy"),save=el("button","Export file");raw.disabled=copy.disabled=save.disabled=true;
+ actions.append(raw,copy,save);panel.append(status,body,actions);
+ invoke("read_usb_log",{id:v.id,root:v.root,relative:e.path}).then(content=>{
+  if(!panel.isConnected||usbKey(selectedUSB()||{})!==usbKey(v))return;
+  function draw(){body.replaceChildren();if(logRaw){body.textContent=content;return;}const frag=document.createDocumentFragment();for(const line of content.split(/(?<=\n)/)){const kind=SparkUsbLibrary.severity(line);if(kind){const span=el("span",line);span.className="log-severity-"+kind;frag.append(span);}else frag.append(document.createTextNode(line));}body.append(frag);}
+  draw();raw.disabled=copy.disabled=save.disabled=false;
+  raw.onclick=()=>{logRaw=!logRaw;raw.textContent=logRaw?"Severity view":"Raw view";draw();};
+  copy.onclick=async()=>{try{await invoke("copy_log_text",{text:content});status.textContent=e.path+" · Copied";}catch(err){status.textContent=String(err);}};
+  save.onclick=async()=>{save.disabled=true;try{if(await invoke("export_usb_log",{id:v.id,root:v.root,relative:e.path}))status.textContent=e.path+" · Exported";}catch(err){status.textContent=String(err);}finally{save.disabled=false;}};
+ }).catch(err=>{if(panel.isConnected)body.textContent="Could not read log: "+String(err);});
+ return panel;
+}
+function renderLogLibrary(v,tree,entries){
+ const logs=$("usb-log-list"),tabs=$("usb-log-tabs");tabs.hidden=true;tabs.replaceChildren();
+ if(!tree){resetLogPage();logs.replaceChildren(el("p","Connect a USB to view logs."));return;}
+ const categories=SparkUsbLibrary.visibleCategories(entries);
+ if(!categories.includes(logTab)){logTab=null;logSelection=null;}
+ const files=entries.filter(e=>!e.directory&&SparkUsbLibrary.logCategory(e.path));
+ const key=JSON.stringify([usbKey(v),tree.fingerprint,logTab,logSelection]);
+ if(logViewKey===key&&logs.childNodes.length)return;logViewKey=key;logs.replaceChildren();
+ if(!categories.length){logs.append(el("p","No logs found on this USB."));return;}
+ const header=el("div");header.className="actions";
+ if(tree.limited||tree.unreadable?.length)logs.append(el("p","Some directories could not be scanned completely. Exports include detected logs only."));
+ if(!logTab){
+  header.append(logBundleButton(v,files,"Export all detected logs"));logs.append(header);
+  for(const category of categories){
+   const items=files.filter(e=>SparkUsbLibrary.logCategory(e.path)===category),groups=SparkUsbLibrary.newestLogGroups(items,category);
+   const row=el("button"),info=el("div");row.type="button";row.className="log-library-row";info.append(el("strong",SparkUsbLibrary.labels[category]),el("p",groups.length+" "+(["Car Report","Unknown","Other HMG-API Official"].includes(category)?"files":"sessions")+" · "+items.length+" logs"));row.append(logArtwork(category),info,el("span","›"));
+   row.onclick=()=>{logTab=category;logSelection=null;logViewKey=null;renderUSBExtras();};logs.append(row);
+  }return;
+ }
+ const items=files.filter(e=>SparkUsbLibrary.logCategory(e.path)===logTab),groups=SparkUsbLibrary.newestLogGroups(items,logTab);
+ const back=el("button","All logs");back.onclick=()=>{resetLogPage();renderUSBExtras();};header.append(back,el("h2",SparkUsbLibrary.labels[logTab]),logBundleButton(v,items,"Export all"));logs.append(header);
+ if(!items.some(e=>e.path===logSelection))logSelection=groups[0]?.files[0]?.path||null;
+ logViewKey=JSON.stringify([usbKey(v),tree.fingerprint,logTab,logSelection]);
+ const layout=el("div"),sessions=el("div"),viewer=el("div");layout.className="log-page-layout";sessions.className="log-session-list";viewer.className="log-page-view";
+ for(const group of groups){const button=el("button",group.name);button.type="button";button.title=group.files[0]?.path||"";button.setAttribute("aria-pressed",String(group.files.some(e=>e.path===logSelection)));button.onclick=()=>{logSelection=group.files[0].path;logViewKey=null;renderUSBExtras();};sessions.append(button);}
+ const group=groups.find(g=>g.files.some(e=>e.path===logSelection));
+ if(group){const controls=el("div");controls.className="actions";for(const e of group.files){const button=el("button",e.label||"Open");button.setAttribute("aria-pressed",String(e.path===logSelection));button.onclick=()=>{logSelection=e.path;logViewKey=null;renderUSBExtras();};controls.append(button);}if(group.files.length>1)controls.append(logBundleButton(v,group.files,"Export session ZIP"));viewer.append(controls,embeddedLogViewer(v,group.files.find(e=>e.path===logSelection)));}
+ layout.append(sessions,viewer);logs.append(layout);
 }
 function logBundleButton(v,entries,label){
  const b=el("button",label),paths=SparkUsbLibrary.diagnosticPaths(entries);
@@ -1003,17 +1042,10 @@ async function openUSBFolder(){const v=selectedUSB();if(!v)return;try{await invo
 function renderUSBExtras(){
  const v=selectedUSB(),tree=v&&usbCache.get(usbKey(v))?.tree;
  const logs=$("usb-log-list"),tabs=$("usb-log-tabs"),contents=$("usb-content-list"),crumb=$("usb-breadcrumb");
- logs.replaceChildren();tabs.replaceChildren();contents.replaceChildren();crumb.replaceChildren();
- if(!tree){tabs.hidden=true;logs.append(el("p","Connect a USB to view logs."));contents.append(el("p","Connect a USB to view contents."));return;}
+ contents.replaceChildren();crumb.replaceChildren();
+ if(!tree){renderLogLibrary(v,null,[]);contents.append(el("p","Connect a USB to view contents."));return;}
  const entries=tree.entries.filter(e=>!SparkUsbLibrary.internal(e.path)||$("usb-show-internal").checked);
- const found=entries.filter(e=>!e.directory&&!SparkUsbLibrary.internal(e.path)).map(e=>({e,category:SparkUsbLibrary.logCategory(e.path)})).filter(x=>x.category);
- const categories=SparkUsbLibrary.visibleCategories(entries);
- if(!categories.includes(logTab))logTab=categories[0]||null;
- for(const c of categories){const b=el("button",SparkUsbLibrary.labels[c]);b.setAttribute("aria-pressed",String(c===logTab));b.onclick=()=>{logTab=c;renderUSBExtras();};tabs.append(b);}
- tabs.hidden=!categories.length;if(!categories.length)logs.append(el("p","No logs found on this USB."));
- if(found.length){const actions=el("div");actions.className="actions";actions.append(logBundleButton(v,found.filter(x=>x.category===logTab).map(x=>x.e),"Export "+(SparkUsbLibrary.labels[logTab]||"category")+" logs"),logBundleButton(v,found.map(x=>x.e),"Export all detected logs"));logs.append(actions);}
- if(tree.limited||tree.unreadable?.length)logs.append(el("p","Some directories could not be scanned completely. Exports include detected logs only."));
- for(const group of SparkUsbLibrary.groupLogs(found.filter(x=>x.category===logTab).map(x=>x.e))){const row=el("article");row.className="usb-file-row";const info=el("div");info.append(el("strong",group.name));if(group.files.length)info.append(el("p",group.files[0].path.includes("/")?group.files[0].path.slice(0,group.files[0].path.lastIndexOf("/")):"USB root"));const actions=el("div");actions.className="actions";for(const e of group.files){const b=el("button",e.label||"Open");b.onclick=()=>openUSBLog(v,e);actions.append(b);}actions.append(logBundleButton(v,group.files,"Export session ZIP"));row.append(info,actions);logs.append(row);}
+ renderLogLibrary(v,tree,entries);
  if(usbFolder&&!entries.some(e=>e.directory&&e.path===usbFolder))usbFolder="";
  const segments=usbFolder?usbFolder.split("/"):[];
  for(let i=0;i<=segments.length;i++){const path=segments.slice(0,i).join("/"),b=el("button",i?segments[i-1]:"USB");b.onclick=()=>{usbFolder=path;renderUSBExtras();};crumb.append(b);}
@@ -1027,7 +1059,7 @@ function renderUSBExtras(){
 $("usb-show-internal").onchange=renderUSBExtras;
 function showCachedUSB(v){
  if(!v){usbDestination=null;$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);$("usb-status").textContent="No eligible mounted exFAT USB volumes.";usbFolder="";renderUSBExtras();return;}
- if(usbDestination?.id!==v.id||usbDestination?.root!==v.root||usbDestination?.capacity!==v.capacity){usbFolder="";usbDeleteSelection.clear();}
+ if(usbDestination?.id!==v.id||usbDestination?.root!==v.root||usbDestination?.capacity!==v.capacity){usbFolder="";usbDeleteSelection.clear();resetLogPage();}
  usbDestination={id:v.id,root:v.root,capacity:v.capacity};
  const cache=usbCache.get(usbKey(v));
  capacity(v);

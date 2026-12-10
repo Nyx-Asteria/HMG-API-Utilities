@@ -45,6 +45,10 @@
    return {...g,files:g.files.sort((a,b)=>(a.kind==="short"?0:1)-(b.kind==="short"?0:1)||a.path.localeCompare(b.path)).map(f=>({...f,label:counts.get(f.kind)>1?f.path.split("/").at(-1):f.kind==="short"?"Short":f.kind==="long"?"Long":"Open"}))};
   });
  }
+ function newestLogGroups(entries,category){
+  if(["Car Report","Unknown","Other HMG-API Official"].includes(category))return [...entries].sort((a,b)=>(b.modified||0)-(a.modified||0)||a.path.localeCompare(b.path)).map(e=>({name:e.path.split("/").at(-1),files:[{...e,kind:"log",label:"Open"}]}));
+  return groupLogs(entries).sort((a,b)=>Math.max(...b.files.map(f=>f.modified||0))-Math.max(...a.files.map(f=>f.modified||0))||b.name.localeCompare(a.name,undefined,{numeric:true}));
+ }
  const labels={NCPU:"CarPlay Ultra",NWP:"Wireless Projection",STBT:"Standalone Turn By Turn",Comfort:"Comfort","Car Report":"Car Report","Other HMG-API Official":"HMG-API",Unknown:"Unknown"};
  function visibleCategories(entries){const present=new Set(entries.filter(e=>!e.directory&&!internal(e.path)).map(e=>logCategory(e.path)));return ["NCPU","STBT","NWP","Comfort","Car Report","Other HMG-API Official","Unknown"].filter(c=>present.has(c));}
  function diagnosticPaths(entries){return [...new Set(entries.filter(e=>!e.directory&&!internal(e.path)&&logCategory(e.path)).map(e=>e.path))].sort();}
@@ -70,6 +74,6 @@
  function deleteKey(row){return JSON.stringify([row.filename,row.package?.sha256]);}
  function deletable(row){return !!row.package&&row.association?.lock_state==="unlocked";}
  function reconcileDeletion(rows,selected){return rows.filter(r=>deletable(r)&&selected.has(deleteKey(r)));}
- const api={matchPackage,logCategory,internal,groupLogs,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion};
+ const api={matchPackage,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

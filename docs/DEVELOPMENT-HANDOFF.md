@@ -425,3 +425,7 @@ USB log viewer now exports one raw original file, one session ZIP, selected cate
 
 ## Conservative diagnostic classification
 Known package tabs now require exact export-folder names (case insensitive), not filename prefixes. Conflicting folder identities become Unknown; unrelated JSON/text under HMGAPI is not automatically a core diagnostic. Core and car-report categories use conservative explicit path conventions pending real exports; unknown diagnostics retain original paths. Duplicate Short/Long variants are individually labeled rather than silently selected. Added regression cases for false positives and duplicate variants. Full native and physical validation still pending.
+
+
+## Owner-approved Logs library redesign (test pass 5)
+Replaced category top tabs with package library rows and category detail pages. Detail pages integrate session navigation, Short/Long selectors, severity/raw viewer, copy, file export, session ZIP and category ZIP. Core reports/unknown files are listed individually. Newest file modification time first, numeric session ordering fallback. Contents Open routes into embedded viewer. Drive changes reset diagnostic navigation; unchanged tree fingerprint avoids replacing active viewer. Artwork uses unique catalog identity/name match, otherwise generated tile; ambiguous matches remain fallback. Also fixed stale removed release settings control lookup during startup. Frontend and native validation pending; visual refinement after owner test. All eleven phases remain in scope.

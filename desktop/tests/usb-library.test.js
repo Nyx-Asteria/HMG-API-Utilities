@@ -42,3 +42,6 @@ assert.equal(U.logCategory("nCpU_LoGs/a.log"),"NCPU");
 assert.equal(U.logCategory("SPARK-EDIT-123/NCPU_logs/a.log"),null);
 const duplicate=U.groupLogs([{path:"NCPU_logs/NCPU_Session_1_Short.log"},{path:"NCPU_logs/NCPU_Session_1_Short.txt"}]);
 assert.equal(duplicate[0].files.length,2);assert.equal(new Set(duplicate[0].files.map(f=>f.label)).size,2);
+
+assert.equal(U.newestLogGroups([{path:"NCPU_logs/NCPU_Session_1_Short.log",modified:1},{path:"NCPU_logs/NCPU_Session_8_Short.log",modified:8}],"NCPU")[0].name,"NCPU_Session_8");
+assert.equal(U.newestLogGroups([{path:"Unknown_logs/X_Session_1_Short.log"},{path:"Unknown_logs/X_Session_1_Long.log"}],"Unknown").length,2);
