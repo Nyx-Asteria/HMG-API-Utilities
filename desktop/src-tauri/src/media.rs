@@ -213,6 +213,11 @@ pub async fn inspect_usb_volume(id:String,root:String)->Result<Inventory,String>
 #[cfg(test)]
 mod tests{
  use super::*;
+ #[test]fn usb_log_paths_are_bounded_and_relative(){
+  let d=tempfile::tempdir().unwrap();let p=d.path().join("NCPU_logs");fs::create_dir(&p).unwrap();fs::write(p.join("NCPU_Session_1_Short"),b"test").unwrap();
+  assert!(log_path(d.path(),"NCPU_logs/NCPU_Session_1_Short").is_ok());
+  for bad in ["../outside.txt","/outside.txt","C:/outside.txt","NCPU_logs/../outside.txt","NCPU_logs//a.txt","NCPU_logs/a.zip"]{assert!(log_path(d.path(),bad).is_err());}
+ }
  #[test]fn bounded_test_delay(){assert_eq!(test_delay_ms(None),0);assert_eq!(test_delay_ms(Some("invalid")),0);assert_eq!(test_delay_ms(Some("3000")),3000);assert_eq!(test_delay_ms(Some("999999")),10000);}
  #[test]fn volume_identity(){let a=Volume{id:"a".into(),root:"/mnt/usb".into(),label:"USB".into(),filesystem:"exFAT".into(),capacity:100,free:50};let mut b=a.clone();b.free=20;assert!(same_volume(&a,&b));b.id="b".into();assert!(!same_volume(&a,&b));}
  #[test]fn snapshot_detects_change(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();let (a,w)=scan(d.path()).unwrap();let m=usb_inventory::read(d.path());let old=destination_snapshot(&a,&w,&m).unwrap();fs::write(p.join("unrelated.txt"),b"x").unwrap();let (b,w)=scan(d.path()).unwrap();assert_ne!(old,destination_snapshot(&b,&w,&m).unwrap());}

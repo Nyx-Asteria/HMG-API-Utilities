@@ -68,7 +68,7 @@ fn standalone(bytes:&[u8],path:&str)->Result<Option<Candidate>,String>{
 // Official framework release layout (Open-HMG v1.1.0 tools/mkrelease.sh).
 // Structural and manifest-file digest checks are not ECDSA authentication.
 pub(crate) fn framework_update(bytes:&[u8])->Result<Option<Candidate>,String>{
-    if bytes.len() as u64>crate::limits::PACKAGE{return Err("Framework update exceeds package size limit".into())}
+    if bytes.len() as u64>MAX_ARCHIVE{return Err("ZIP exceeds inspection limit".into())}
     let mut z=ZipArchive::new(Cursor::new(bytes)).map_err(|e|e.to_string())?;
     let files=inventory(&mut z)?;
     let versions:Vec<_>=files.iter().filter(|p|p.as_str()=="VERSION"||p.split('/').count()==2&&p.ends_with("/VERSION")).collect();
@@ -77,6 +77,7 @@ pub(crate) fn framework_update(bytes:&[u8])->Result<Option<Candidate>,String>{
     let prefix=version_path.strip_suffix("VERSION").unwrap_or("");
     let install=format!("{prefix}install.sh");let manifest=format!("{prefix}META-HMGAPI/manifest.json");let signature=format!("{prefix}META-HMGAPI/signature");
     if ![&install,&manifest,&signature].iter().all(|p|files.contains(*p)){return Ok(None)}
+    if bytes.len() as u64>crate::limits::PACKAGE{return Err("Framework update exceeds package size limit".into())}
     if files.iter().any(|p|!p.starts_with(prefix)||p==&format!("{prefix}mod.json")){return Err("Mixed framework archive layout".into())}
     let version=String::from_utf8(read_member(&mut z,version_path,1024)?).map_err(|e|e.to_string())?.trim().to_owned();
     if version.is_empty()||version.len()>256||version.chars().any(char::is_control){return Err("Invalid framework VERSION".into())}
@@ -161,6 +162,14 @@ mod tests{
  use super::*;use std::io::Write;
  fn zip(entries:&[(&str,&[u8])])->Vec<u8>{let mut w=zip::ZipWriter::new(Cursor::new(Vec::new()));for (name,b) in entries{w.start_file(*name,zip::write::SimpleFileOptions::default()).unwrap();w.write_all(b).unwrap();}w.finish().unwrap().into_inner()}
  fn package()->Vec<u8>{zip(&[("mod.json",br#"{"id":"example","name":"Example","version":"1.0","hmgapi":">=1.0"}"#)])}
+ #[test]fn framework_update_structure_and_digests(){
+  let version=b"1.1.0";let install=b"installer";
+  let meta=serde_json::json!({"format":1,"id":"hmgapi","version":"1.1.0","uuid":"7c8adfcb-bf60-88ac-9389-62e9d43728e1","key":"fixture-only","files":{"VERSION":format!("{:x}",Sha256::digest(version)),"install.sh":format!("{:x}",Sha256::digest(install))}});
+  let m=serde_json::to_vec(&meta).unwrap();
+  let make=|script:&[u8]|zip(&[("hmgapi-1.1.0/VERSION",version),("hmgapi-1.1.0/install.sh",script),("hmgapi-1.1.0/META-HMGAPI/manifest.json",&m),("hmgapi-1.1.0/META-HMGAPI/signature",b"fixture")]);
+  let b=make(install);let c=framework_update(&b).unwrap().unwrap();assert_eq!(c.id,"hmgapi");assert_eq!(c.version,"1.1.0");assert_eq!(c.sha256,format!("{:x}",Sha256::digest(&b)));
+  assert!(framework_update(&make(b"tampered")).is_err());assert!(framework_update(&package()).unwrap().is_none());
+ }
  #[test]fn standalone_recognition(){assert_eq!(inspect(&package()).unwrap().candidates[0].id,"example");}
  #[test]fn nested_preserves_digest(){let p=package();let w=zip(&[("HMGAPI/updates/example.zip",&p)]);let i=inspect(&w).unwrap();assert_eq!(i.candidates[0].sha256,format!("{:x}",Sha256::digest(&p)));}
  #[test]fn declared_member(){

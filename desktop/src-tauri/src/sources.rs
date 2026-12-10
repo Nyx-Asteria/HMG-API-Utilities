@@ -649,6 +649,7 @@ fn map_assets(s:&Source,releases:&[Release])->(Vec<AssetMapping>,Vec<String>){
 #[cfg(test)]
 mod mapping_tests{
  use super::*;
+ #[test]fn framework_mapping_excludes_installers(){let s=decode_import(br#"{"schemaVersion":1,"repository":"https://github.com/Open-HMG/HMG-API","packages":[{"id":"hmgapi","name":"HMG-API"}],"distribution":[{"assetPattern":"hmgapi-*-update.zip","format":"framework-update","packages":["hmgapi"]}]}"#).unwrap().remove(0);let r=Release{tag_name:"v1".into(),name:None,body:None,published_at:None,prerelease:false,draft:false,assets:["hmgapi-1-update.zip","hmgapi-1-usb.zip","hmgapi-1-adb.zip","hmgapi-1-nemesis.zip"].iter().map(|n|Asset{name:n.to_string(),size:10,digest:None,browser_download_url:None}).collect()};let (m,e)=map_assets(&s,&[r]);assert!(e.is_empty());assert_eq!(m.len(),1);assert_eq!(m[0].asset,"hmgapi-1-update.zip");}
  #[test]fn wildcard(){assert!(glob("a-*.zip","a-1.zip"));assert!(!glob("a-*.zip","b-1.zip"));assert!(glob("a?.zip","a1.zip"));}
  #[test]fn paths(){for p in ["../a.zip","a/../b.zip","C:/a.zip","/a.zip","a\\b.zip","a//b.zip"]{assert!(!safe_member(p));}assert!(safe_member("nested/a.zip"));}
  #[test]fn declared_bundle(){
