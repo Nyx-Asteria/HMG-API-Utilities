@@ -764,7 +764,7 @@ async function prepareInstall(items,updateContext=null){
   if(updateContext&&!v)throw Error("Original USB was disconnected; reconnect it before updating.");
   if(!v){v=await chooseModal("Choose USB destination","Select the drive for the selected packages.",volumes.map(x=>({label:(x.label||"USB")+" · "+x.root,value:x})));}
   if(!v){report("Installation canceled");return;}
-  usbDestination={id:v.id,root:v.root};
+  usbDestination={id:v.id,root:v.root,capacity:v.capacity};
   showInstallProgress("Checking dependencies, downloading and rehearsing installation");
   report("Checking dependencies and verifying package bytes…");
   const experimental=await invoke("usb_install_enabled");
@@ -876,8 +876,8 @@ function effectiveRelations(s,p,key){
 var usbVolumes=[],usbBusy=false,usbDiscovered=false;
 let usbDestination=null;
 const usbCache=new Map();
-let usbPolling=false;
-const usbKey=v=>JSON.stringify([v.id,v.root]);
+let usbPolling=false,usbRefreshRunning=false,usbRefreshPending=false,usbEpoch=0;
+const usbKey=v=>JSON.stringify([v.id,v.root,v.capacity]);
 function installTooltip(button){const wrap=el("span");wrap.className="install-tooltip";wrap.append(button);return wrap;}
 function setInstallAvailability(button,blocked){const missing=!usbVolumes?.length;button.disabled=blocked||missing||usbBusy;const wrap=button.parentElement;if(wrap?.classList.contains("install-tooltip")){wrap.title=missing?"Insert a USB to install":"";wrap.tabIndex=missing?0:-1;wrap.setAttribute("aria-label",missing?"Insert a USB to install":"");}button.title=missing?"Insert a USB to install":"";}
 function refreshInstallControls(){updateSelectionToolbar();for(const b of document.querySelectorAll("[data-usb-install]"))setInstallAvailability(b,selectionBusy||sourceBusy||b.dataset.installBlocked==="true");}
@@ -886,6 +886,7 @@ function selectedUSB(){
  return value===""?null:usbVolumes[Number(value)]||null;
 }
 function usbControls(){
+ if(selectionBusy&&usbRefreshRunning&&!usbBusy){usbEpoch++;usbRefreshPending=true;}
  refreshInstallControls();
  $("usb-refresh").disabled=usbBusy||selectionBusy;
  $("usb-volume").disabled=usbBusy||selectionBusy||!usbVolumes.length;
@@ -1016,29 +1017,33 @@ function renderUSBExtras(){
 $("usb-show-internal").onchange=renderUSBExtras;
 function showCachedUSB(v){
  if(!v){usbDestination=null;$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;capacity(null);$("usb-status").textContent="No eligible mounted exFAT USB volumes.";usbFolder="";renderUSBExtras();return;}
- usbDestination={id:v.id,root:v.root};
+ if(usbDestination?.id!==v.id||usbDestination?.root!==v.root||usbDestination?.capacity!==v.capacity){usbFolder="";usbDeleteSelection.clear();}
+ usbDestination={id:v.id,root:v.root,capacity:v.capacity};
  const cache=usbCache.get(usbKey(v));
  capacity(v);
  renderUSBExtras();
  if(cache?.inventory){renderUSBInventory(cache.inventory);renderCachedRecovery(v,cache.recovery||[],cache.enabled,cache.recoveryError);}
  else{$("usb-inventory").replaceChildren();$("usb-recovery").replaceChildren();$("usb-recovery").hidden=true;$("usb-status").textContent="Reading USB packages…";}
 }
-async function cacheUSB(v,force=false){
+async function cacheUSB(v,force=false,epoch=usbEpoch){
  const key=usbKey(v),old=usbCache.get(key);
  const tree=await invoke("inspect_usb_tree",{id:v.id,root:v.root});
+ if(epoch!==usbEpoch||selectionBusy)return false;
  // Metadata fingerprint is only a UI cache hint, never write authorization.
  if(!force&&old?.inventory&&old.tree.fingerprint===tree.fingerprint&&old.inventory.volume.free===v.free&&!tree.limited&&!old.recoveryError){old.tree=tree;return false;}
  const inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
+ if(epoch!==usbEpoch||selectionBusy)return false;
  const enabled=await invoke("usb_install_enabled");let recovery=[],recoveryError=null;
  try{recovery=await invoke("list_usb_recovery",{id:v.id,root:v.root});}catch(e){recoveryError=String(e);}
+ if(epoch!==usbEpoch||selectionBusy||!usbVolumes.some(x=>usbKey(x)===key))return false;
  usbCache.set(key,{tree,inventory,recovery,enabled,recoveryError});
  return true;
 }
 async function refreshUSB(force=true){
- if(usbBusy||selectionBusy)return;usbBusy=true;usbControls();
+ if(selectionBusy){usbRefreshPending=true;return;}if(usbRefreshRunning){if(force)usbRefreshPending=true;return;}usbRefreshRunning=true;usbBusy=force;const epoch=++usbEpoch;usbControls();
  const previous=usbDestination;
  try{
-  const next=await invoke("list_usb_volumes");usbDiscovered=true;
+  const next=await invoke("list_usb_volumes");if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;return;}usbDiscovered=true;
   const changed=JSON.stringify(next.map(v=>[v.id,v.root,v.label,v.capacity]))!==JSON.stringify(usbVolumes.map(v=>[v.id,v.root,v.label,v.capacity]));
   const live=new Set(next.map(usbKey));for(const key of usbCache.keys())if(!live.has(key))usbCache.delete(key);
   usbVolumes=next;
@@ -1051,20 +1056,22 @@ async function refreshUSB(force=true){
   if(force||changed||switched||!usbCache.has(usbKey(v)))showCachedUSB(v);
   for(const volume of [v,...next.filter(x=>usbKey(x)!==usbKey(v))]){
    try{
-    const updated=await cacheUSB(volume,force);
-    if(usbKey(volume)===usbKey(v)&&(updated||force||changed||switched))showCachedUSB(volume);
+    if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;break;}
+    const updated=await cacheUSB(volume,force,epoch);
+    if(!selectionBusy&&epoch===usbEpoch&&usbKey(volume)===usbKey(selectedUSB()||{})&&(updated||force||changed||switched))showCachedUSB(volume);
    }catch(e){
+    if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;break;}
     usbCache.delete(usbKey(volume));
-    if(usbKey(volume)===usbKey(v)){showCachedUSB(volume);$("usb-status").textContent="USB scan failed: "+String(e);}
+    if(usbKey(volume)===usbKey(selectedUSB()||{})){showCachedUSB(volume);$("usb-status").textContent="USB scan failed: "+String(e);}
    }
   }
- }catch(e){usbVolumes=[];usbDestination=null;usbCache.clear();$("usb-volume").replaceChildren();showCachedUSB(null);$("usb-status").textContent="Drive discovery failed: "+String(e);}
- finally{usbBusy=false;usbControls();}
+ }catch(e){if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;return;}usbVolumes=[];usbDestination=null;usbCache.clear();$("usb-volume").replaceChildren();showCachedUSB(null);$("usb-status").textContent="Drive discovery failed: "+String(e);}
+ finally{usbBusy=false;usbRefreshRunning=false;usbControls();if(usbRefreshPending&&!selectionBusy){usbRefreshPending=false;queueMicrotask(()=>refreshUSB(true));}}
 }
 $("usb-refresh").onclick=()=>refreshUSB(true);
 $("usb-volume").onchange=()=>{if(usbBusy||selectionBusy)return;const v=selectedUSB();showCachedUSB(v);if(v&&!usbCache.has(usbKey(v)))refreshUSB(true);};
 usbControls();
-async function pollUSB(){if(usbPolling||usbBusy||selectionBusy)return;usbPolling=true;try{await refreshUSB(false);}finally{usbPolling=false;}}
+async function pollUSB(){if(usbPolling||usbRefreshRunning||selectionBusy)return;usbPolling=true;try{await refreshUSB(false);}finally{usbPolling=false;}}
 void pollUSB();
 void loadCollections();
 setInterval(pollUSB,15000);

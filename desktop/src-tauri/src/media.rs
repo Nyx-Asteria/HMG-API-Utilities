@@ -116,22 +116,31 @@ fn scan(root:&Path)->Result<(Vec<Entry>,Vec<String>),String>{
 #[derive(Debug,Serialize)]
 pub struct UsbTreeEntry{path:String,directory:bool,bytes:u64,modified:Option<u64>}
 #[derive(Debug,Serialize)]
-pub struct UsbTree{volume:Volume,entries:Vec<UsbTreeEntry>,limited:bool,fingerprint:String}
-fn tree_snapshot(root:&Path)->Result<(Vec<UsbTreeEntry>,bool,String),String>{
+pub struct UsbTree{volume:Volume,entries:Vec<UsbTreeEntry>,limited:bool,fingerprint:String,unreadable:Vec<String>}
+fn tree_snapshot(root:&Path)->Result<(Vec<UsbTreeEntry>,bool,String,Vec<String>),String>{
  use sha2::{Digest,Sha256};
  let mut pending=vec![(root.to_path_buf(),String::new(),0usize)];
- let mut entries=Vec::new();let mut limited=false;
+ let mut entries=Vec::new();let mut limited=false;let mut unreadable=Vec::new();
  while let Some((dir,prefix,depth))=pending.pop(){
   if depth>24{limited=true;continue}
-  for item in fs::read_dir(&dir).map_err(|e|e.to_string())?{
+  let children=match fs::read_dir(&dir){
+   Ok(v)=>v,
+   Err(e) if !prefix.is_empty()&&matches!(e.kind(),std::io::ErrorKind::PermissionDenied|std::io::ErrorKind::NotFound)=>{if unreadable.len()<128{unreadable.push(prefix.clone());}else{limited=true;}continue},
+   Err(e)=>return Err(e.to_string())
+  };
+  for item in children{
    if entries.len()>=8192{limited=true;break}
-   let item=item.map_err(|e|e.to_string())?;
-   let kind=item.file_type().map_err(|e|e.to_string())?;
+   let item=match item{Ok(v)=>v,Err(e) if matches!(e.kind(),std::io::ErrorKind::PermissionDenied|std::io::ErrorKind::NotFound)=>{limited=true;continue},Err(e)=>return Err(e.to_string())};
+   let kind=match item.file_type(){Ok(v)=>v,Err(e) if matches!(e.kind(),std::io::ErrorKind::PermissionDenied|std::io::ErrorKind::NotFound)=>{limited=true;continue},Err(e)=>return Err(e.to_string())};
    if kind.is_symlink()||(!kind.is_dir()&&!kind.is_file()){continue}
    let name=item.file_name().to_string_lossy().into_owned();
    if name.contains('/')||name.contains('\\')||name.chars().any(char::is_control){continue}
    let path=if prefix.is_empty(){name}else{format!("{prefix}/{name}")};
-   let meta=item.metadata().map_err(|e|e.to_string())?;
+   let meta=match fs::symlink_metadata(item.path()){Ok(v)=>v,Err(e) if matches!(e.kind(),std::io::ErrorKind::PermissionDenied|std::io::ErrorKind::NotFound)=>{if unreadable.len()<128{unreadable.push(path.clone());}else{limited=true;}continue},Err(e)=>return Err(e.to_string())};
+   if meta.file_type().is_symlink(){continue}
+   #[cfg(target_os="windows")] {use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{continue}}
+   // The root's Windows system metadata is not user diagnostic content.
+   if prefix.is_empty()&&kind.is_dir()&&name.eq_ignore_ascii_case("System Volume Information"){continue}
    let modified=meta.modified().ok().and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis().min(u64::MAX as u128) as u64);
    entries.push(UsbTreeEntry{path:path.clone(),directory:kind.is_dir(),bytes:if kind.is_dir(){0}else{meta.len()},modified});
    if kind.is_dir(){pending.push((item.path(),path,depth+1));}
@@ -139,8 +148,9 @@ fn tree_snapshot(root:&Path)->Result<(Vec<UsbTreeEntry>,bool,String),String>{
   if entries.len()>=8192{limited=true;break}
  }
  entries.sort_by(|a,b|a.path.cmp(&b.path));
- let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&(&entries,limited)).map_err(|e|e.to_string())?));
- Ok((entries,limited,fingerprint))
+ unreadable.sort();unreadable.dedup();
+ let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&(&entries,limited,&unreadable)).map_err(|e|e.to_string())?));
+ Ok((entries,limited,fingerprint,unreadable))
 }
 const MAX_LOG_BYTES:u64=16*1024*1024;
 fn log_path(root:&Path,relative:&str)->Result<PathBuf,String>{
@@ -209,10 +219,11 @@ pub async fn open_usb_folder(id:String,root:String,relative:String)->Result<(),S
 pub async fn inspect_usb_tree(id:String,root:String)->Result<UsbTree,String>{
  tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;
-  let (entries,limited,fingerprint)=tree_snapshot(Path::new(&volume.root))?;
+  let held=crate::destination::HeldDirectory::open(Path::new(&volume.root))?;
+  let (entries,limited,fingerprint,unreadable)=tree_snapshot(held.path())?;held.check()?;
   let current=select_volume(&id,&root)?;
   if !same_volume(&volume,&current){return Err("Volume changed during directory scan".into())}
-  Ok(UsbTree{volume:current,entries,limited,fingerprint})
+  Ok(UsbTree{volume:current,entries,limited,fingerprint,unreadable})
  }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]

@@ -413,3 +413,7 @@ Existing unlinked imports can now be reviewed through Repositories > Link commun
 
 ## Canonical numbered screenshots
 Owner confirmed no published manifests use the previous screenshot array; no compatibility conversion needed. Package metadata now uses optional preview_0 through preview_9 fields, omitted when empty, preserving sparse indices in native source persistence and manifest export. Nested artwork fields normalize to the same top-level canonical keys. Manifest editor offers ten independent optional slots; carousel enumerates only occupied slots in numeric order. Old empty previews arrays are ignored; nonempty legacy arrays intentionally not imported. Added sparse native round-trip assertion. Native validation pending.
+
+
+## USB discovery reliability
+Directory browse is best effort for inaccessible or disappearing child paths, reports bounded unreadable paths, excludes root System Volume Information and reparse points, retains held root identity and strict volume recheck. Root-level failures still fail discovery. Background polling no longer sets the user-operation busy flag; explicit refresh does. Scan results are epoch-guarded against concurrent mutations, discarded after selectionBusy starts, and explicit refresh is queued if a scan is active. Results render only for currently selected volume. Cache keys include capacity, folder/selection reset on volume identity change. Native write preflight remains unchanged and authoritative. Native regression pending; unreadable path display and forced refresh scheduling verified later.
