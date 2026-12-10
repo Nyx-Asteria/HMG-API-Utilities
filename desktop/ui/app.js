@@ -104,6 +104,8 @@ let collectionState={schema_version:1,collections:[]},collectionsReady=false,col
 let selectionBusy=false;
 function el(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;}
 const artworkRequests=new Map(),artworkErrors=new Map();
+// Keep in-flight requests separate from the bounded completed image cache.
+const artworkInFlight=new Map();
 let activeArtwork=0;const artworkQueue=[];
 function queueArtwork(task){return new Promise((resolve,reject)=>{artworkQueue.push({task,resolve,reject});pumpArtwork();});}
 function pumpArtwork(){while(activeArtwork<3&&artworkQueue.length){const {task,resolve,reject}=artworkQueue.shift();activeArtwork++;Promise.resolve().then(task).then(resolve,reject).finally(()=>{activeArtwork--;pumpArtwork();});}}
@@ -118,20 +120,30 @@ function warmArtwork(){
 }
 function fetchArtwork(repository,path,packageId,kind){
  const k=[repository,packageId,kind,path].join("\n");
- if(!artworkRequests.has(k)){
-  if(artworkRequests.size>=48)artworkRequests.delete(artworkRequests.keys().next().value);
-  artworkRequests.set(k,queueArtwork(()=>invoke("load_artwork",{repository,path,packageId,kind,refresh:refreshArtwork.has(repository)})));
- }
- return artworkRequests.get(k);
+ if(artworkRequests.has(k))return artworkRequests.get(k);
+ if(artworkInFlight.has(k))return artworkInFlight.get(k);
+ const refresh=refreshArtwork.has(repository);
+ const request=queueArtwork(()=>invoke("load_artwork",{repository,path,packageId,kind,refresh}));
+ artworkInFlight.set(k,request);
+ request.then(result=>{
+  if(artworkInFlight.get(k)!==request)return;
+  artworkInFlight.delete(k);rememberArtwork(k,result);
+ },()=>{if(artworkInFlight.get(k)===request)artworkInFlight.delete(k);});
+ return request;
+}
+function rememberArtwork(k,result){
+ artworkRequests.delete(k);
+ while(artworkRequests.size>=48)artworkRequests.delete(artworkRequests.keys().next().value);
+ artworkRequests.set(k,Promise.resolve(result));
 }
 function revalidateArtwork(repository,path,packageId,kind){
  const k=[repository,packageId,kind,path].join("\n");
  if(!artworkRevalidations.has(k)){
   if(artworkRevalidations.size>=256)artworkRevalidations.delete(artworkRevalidations.keys().next().value);
-  const request=queueArtwork(()=>invoke("load_artwork",{repository,path,packageId,kind,refresh:true})).then(result=>{if(artworkRevalidations.get(k)===request)artworkRequests.set(k,Promise.resolve(result));return result;});
+  const request=queueArtwork(()=>invoke("load_artwork",{repository,path,packageId,kind,refresh:true})).then(result=>{if(artworkRevalidations.get(k)===request){rememberArtwork(k,result);artworkRevalidations.set(k,null);}return result;},err=>{if(artworkRevalidations.get(k)===request)artworkRevalidations.delete(k);throw err;});
   artworkRevalidations.set(k,request);
  }
- return artworkRevalidations.get(k);
+ return artworkRevalidations.get(k)||fetchArtwork(repository,path,packageId,kind);
 }
 function artwork(p,kind,repository=null,previewIndex=0){
  const box=el("div");box.className="artwork art-"+kind;
@@ -139,7 +151,7 @@ function artwork(p,kind,repository=null,previewIndex=0){
  else {const heading=el("strong",p.name||"Unnamed package");box.append(heading);if(kind==="preview"){const letter=artwork(p,"icon");box.prepend(letter);box.append(el("span",p.description||"No description provided."));}}
  const path=kind==="preview"?SparkManifest.screenshots(p)[previewIndex]?.path:p[kind];
  if(repository&&path?.trim()){
-  const failureKey=repository+"\n"+p.id+"\n"+kind+"\n"+path;
+  const failureKey=repository+"\n"+p.id+"\n"+kind+"\n"+path.trim();
   function report(message){if(message)artworkErrors.set(failureKey,message);else artworkErrors.delete(failureKey);box.title=message||"";updateArtworkIndicators(repository);}
   let generation=0;
   function display(result){
@@ -162,7 +174,7 @@ function updateArtworkIndicators(repository){
  for(const row of document.querySelectorAll(".source-card")){
   if(row.dataset.repository!==repository)continue;
   const errors=artworkWarnings(repository),indicator=row.querySelector(".artwork-failure-indicator"),details=row.querySelector(".artwork-failure-details");
-  indicator.hidden=!errors.length;indicator.title=errors.join("; ");details.replaceChildren(...errors.map(x=>el("p","⚠ "+x)));
+  if(indicator){indicator.hidden=!errors.length;indicator.title=errors.join("; ");}if(details)details.replaceChildren(...errors.map(x=>el("p","⚠ "+x)));
  }
 }
 function updateSelectionToolbar(){
@@ -344,13 +356,13 @@ $("link-community").onclick=async()=>{
   update();cancel.onclick=()=>d.close("cancel");apply.onclick=()=>d.close("apply");actions.append(cancel,apply);d.append(el("h2","Link community manifests"),el("p","Existing enable states and package references are preserved. Changed metadata will be replaced only for selected repositories."),list,actions);document.body.append(d);d.showModal();
   const accepted=await new Promise(resolve=>d.addEventListener("close",()=>{resolve(d.returnValue==="apply");d.remove();},{once:true}));if(!accepted)return;
   const choices=rows.filter(r=>selected.has(r.key)).map(({key,expected,proposed})=>({key,expected,proposed}));
-  sources=await invoke("apply_community_migration",{choices,confirmed:true});for(const c of choices)refreshArtwork.add(c.key);artworkRequests.clear();artworkRevalidations.clear();artworkWarmed.clear();await syncLibrary();$("source-status").textContent=choices.length+" repositories linked";
+  sources=await invoke("apply_community_migration",{choices,confirmed:true});for(const c of choices)refreshArtwork.add(c.key);artworkRequests.clear();artworkInFlight.clear();artworkRevalidations.clear();artworkWarmed.clear();await syncLibrary();$("source-status").textContent=choices.length+" repositories linked";
  }catch(e){await installResult("Manifest migration needs review",String(e));}
  finally{sourceBusy=false;drawSources();}
 };
 async function sourceAction(command,params){
  if(sourceBusy||selectionBusy||!sourceReady)return;sourceBusy=true;const refreshing=["refresh_source","refresh_linked_manifest"].includes(command);if(refreshing){refreshingSource=params.key;sourceProgress(0,0);}drawSources();$("source-status").textContent=refreshing?"Refreshing repository…":"Working…";
- try{sources=await invoke(command,params);if(command==="refresh_source"||command==="refresh_linked_manifest"){artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();artworkWarmed.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source"||command==="refresh_linked_manifest")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
+ try{sources=await invoke(command,params);if(command==="refresh_source"||command==="refresh_linked_manifest"){artworkRequests.clear();artworkInFlight.clear();artworkRevalidations.clear();artworkErrors.clear();artworkWarmed.clear();refreshArtwork.add(params.key);}if(command==="add_source"||command==="refresh_source"||command==="refresh_linked_manifest")await syncLibrary();$("source-status").textContent="Sources updated";if(command==="add_source")$("source-url").value="";}
  catch(e){$("source-status").textContent=String(e);}
  finally{clearSourceProgress();sourceBusy=false;drawSources();}
 }
@@ -399,7 +411,7 @@ $("refresh-all").onclick=async()=>{
    catch(e){failures.push(job.name+": "+String(e));}
    sourceProgress(++done,jobs.length);
   }
-  artworkRequests.clear();artworkRevalidations.clear();artworkErrors.clear();artworkWarmed.clear();for(const job of jobs)refreshArtwork.add(job.key);
+  artworkRequests.clear();artworkInFlight.clear();artworkRevalidations.clear();artworkErrors.clear();artworkWarmed.clear();for(const job of jobs)refreshArtwork.add(job.key);
   await syncLibrary();
   $("source-status").textContent=failures.length?"Refresh finished · "+failures.length+" need attention: "+failures.join("; "):"Refreshed "+done+" repositories";
  }catch(e){$("source-status").textContent=String(e);}

@@ -457,3 +457,7 @@ Added two-package retirement fixture covering five exact checkpoint layouts from
 
 ## Action icon refinement
 Owner requested reversible red center-out hover fill on trash button, white open can on hover and red closed can at rest; disabled state remains neutral. Locked state uses distinct amber, unlocked neutral; Hyundai Light gets darker contrast colors. Keyboard focus mirrors hover and reduced-motion is honored. Native validation compiled successfully with 119/121 tests passing; two replacement fixtures incorrectly marked incoming replacement locked, contrary to journal requirements. Corrected fixture metadata without weakening production validation. Subsequent CI pending.
+
+
+## Artwork cache audit
+Windows native validation succeeded at fa89b94. Artwork frontend now separates pending requests from bounded completed image cache, avoids retaining revalidation data URLs indefinitely, retries failed requests, and clears pending references on explicit refresh; warnings use normalized path keys and tolerate absent indicator nodes. Native cache reads are bounded and reject symlink/reparse objects, with valid PNG/corruption/replacement test. Native and frontend validation of this patch pending. Remaining: verify actual publisher/community artwork in integrated build, refresh generation race and visual layout as needed.

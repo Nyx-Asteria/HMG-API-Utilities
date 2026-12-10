@@ -1,4 +1,4 @@
-use std::{fs,io::Write,path::{Path,PathBuf},time::Duration};
+use std::{fs,io::{Read,Write},path::{Path,PathBuf},time::Duration};
 use reqwest::{Client,Url};
 use sha2::{Sha256,Digest};
 use base64::{Engine as _,engine::general_purpose::STANDARD};
@@ -46,9 +46,12 @@ fn repository_dir(app:&tauri::AppHandle,k:&str)->Result<PathBuf,String>{
     Ok(app.path().document_dir().map_err(|e|e.to_string())?.join("SPARK").join("Repositories").join(safe_component(owner)).join(safe_component(repo)))
 }
 fn read_library(path:&Path)->Option<Vec<u8>>{
-    let meta=fs::metadata(path).ok()?;
-    if !meta.is_file()||meta.len()>MAX_BYTES as u64{return None}
-    let b=fs::read(path).ok()?;if validate_image(&b).is_ok(){Some(b)}else{None}
+    let meta=fs::symlink_metadata(path).ok()?;
+    if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>MAX_BYTES as u64{return None}
+    #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return None}}
+    let mut b=Vec::new();fs::File::open(path).ok()?.take(MAX_BYTES as u64+1).read_to_end(&mut b).ok()?;
+    if b.len() as u64!=meta.len(){return None}
+    if validate_image(&b).is_ok(){Some(b)}else{None}
 }
 fn write_managed(path:&Path,b:&[u8])->Result<(),String>{
     let dir=path.parent().ok_or("Missing library directory")?;
@@ -119,5 +122,15 @@ pub async fn load_artwork(app:tauri::AppHandle,store:tauri::State<'_,SourceStore
 mod tests{
  use super::*;
  #[test]fn paths(){assert_eq!(image_url("a/b",Some("main"),"assets/icon.png").unwrap().as_str(),"https://raw.githubusercontent.com/a/b/main/assets/icon.png");for p in ["../icon.png","/icon.png","http://example.com/icon.png","https://127.0.0.1/icon.png","https://raw.githubusercontent.com.evil/icon.png"]{assert!(image_url("a/b",Some("main"),p).is_err())}}
+ #[test]fn valid_cache_roundtrip_and_corruption(){
+  let temp=tempfile::tempdir().unwrap();let path=temp.path().join("icon.png");
+  let mut png=std::io::Cursor::new(Vec::new());
+  image::DynamicImage::new_rgba8(8,8).write_to(&mut png,image::ImageFormat::Png).unwrap();
+  let bytes=png.into_inner();write_managed(&path,&bytes).unwrap();
+  assert_eq!(read_library(&path),Some(bytes.clone()));
+  assert!(as_data(&bytes).unwrap().starts_with("data:image/png;base64,"));
+  fs::write(&path,b"not an image").unwrap();assert!(read_library(&path).is_none());
+  write_managed(&path,&bytes).unwrap();assert_eq!(read_library(&path),Some(bytes));
+ }
  #[test]fn invalid(){assert!(validate_image(b"<svg/>").is_err());assert!(validate_image(&[0;20]).is_err());}
 }
