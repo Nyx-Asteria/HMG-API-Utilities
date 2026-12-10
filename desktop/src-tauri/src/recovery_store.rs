@@ -118,6 +118,11 @@ impl AppRecovery{
   file.persist_noclobber(&path).map_err(|e|e.to_string())?;sync(&dir)?;
   if self.load_edit_under_lock(name)?!=bytes{return Err("Edit receipt readback mismatch".into())}Ok(())
  }
+ pub(crate) fn has_edit_receipt(&self,name:&str)->Result<bool,String>{
+  if !valid_edit_name(name){return Err("Invalid edit receipt name".into())}
+  let path=self.base.join("InstallRecovery").join(format!("{name}.edit"));
+  match fs::symlink_metadata(path){Ok(m) if plain(&m)=>Ok(true),Ok(_)=>Err("Invalid local receipt object".into()),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.to_string())}
+ }
  pub(crate) fn load_edit_under_lock(&self,name:&str)->Result<Vec<u8>,String>{
   if !valid_edit_name(name){return Err("Invalid edit receipt name".into())}
   let p=self.base.join("InstallRecovery").join(format!("{name}.edit"));

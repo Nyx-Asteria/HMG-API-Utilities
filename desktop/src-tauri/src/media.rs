@@ -334,7 +334,7 @@ fn complete_edit(stage:&crate::destination::HeldDirectory,guard:&mut impl FnMut(
 }
 // Compact only files whose exact bytes are authorized by the local receipt.
  // Retain the completion marker as durable history; do not recursively remove anything.
-fn compact_edit(d:&crate::destination::Destination,stage:&crate::destination::HeldDirectory,recovery:&crate::recovery_store::AppRecovery,receipt:&EditReceipt)->Result<(),String>{
+fn compact_edit(d:&crate::destination::Destination,stage:&crate::destination::HeldDirectory,recovery:&crate::recovery_store::AppRecovery,receipt:&EditReceipt,execute:bool)->Result<(),String>{
  use crate::{publication as p,transaction::Observed};
  let name=stage.path().file_name().and_then(|x|x.to_str()).ok_or("Invalid edit stage name")?;
  let bytes=recovery.load_edit_under_lock(name)?;
@@ -361,6 +361,7 @@ fn compact_edit(d:&crate::destination::Destination,stage:&crate::destination::He
  if let Some(old)=&receipt.prior{metadata.push(("inventory.previous",old));metadata.push(("inventory.original",old));}
  for (file,data) in metadata{let hash=edit_digest(data);match p::observe(&stage.path().join(file),&hash,data.len() as u64){Observed::Missing=>{},Observed::Exact=>candidates.push((file.into(),hash,data.len() as u64)),_=>return Err("Edit metadata changed; evidence retained".into())}}
  // edit.json is historical evidence, not an authority. Keep it and the marker.
+ if !execute{return Ok(())}
  for (file,hash,size) in candidates{p::relative_remove_verified(stage,&file,&hash,size,&mut guard)?;}
  recovery.remove_edit_under_lock(name,&bytes)
 }
@@ -399,7 +400,7 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
    let mut guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(updates,&filename,&sha256,row.bytes)};
    commit_edit_inventory(&d,&stage,prior.as_deref(),&next,&mut guard)?;
    complete_edit(&stage,&mut guard)?;
-   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt){eprintln!("[Warning] Completed lock receipt retained: {e}");}
+   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt,true){eprintln!("[Warning] Completed lock receipt retained: {e}");}
    Ok(())
   })
  }).await.map_err(|e|e.to_string())?
@@ -455,7 +456,7 @@ async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecov
    let mut inventory_guard=||{d.check()?;stage.check()?;for (i,e) in reviewed.iter().enumerate(){crate::publication::relative_verify(&stage,&format!("retired-{i:03}.package"),&e.sha256,e.bytes)?;}Ok(())};
    commit_edit_inventory(&d,&stage,Some(&prior),&next,&mut inventory_guard)?;
    complete_edit(&stage,&mut inventory_guard)?;
-   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt){eprintln!("[Warning] Completed deletion receipt retained: {e}");}
+   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt,true){eprintln!("[Warning] Completed deletion receipt retained: {e}");}
    Ok(())
   })
  }).await.map_err(|e|e.to_string())?
@@ -463,7 +464,7 @@ async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecov
 // Recover by rolling back an unfinished edit when the original inventory
 // is still present (or its exact backup is present). If next is committed,
 // verify all effects and finalize. Never execute a new deletion from a receipt.
-fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::recovery_store::AppRecovery,name:&str,execute:bool)->Result<String,String>{
+fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::recovery_store::AppRecovery,name:&str,execute:bool,expected_action:Option<&str>)->Result<String,String>{
  use crate::{publication as p,transaction::Observed};
  let bytes=recovery.load_edit_under_lock(name)?;
  let receipt:EditReceipt=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
@@ -482,7 +483,12 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
  if matches!(pending,Observed::Different|Observed::Unreadable){return Err("Partial inventory differs; manual review required".into())}
  let marker=b"SPARK metadata edit complete\n";
  let completion=p::observe(&stage.path().join("complete"),&edit_digest(marker),marker.len() as u64);
- if completion!=Observed::Missing{return Err("Edit completion marker already exists or is damaged".into())}
+ if completion==Observed::Exact{
+  if execute&&expected_action!=Some("Remove verified temporary files from a completed edit"){return Err("Recovery action changed since review".into())}
+  compact_edit(d,&stage,recovery,&receipt,execute)?;
+  return Ok(if execute{"Completed edit cleanup verified"}else{"Remove verified temporary files from a completed edit"}.into())
+ }
+ if completion!=Observed::Missing{return Err("Edit completion marker is damaged".into())}
  let mut guard=||{d.check()?;stage.check()};
  for (i,e) in receipt.targets.iter().enumerate(){
   let original=p::observe(&updates.path().join(&e.filename),&e.sha256,e.bytes);
@@ -491,25 +497,27 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
   else if next_present{if original!=Observed::Missing||retired!=Observed::Exact{return Err("Committed deletion target differs".into())}}
   else if !matches!((original,retired),(Observed::Exact,Observed::Missing)|(Observed::Missing,Observed::Exact)){return Err("Deletion target ambiguous; preserve for review".into())}
  }
- if !execute{return Ok(if next_present{"Finalize verified edit"}else{"Restore original packages and inventory"}.into())}
+ let action=if next_present{"Finalize verified edit"}else{"Restore original packages and inventory"};
+ if !execute{return Ok(action.into())}
+ if expected_action!=Some(action){return Err("Recovery action changed since review; review again".into())}
  if !next_present{
   if receipt.operation=="delete"{for (i,e) in receipt.targets.iter().enumerate(){let name=format!("retired-{i:03}.package");if p::observe(&stage.path().join(&name),&e.sha256,e.bytes)==Observed::Exact{p::relative_publish(&stage,&name,updates,&e.filename,&e.sha256,e.bytes,&mut guard)?;}}}
   if !prior_present{let old=receipt.prior.as_ref().ok_or("Missing original inventory")?;p::relative_publish(&stage,"inventory.previous",d.root(),usb_inventory::FILENAME,&edit_digest(old),old.len() as u64,&mut guard)?;}
   if usb_inventory::read_exact(d.root().path())?!=receipt.prior{return Err("Restored inventory differs".into())}
  }else{p::relative_verify(d.root(),usb_inventory::FILENAME,&next_hash,receipt.next.len() as u64)?;}
  complete_edit(&stage,&mut guard)?;
- if let Err(e)=compact_edit(d,&stage,recovery,&receipt){eprintln!("[Warning] Completed recovered edit retained: {e}");}
+ if let Err(e)=compact_edit(d,&stage,recovery,&receipt,true){eprintln!("[Warning] Completed recovered edit retained: {e}");}
  Ok(if next_present{"Edit finalized"}else{"Original packages restored"}.into())
 }
 #[tauri::command]
-pub async fn recover_usb_edit(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,name:String,confirmed:bool)->Result<String,String>{
+pub async fn recover_usb_edit(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,name:String,confirmed:bool,expected_action:Option<String>)->Result<String,String>{
  if confirmed&&!usb_execution_enabled(){return Err("USB writes disabled".into())}
  let recovery=recovery.inner().clone();let session=session.inner().clone();
  tauri::async_runtime::spawn_blocking(move||{
   let v=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&v.root))?;
   let state=session.0.lock().map_err(|_|"Installation session unavailable")?;
   if state.status.running{return Err("Installation in progress".into())}
-  recovery.with_exclusive(d.root(),||recover_edit(&d,&v,&recovery,&name,confirmed))
+  recovery.with_exclusive(d.root(),||recover_edit(&d,&v,&recovery,&name,confirmed,expected_action.as_deref()))
  }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -1023,10 +1031,12 @@ pub async fn list_usb_recovery(id:String,root:String,recovery:tauri::State<'_,st
   for entry in fs::read_dir(d.root().path()).map_err(|e|e.to_string())?{
    let entry=entry.map_err(|e|e.to_string())?;let name=entry.file_name();
    if let Some(n)=name.to_str().filter(|n|n.starts_with("SPARK-EDIT-")){
-    if crate::publication::observe(&entry.path().join("complete"),&edit_digest(b"SPARK metadata edit complete\n"),b"SPARK metadata edit complete\n".len() as u64)!=crate::transaction::Observed::Exact{
-     let status=recovery.with_exclusive(d.root(),||recover_edit(&d,&volume,&recovery,n,false)).map(|_|"Ready for edit recovery".to_string()).unwrap_or_else(|e|format!("Review required: {e}"));
-     rows.push(RecoveryCandidate{recovery_id:n.into(),status});
-    }continue
+    let done=crate::publication::observe(&entry.path().join("complete"),&edit_digest(b"SPARK metadata edit complete\n"),b"SPARK metadata edit complete\n".len() as u64)==crate::transaction::Observed::Exact;
+    if done&&matches!(recovery.has_edit_receipt(n),Ok(false)){continue}
+    if rows.len()>=64{return Err("Too many pending recovery records; manual review required".into())}
+    let status=recovery.with_exclusive(d.root(),||recover_edit(&d,&volume,&recovery,n,false,None)).map(|_|if done{"Ready for edit cleanup".to_string()}else{"Ready for edit recovery".to_string()}).unwrap_or_else(|e|format!("Review required: {e}"));
+    rows.push(RecoveryCandidate{recovery_id:n.into(),status});
+    continue
    }
    let Some(rid)=name.to_str().and_then(|n|n.strip_prefix("SPARK-TXN-"))else{continue};
    if rid.len()!=64||!rid.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){continue}

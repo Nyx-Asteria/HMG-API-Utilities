@@ -437,3 +437,7 @@ Replace, rather than supplement, hardcoded package log recognition with optional
 
 ## Transaction hardening — metadata receipts
 Metadata edit receipts now share the existing recovery byte and object quota; receipt cap increased to 12 MiB to accommodate serialized previous/next inventories. Completed lock/delete/recovered edits compact only exact verified stage payloads after durable completion, retaining USB marker and edit history; local receipt removed only after cleanup and exact verification. Changed inventory, foreign files, damaged or ambiguous payloads remain preserved. Interrupted cleanup can leave local evidence; explicit retry of completed receipts and full replacement rehearsal still pending. Fixed native tree snapshot test destructuring after unreadable-path reporting. Native compilation and tests pending.
+
+
+## Interrupted metadata cleanup review
+Completed metadata stages with retained local receipts now appear as Ready for edit cleanup if exact verification succeeds. Preview validates cleanup candidates without deleting; execution requires explicit confirmation and unchanged reviewed action (rollback/finalize/cleanup). Missing local receipt on completed marker is treated as historical completion; unknown or damaged evidence remains preserved. A successful retry removes only exact remaining staged payloads and local receipt; no recursive deletion. Recovery listing caps pending edit records. Full native validation outstanding; review binds action rather than a single-use exact state token, so further tightening may be needed.
