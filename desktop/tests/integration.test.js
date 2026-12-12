@@ -5,7 +5,7 @@ const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(x=>x[1]);
 assert.equal(new Set(ids).size,ids.length,"duplicate HTML IDs");
 for(const m of app.matchAll(/\$\("([^"]+)"\)/g))assert(ids.includes(m[1]),"Missing static element "+m[1]);
 const start=app.indexOf("function setInstallAvailability("),end=app.indexOf("function refreshInstallControls(",start);
-const ctx=vm.createContext({usbVolumes:[{}],usbBusy:false});
+const ctx=vm.createContext({usbVolumes:[{}],usbBusy:false,usbLockTask:null});
 vm.runInContext(app.slice(start,end)+"\nthis.apply=setInstallAvailability;",ctx);
 const wrap={classList:{contains:()=>true},setAttribute(k,v){this[k]=v;}},button={dataset:{blockReason:"Pinned release unavailable"},parentElement:wrap};
 ctx.apply(button,true);assert.equal(button.disabled,true);assert.equal(wrap.title,"Pinned release unavailable");
