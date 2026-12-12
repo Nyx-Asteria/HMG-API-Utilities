@@ -167,6 +167,46 @@ mod tests{
   fs::write(root.path().join(usb_inventory::FILENAME),bytes).unwrap();
   assert!(ensure_managed(&root).is_err());
  }
+ #[test]fn interrupted_inventory_migration_resumes_without_losing_lock_state(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let bytes=br#"{"schemaVersion":1,"builds":[{"filename":"example.zip","id":"example","version":"1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","locked":true}]}"#;
+  let old=root.path().join(usb_inventory::FILENAME);
+  fs::write(&old,bytes).unwrap();
+  // Simulate interruption after layout initialization, before inventory rename.
+  drop(initialize(&root).unwrap());
+  assert_eq!(read_inventory(&root).unwrap().as_deref(),Some(bytes.as_slice()));
+  assert!(InventoryRoute::open(&root).is_err());
+  assert!(ensure_managed(&root).unwrap());
+  assert!(!old.exists());
+  assert_eq!(read_inventory(&root).unwrap().as_deref(),Some(bytes.as_slice()));
+  assert!(!ensure_managed(&root).unwrap());
+ }
+ #[test]fn partial_unowned_layout_preserves_legacy_inventory_and_foreign_data(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let bytes=br#"{"schemaVersion":1,"builds":[]}"#;
+  let old=root.path().join(usb_inventory::FILENAME);fs::write(&old,bytes).unwrap();
+  let partial=root.create_child(DIRECTORY).unwrap();
+  let _transactions=partial.create_child(TRANSACTIONS).unwrap();
+  fs::write(partial.path().join("foreign"),b"keep").unwrap();
+  assert!(ensure_managed(&root).is_err());
+  assert_eq!(fs::read(&old).unwrap(),bytes);
+  assert_eq!(fs::read(partial.path().join("foreign")).unwrap(),b"keep");
+  assert!(!partial.path().join(OWNER).exists());
+ }
+ #[test]fn migration_keeps_legacy_recovery_evidence_discoverable(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let name=format!("SPARK-EDIT-{}","e".repeat(64));
+  let stage=create_stage(&root,&name).unwrap();
+  fs::write(stage.path().join("complete"),b"SPARK metadata edit complete\n").unwrap();
+  fs::write(stage.path().join("foreign"),b"keep").unwrap();
+  let path=stage.path().to_owned();drop(stage);
+  // Storage primitive alone does not authorize relocation or removal.
+  // The production caller excludes unresolved transactions before activation.
+  assert!(ensure_managed(&root).unwrap());
+  assert_eq!(stage_path(&root,&name).unwrap(),Some(path.clone()));
+  assert_eq!(fs::read(path.join("foreign")).unwrap(),b"keep");
+  assert_eq!(stages(&root).unwrap(),vec![path]);
+ }
  #[test]fn malformed_inventory_is_not_migrated(){
   let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
   let old=root.path().join(usb_inventory::FILENAME);fs::write(&old,b"invalid").unwrap();
