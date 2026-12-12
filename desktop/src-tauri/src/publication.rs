@@ -189,6 +189,20 @@ fn relative_sync(_dir:&crate::destination::HeldDirectory)->Result<(),String>{
 #[cfg(target_os="linux")]
 fn relative_sync(dir:&crate::destination::HeldDirectory)->Result<(),String>{dir.file().sync_all().map_err(|e|e.to_string())}
 
+// Read a bounded regular file through the same held-directory, no-follow path
+// used for transaction verification. No path-based fallback.
+#[cfg(any(target_os="linux",windows))]
+pub(crate) fn relative_read_bounded(dir:&crate::destination::HeldDirectory,name:&str,limit:u64)->Result<Vec<u8>,String>{
+ dir.check()?;
+ let f=relative_open(dir,name,false)?;
+ let size=f.metadata().map_err(|e|e.to_string())?.len();
+ if size>limit{return Err("Relative file exceeds inspection limit".into())}
+ let mut bytes=Vec::new();
+ f.take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+ if bytes.len() as u64!=size{return Err("Relative file changed during inspection".into())}
+ dir.check()?;
+ Ok(bytes)
+}
 #[cfg(any(target_os="linux",windows))]
 pub(crate) fn relative_verify(dir:&crate::destination::HeldDirectory,name:&str,hash:&str,size:u64)->Result<(),String>{
  let f=relative_open(dir,name,false)?;

@@ -378,6 +378,17 @@ fn commit_edit_inventory(d:&crate::destination::Destination,stage:&crate::destin
  if usb_inventory::read_exact(d.root().path())?.as_deref()!=Some(next){return Err("Inventory edit readback failed; receipt preserved".into())}
  Ok(())
 }
+// A lock edit affects one exact archive and its inventory record only.
+// Inspect the named file via the held updates directory; do not read unrelated ZIPs.
+fn inspect_lock_target(updates:&crate::destination::HeldDirectory,filename:&str,sha256:&str)->Result<(crate::archive::Candidate,u64),String>{
+ if !filename.to_ascii_lowercase().ends_with(".zip"){return Err("Lock target is not a package ZIP".into())}
+ let bytes=crate::publication::relative_read_bounded(updates,filename,crate::limits::PACKAGE)?;
+ let size=bytes.len() as u64;
+ let inspected=crate::archive::inspect(&bytes)?;
+ let mut candidates=inspected.candidates;
+ if candidates.len()!=1||candidates[0].path!="(archive root)"||candidates[0].sha256!=sha256{return Err("Package changed or not recognized".into())}
+ Ok((candidates.pop().unwrap(),size))
+}
 #[tauri::command]
 pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,filename:String,sha256:String,locked:bool,confirmed:bool)->Result<(),String>{
  if !confirmed{return Err("Explicit USB write confirmation required".into())}
@@ -389,15 +400,13 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
   recovery.with_exclusive(d.root(),||{
    require_editable_usb(&recovery,&d)?;
    let prior=usb_inventory::read_exact(d.root().path())?;
-   let (rows,warnings)=scan(d.root().path())?;
-   if warnings.iter().any(|w|w.contains("limited")){return Err("Incomplete inventory".into())}
-   let row=rows.iter().find(|r|r.filename==filename&&r.package.as_ref().is_some_and(|p|p.sha256==sha256)).ok_or("Package changed or not recognized")?;
-   let c=row.package.as_ref().unwrap();let updates=d.updates().ok_or("Missing updates directory")?;
-   let next=usb_inventory::change_lock(prior.as_deref(),&filename,c,locked)?;
+   let updates=d.updates().ok_or("Missing updates directory")?;
+   let (c,bytes)=inspect_lock_target(updates,&filename,&sha256)?;
+   let next=usb_inventory::change_lock(prior.as_deref(),&filename,&c,locked)?;
    if prior.as_deref()==Some(next.as_slice()){return Ok(())}
-   let receipt=EditReceipt{volume_id:v.id.clone(),root:v.root.clone(),capacity:v.capacity,operation:"lock".into(),targets:vec![crate::transaction_journal::FileIntent{filename:filename.clone(),sha256:sha256.clone(),bytes:row.bytes,package_id:c.id.clone(),version:c.version.clone(),locked}],prior:prior.clone(),next:next.clone()};
+   let receipt=EditReceipt{volume_id:v.id.clone(),root:v.root.clone(),capacity:v.capacity,operation:"lock".into(),targets:vec![crate::transaction_journal::FileIntent{filename:filename.clone(),sha256:sha256.clone(),bytes,package_id:c.id.clone(),version:c.version.clone(),locked}],prior:prior.clone(),next:next.clone()};
    let stage=create_edit_stage(&d,&recovery,&format!("{}:{}:{}:{}",v.id,filename,sha256,edit_digest(&next)),&receipt)?;
-   let mut guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(updates,&filename,&sha256,row.bytes)};
+   let mut guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(updates,&filename,&sha256,bytes)};
    commit_edit_inventory(&d,&stage,prior.as_deref(),&next,&mut guard)?;
    complete_edit(&stage,&mut guard)?;
    if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt,true){eprintln!("[Warning] Completed lock receipt retained: {e}");}
@@ -544,6 +553,27 @@ mod tests{
  #[test]fn volume_identity(){let a=Volume{id:"a".into(),root:"/mnt/usb".into(),label:"USB".into(),filesystem:"exFAT".into(),capacity:100,free:50};let mut b=a.clone();b.free=20;assert!(same_volume(&a,&b));b.id="b".into();assert!(!same_volume(&a,&b));}
  #[test]fn snapshot_detects_change(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();let (a,w)=scan(d.path()).unwrap();let m=usb_inventory::read(d.path());let old=destination_snapshot(&a,&w,&m).unwrap();fs::write(p.join("unrelated.txt"),b"x").unwrap();let (b,w)=scan(d.path()).unwrap();assert_ne!(old,destination_snapshot(&b,&w,&m).unwrap());}
  #[test]fn tree_detects_external_changes(){let d=tempfile::tempdir().unwrap();let (_,_,a,_)=tree_snapshot(d.path()).unwrap();fs::create_dir(d.path().join("NCPU_logs")).unwrap();fs::write(d.path().join("NCPU_logs/session.txt"),b"log").unwrap();let (rows,limited,b,_)=tree_snapshot(d.path()).unwrap();assert!(!limited);assert_ne!(a,b);assert!(rows.iter().any(|r|r.path=="NCPU_logs/session.txt"&&!r.directory&&r.bytes==3));}
+ #[test]fn lock_target_reads_only_exact_named_archive(){
+  use std::io::{Cursor,Write};
+  let temp=tempfile::tempdir().unwrap();
+  let path=temp.path().join("HMGAPI/updates");fs::create_dir_all(&path).unwrap();
+  let mut writer=zip::ZipWriter::new(Cursor::new(Vec::new()));
+  writer.start_file("mod.json",zip::write::SimpleFileOptions::default()).unwrap();
+  writer.write_all(br#"{"id":"example","name":"Example","version":"1.0","hmgapi":">=1.0"}"#).unwrap();
+  let bytes=writer.finish().unwrap().into_inner();
+  fs::write(path.join("target.zip"),&bytes).unwrap();
+  // The old all-file scan hit its limit on a large directory, regardless of target.
+  for i in 0..513{fs::write(path.join(format!("unrelated-{i}.zip")),b"not a zip").unwrap();}
+  let held=crate::destination::HeldDirectory::open(&path).unwrap();
+  let hash=edit_digest(&bytes);
+  let (candidate,size)=inspect_lock_target(&held,"target.zip",&hash).unwrap();
+  assert_eq!(candidate.id,"example");assert_eq!(size,bytes.len() as u64);
+  assert!(inspect_lock_target(&held,"target.zip",&"0".repeat(64)).is_err());
+  assert!(inspect_lock_target(&held,"../target.zip",&hash).is_err());
+  assert!(inspect_lock_target(&held,"unrelated-0.zip",&hash).is_err());
+  fs::write(path.join("target.zip"),b"changed").unwrap();
+  assert!(inspect_lock_target(&held,"target.zip",&hash).is_err());
+ }
  #[test]fn missing_dirs_not_created(){let d=tempfile::tempdir().unwrap();assert!(scan(d.path()).unwrap().0.is_empty());assert!(!d.path().join("HMGAPI").exists());}
  #[test]fn unknown_preserved(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();fs::write(p.join("keep.txt"),b"hello").unwrap();let (r,_)=scan(d.path()).unwrap();assert_eq!(r.len(),1);assert!(r[0].package.is_none());assert_eq!(fs::read(p.join("keep.txt")).unwrap(),b"hello");}
  #[cfg(target_os="linux")]
