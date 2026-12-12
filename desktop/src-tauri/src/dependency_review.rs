@@ -130,5 +130,14 @@ pub(crate) fn review(selected:&[Package],usb:&[Package])->Vec<Finding>{
  #[test]fn missing_unknown_version(){let mut a=p("a","1");a.requires.push(r("b >=2"));assert_eq!(review(&[a.clone()],&[])[0].status,"missing");assert_eq!(review(&[a,p("b","unknown")],&[])[0].status,"unresolved");}
  #[test]fn physical_bundle_choice(){let mut a=p("a","1");a.requires.push(serde_json::from_str(r#"{"id":"b","bundled":true}"#).unwrap());let b=p("b","1");let mut aa=a.clone();let mut bb=b.clone();bundle(&mut aa,"suite.zip");bundle(&mut bb,"suite.zip");assert_eq!(bundle_choices(&[vec![a.clone(),aa.clone()],vec![b.clone(),bb.clone()]]),vec![1,1]);assert!(!review(&[aa,bb],&[])[0].blocking);assert!(review(&[a,b],&[])[0].blocking);}
  #[test]fn usb_claims_do_not_prove_scope(){let mut a=p("a","1");a.requires.push(serde_json::from_str(r#"{"id":"b","repository":"https://github.com/a/b"}"#).unwrap());let mut b=p("b","1");b.selected=false;assert_eq!(review(&[a],&[b])[0].status,"unresolved");}
+ #[test]fn skipped_update_cannot_satisfy_dependency(){
+  let mut consumer=p("consumer","1");consumer.requires.push(r("dependency >=2"));
+  let mut old=p("dependency","1");old.selected=false;
+  let incoming=p("dependency","2");
+  assert!(review(&[consumer.clone()],&[old.clone()]).iter().any(|f|f.blocking&&f.status=="mismatch"));
+  assert!(!review(&[consumer.clone(),incoming],&[]).iter().any(|f|f.blocking));
+  consumer.requires=vec![r("dependency >=1")];
+  assert!(!review(&[consumer],&[old]).iter().any(|f|f.blocking));
+ }
  #[test]fn cycle(){let mut a=p("a","1");let mut b=p("b","1");a.requires.push(r("b"));b.requires.push(r("a"));assert!(review(&[a,b],&[]).iter().any(|x|x.status=="cycle"));}
 }

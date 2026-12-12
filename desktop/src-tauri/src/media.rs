@@ -731,14 +731,14 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   // and update targets. A changed review cannot silently reuse the answer.
   let review_bytes=serde_json::to_vec(&(&current.id,&current.root,current.capacity,&snapshot,planning_incoming.iter().map(|i|(&i.id,&i.version,&i.sha256,&i.filename)).collect::<Vec<_>>(),update_targets.iter().map(|t|(&t.repository,&t.package_id,&t.filename,&t.sha256)).collect::<Vec<_>>())).map_err(|e|e.to_string())?;
   let token=edit_digest(&review_bytes);
-  let effective=match locked_override{
-   Some(answer) if policy==LockedPolicy::Ask&&answer.token==token&&answer.policy!=LockedPolicy::Ask=>answer.policy,
-   Some(_)=>return Err("Locked-version review changed; retry the update".into()),
-   None=>policy,
-  };
+  let effective=crate::transfer_plan::resolve_locked_policy(policy,locked_override.as_ref().map(|a|(a.policy,a.token.as_str())),&token,!decisions.is_empty())?;
   let needs_choice=effective==LockedPolicy::Ask&&!decisions.is_empty();
   let skip:std::collections::HashSet<_>=if effective==LockedPolicy::Skip{decisions.iter().map(|d|d.index).collect()}else{std::collections::HashSet::new()};
+  // A skipped package must never supply a retirement permit, even if a
+  // malformed mixed selection repeats its internal package identity.
+  retirements.retain(|e|!skip.iter().any(|&i|planning_incoming[i].id.eq_ignore_ascii_case(&e.package_id)));
   let mut result=plan_with_skips(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",!update_indices.is_empty(),&skip);
+  if skip.iter().any(|&i|planning_incoming.iter().enumerate().any(|(j,x)|j!=i&&!skip.contains(&j)&&x.id.eq_ignore_ascii_case(&planning_incoming[i].id))){result.blockers.push("Skipped update overlaps another request for the same package; review selection".into());}
   for (i,step) in result.steps.iter_mut().enumerate(){
    if !update_indices.contains(&i)&&step.action=="copy"&&existing.iter().any(|e|e.id.as_deref()==Some(step.id.as_str())){
     result.blockers.push(format!("{}: ordinary installation cannot introduce an unreviewed second build",step.id));step.action="blocked".into();

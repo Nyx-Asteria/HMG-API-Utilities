@@ -30,6 +30,15 @@ pub(crate) fn locked_decisions(existing:&[Existing],incoming:&[Incoming],updates
   if locked_files.is_empty(){None}else{Some(LockedDecision{index,id:i.id.clone(),version:i.version.clone(),locked_files})}
  }).collect()
 }
+// Ask answers are usable only for the exact outstanding review and only
+// while the persisted policy remains Ask. Never reinterpret stale answers.
+pub(crate) fn resolve_locked_policy(policy:LockedPolicy,answer:Option<(LockedPolicy,&str)>,token:&str,has_decisions:bool)->Result<LockedPolicy,String>{
+ match answer{
+  Some((choice,provided)) if policy==LockedPolicy::Ask&&has_decisions&&provided==token&&choice!=LockedPolicy::Ask=>Ok(choice),
+  Some(_)=>Err("Locked-version review changed; retry the update".into()),
+  None=>Ok(policy),
+ }
+}
 pub(crate) fn plan_with_skips(existing:&[Existing],incoming:&[Incoming],free:u64,complete:bool,metadata_valid:bool,coexistence:bool,skip:&HashSet<usize>)->Plan{
  let active:Vec<_>=incoming.iter().enumerate().filter(|(i,_)|!skip.contains(i)).map(|(_,v)|v.clone()).collect();
  let mut result=plan(existing,&active,free,complete,metadata_valid,coexistence);
@@ -134,6 +143,14 @@ mod tests{
   assert!(result.blockers.is_empty());assert_eq!(result.steps[0].action,"skipped_locked");assert_eq!(result.steps[1].action,"copy");assert_eq!(result.required_bytes,100+2*1024*1024);
   assert!(result.steps[0].retire_after_verified_commit.is_empty());
   assert!(locked_decisions(&[old(Lock::Unknown)],&incoming,&updates).is_empty());
+ }
+ #[test]fn locked_review_rejects_stale_or_unrequested_answers(){
+  assert_eq!(resolve_locked_policy(LockedPolicy::Ask,Some((LockedPolicy::KeepBoth,"exact")),"exact",true).unwrap(),LockedPolicy::KeepBoth);
+  assert_eq!(resolve_locked_policy(LockedPolicy::Ask,Some((LockedPolicy::Skip,"exact")),"exact",true).unwrap(),LockedPolicy::Skip);
+  assert!(resolve_locked_policy(LockedPolicy::Ask,Some((LockedPolicy::Skip,"old")),"new",true).is_err());
+  assert!(resolve_locked_policy(LockedPolicy::Ask,Some((LockedPolicy::Skip,"exact")),"exact",false).is_err());
+  assert!(resolve_locked_policy(LockedPolicy::KeepBoth,Some((LockedPolicy::Skip,"exact")),"exact",true).is_err());
+  assert!(resolve_locked_policy(LockedPolicy::Ask,Some((LockedPolicy::Ask,"exact")),"exact",true).is_err());
  }
  #[test]fn historical_locks(){let mut i=new();i.intent=Intent::AddHistorical;i.supersedes=None;assert!(run(&[],&[i]).steps[0].lock_new);}
  #[test]fn unknown_file_collision(){let e=Existing{filename:"example-2.zip".into(),id:None,version:None,sha256:None,lock:Lock::Unknown};let mut i=new();i.intent=Intent::AddPreferred;assert_eq!(run(&[e],&[i]).steps[0].action,"blocked");}

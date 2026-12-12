@@ -32,3 +32,5 @@ console.log("Explicit operation authorization and nonmodal success checks passed
 assert(html.includes('id="locked-version-policy"'));
 assert(normal.includes("locked_review_token")&&normal.includes("lockedOverride"),"Ask answer must bind to native review");
 assert(normal.includes("skipped_locked")&&normal.includes("skipNotice"),"Skipped updates remain visible");
+
+assert(normal.includes('const completedRequests=requests.filter')&&normal.includes('for(const r of completedRequests)'),"Skipped requests must stay selected for retry");
