@@ -380,14 +380,14 @@ fn commit_edit_inventory(d:&crate::destination::Destination,stage:&crate::destin
 }
 // A lock edit affects one exact archive and its inventory record only.
 // Inspect the named file via the held updates directory; do not read unrelated ZIPs.
-fn inspect_lock_target(updates:&crate::destination::HeldDirectory,filename:&str,sha256:&str)->Result<(crate::archive::Candidate,u64),String>{
+fn inspect_lock_target(updates:&crate::destination::HeldDirectory,filename:&str,sha256:&str)->Result<(crate::archive::Candidate,u64,fs::File),String>{
  if !filename.to_ascii_lowercase().ends_with(".zip"){return Err("Lock target is not a package ZIP".into())}
- let bytes=crate::publication::relative_read_bounded(updates,filename,crate::limits::PACKAGE)?;
+ let (bytes,held)=crate::publication::relative_read_bounded(updates,filename,crate::limits::PACKAGE)?;
  let size=bytes.len() as u64;
  let inspected=crate::archive::inspect(&bytes)?;
  let mut candidates=inspected.candidates;
  if candidates.len()!=1||candidates[0].path!="(archive root)"||candidates[0].sha256!=sha256{return Err("Package changed or not recognized".into())}
- Ok((candidates.pop().unwrap(),size))
+ Ok((candidates.pop().unwrap(),size,held))
 }
 #[tauri::command]
 pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,session:tauri::State<'_,std::sync::Arc<InstallSession>>,id:String,root:String,filename:String,sha256:String,locked:bool,confirmed:bool)->Result<(),String>{
@@ -401,14 +401,25 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
    require_editable_usb(&recovery,&d)?;
    let prior=usb_inventory::read_exact(d.root().path())?;
    let updates=d.updates().ok_or("Missing updates directory")?;
-   let (c,bytes)=inspect_lock_target(updates,&filename,&sha256)?;
+   let (c,bytes,held_target)=inspect_lock_target(updates,&filename,&sha256)?;
    let next=usb_inventory::change_lock(prior.as_deref(),&filename,&c,locked)?;
    if prior.as_deref()==Some(next.as_slice()){return Ok(())}
    let receipt=EditReceipt{volume_id:v.id.clone(),root:v.root.clone(),capacity:v.capacity,operation:"lock".into(),targets:vec![crate::transaction_journal::FileIntent{filename:filename.clone(),sha256:sha256.clone(),bytes,package_id:c.id.clone(),version:c.version.clone(),locked}],prior:prior.clone(),next:next.clone()};
    let stage=create_edit_stage(&d,&recovery,&format!("{}:{}:{}:{}",v.id,filename,sha256,edit_digest(&next)),&receipt)?;
-   let mut guard=||{d.check()?;stage.check()?;crate::publication::relative_verify(updates,&filename,&sha256,bytes)};
+   // Windows relative_open grants read sharing only: keeping this exact
+   // verified file open denies concurrent write/delete for the whole edit.
+   // Linux cannot promise mandatory exclusion, so keep its repeated checks.
+   let mut guard=||{
+    d.check()?;stage.check()?;updates.check()?;
+    #[cfg(windows)]{
+     if held_target.metadata().map_err(|e|e.to_string())?.len()!=bytes{return Err("Held lock target changed".into())}
+     Ok(())
+    }
+    #[cfg(not(windows))]{crate::publication::relative_verify(updates,&filename,&sha256,bytes)}
+   };
    commit_edit_inventory(&d,&stage,prior.as_deref(),&next,&mut guard)?;
    complete_edit(&stage,&mut guard)?;
+   drop(held_target);
    if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt,true){eprintln!("[Warning] Completed lock receipt retained: {e}");}
    Ok(())
   })
@@ -582,11 +593,18 @@ mod tests{
   for i in 0..513{fs::write(path.join(format!("unrelated-{i}.zip")),b"not a zip").unwrap();}
   let held=crate::destination::HeldDirectory::open(&path).unwrap();
   let hash=edit_digest(&bytes);
-  let (candidate,size)=inspect_lock_target(&held,"target.zip",&hash).unwrap();
+  let (candidate,size,target_handle)=inspect_lock_target(&held,"target.zip",&hash).unwrap();
   assert_eq!(candidate.id,"example");assert_eq!(size,bytes.len() as u64);
   assert!(inspect_lock_target(&held,"target.zip",&"0".repeat(64)).is_err());
   assert!(inspect_lock_target(&held,"../target.zip",&hash).is_err());
   assert!(inspect_lock_target(&held,"unrelated-0.zip",&hash).is_err());
+  #[cfg(windows)]{
+   // The read-only sharing contract is the reason repeated hashes can be
+   // avoided on Windows, not a timestamp or an advisory cache.
+   assert!(fs::OpenOptions::new().write(true).open(path.join("target.zip")).is_err());
+   assert!(fs::rename(path.join("target.zip"),path.join("renamed.zip")).is_err());
+  }
+  drop(target_handle);
   fs::write(path.join("target.zip"),b"changed").unwrap();
   assert!(inspect_lock_target(&held,"target.zip",&hash).is_err());
  }
