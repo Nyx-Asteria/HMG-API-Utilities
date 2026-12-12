@@ -61,3 +61,19 @@ assert(normal.includes('const completedRequests=requests.filter')&&normal.includ
  assert(pages.includes("m.tag")&&pages.includes("Unavailable"),"Unavailable pins stay explicit");
  console.log("Dedicated collection page structural checks passed");
 }
+
+// Exercise real shared navigation functions with minimal DOM doubles.
+{
+ const from=app.indexOf("function basePage()"),to=app.indexOf("async function controlWindow",from);
+ const hub={id:"hub",hidden:false,querySelectorAll:()=>[replacement],querySelector:()=>null};
+ const usb={id:"usb",hidden:true},chrome={"window-back":{},"window-page-title":{}};
+ const oldFocus={isConnected:true,focus(){this.focused=true;}},replacement={isConnected:true,dataset:{collectionName:"Renamed"},focus(){this.focused=true;}};
+ const doc={activeElement:oldFocus};
+ const main={scrollTop:142,append(n){n.isConnected=true;}};
+ const page={dataset:{pageTitle:"Original"},collectionName:"Renamed",isConnected:false,focus(){doc.activeElement=this;},remove(){this.isConnected=false;}};
+ const ctx=vm.createContext({document:doc,main,window:{matchMedia:()=>({matches:true})},pageStack:[],pageScroll:new Map(),activePage:"hub",$:id=>({hub,usb,...chrome})[id]});
+ vm.runInContext(app.slice(from,to)+"\nthis.push=pushPage;this.pop=popPage;",ctx);
+ ctx.push(page);assert.equal(main.scrollTop,0);assert.equal(hub.hidden,true);assert.equal(chrome["window-page-title"].textContent,"Original");
+ main.scrollTop=77;oldFocus.isConnected=false;ctx.pop(page);assert.equal(main.scrollTop,142);assert.equal(hub.hidden,false);assert.equal(replacement.focused,true);assert.equal(chrome["window-back"].hidden,true);
+ console.log("Shared collection navigation and replacement focus regression passed");
+}

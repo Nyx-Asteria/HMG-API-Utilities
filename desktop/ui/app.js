@@ -52,7 +52,9 @@ function popPage(node){
   const entry=pageStack.at(-1);if(!entry||entry.node!==node)return;
   pageStack.pop();node.remove();entry.origin.hidden=false;main.scrollTop=entry.scroll;
   updatePageChrome();animatePage(entry.origin,true);
-  if(entry.focus?.isConnected)entry.focus.focus({preventScroll:true});
+  const fallback=node.collectionName?Array.from(entry.origin.querySelectorAll("[data-collection-name]")).find(b=>b.dataset.collectionName===node.collectionName)||entry.origin.querySelector("[data-collection-create]"):null;
+  const focus=entry.focus?.isConnected?entry.focus:fallback;
+  if(focus?.isConnected)focus.focus({preventScroll:true});
 }
 async function controlWindow(action){
   try{await invoke("window_control",{action});}catch(e){$("status").textContent="Window control failed: "+String(e);}
@@ -70,7 +72,7 @@ async function change(key,value){
 document.querySelectorAll("#main-nav button").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.page)));
 function enterUSB(){
  if(activePage==="usb")return;
- mainReturn={page:activePage,node:visiblePage(),scroll:main.scrollTop};
+ mainReturn={page:activePage,node:visiblePage(),scroll:main.scrollTop,focus:document.activeElement};
  mainReturn.node.hidden=true;activePage="usb";$("usb").hidden=false;main.scrollTop=0;
  $("navigation-shell").classList.add("usb-open");$("main-nav").inert=true;$("usb-nav").inert=false;
  $("window-back").hidden=true;$("window-page-title").hidden=true;
@@ -82,6 +84,7 @@ function leaveUSB(target){
  $("usb").hidden=true;$("navigation-shell").classList.remove("usb-open");$("main-nav").inert=false;$("usb-nav").inert=true;
  const old=mainReturn;mainReturn=null;activePage=old?.page||"hub";if(old){old.node.hidden=false;main.scrollTop=old.scroll;}else $(activePage).hidden=false;
  updatePageChrome();animateUSBPage(true);
+ if(old?.focus?.isConnected)old.focus.focus({preventScroll:true});else if(old?.node?.classList.contains("detail-page"))old.node.focus({preventScroll:true});
  if(target&&target!==activePage)navigate(target);
 }
 function animateUSBPage(back){if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)visiblePage().animate?.([{transform:"translateX("+(back?-16:16)+"px)"},{transform:"translateX(0)"}],{duration:500,easing:"cubic-bezier(.22,1,.36,1)"});}
@@ -274,18 +277,23 @@ function drawCollections(){
  const head=el("div");head.className="actions";root.append(head);
  if(!collectionsReady){root.append(el("p","Collections unavailable or loading."));return;}
  const groups=collectionState.collections;
- const create=el("button","New collection");create.disabled=collectionBusy;create.dataset.collectionEdit="true";create.onclick=async()=>{const identity=await collectionIdentity("New collection");if(identity&&await saveCollectionChange(gs=>{requireUniqueCollection(gs,identity.name);gs.push({...identity,members:[]});})){if(activePage==="hub"&&visiblePage()===basePage()&&$("collections").getAttribute("aria-pressed")==="true")openCollectionDetails(identity.name);}};head.append(create);
+ const create=el("button","New collection");create.disabled=collectionBusy;create.dataset.collectionEdit="true";create.dataset.collectionCreate="true";create.onclick=async()=>{const identity=await collectionIdentity("New collection");if(identity&&await saveCollectionChange(gs=>{requireUniqueCollection(gs,identity.name);gs.push({...identity,members:[]});})){if(activePage==="hub"&&visiblePage()===basePage()&&$("collections").getAttribute("aria-pressed")==="true")openCollectionDetails(identity.name);}};head.append(create);
  if(!groups.length){root.append(el("h2","No collections"),el("p","Create a collection or select packages to add."));return;}
  for(const c of groups){
   const row=el("article"),identity=el("button"),right=el("div");row.className="collection-list-row";identity.className="collection-identity";identity.type="button";identity.dataset.collectionName=c.name;identity.append(el("strong",c.name),el("span",c.author||"Local collection"));
-  const open=()=>openCollectionDetails(c.name);identity.onclick=open;row.onclick=e=>{if(!e.target.closest("button,.install-tooltip"))open();};right.className="collection-list-actions";right.append(el("span",c.members.length+" package"+(c.members.length===1?"":"s")),collectionInstall(c));row.append(identity,right);root.append(row);
+  const open=()=>{identity.focus({preventScroll:true});openCollectionDetails(c.name);};identity.onclick=open;row.onclick=e=>{if(!e.target.closest("button,.install-tooltip"))open();};right.className="collection-list-actions";right.append(el("span",c.members.length+" package"+(c.members.length===1?"":"s")),collectionInstall(c));row.append(identity,right);root.append(row);
  }
 }
 function openCollectionDetails(name){
  if(!collectionState.collections.some(c=>c.name===name))return;
  const d=makeDialog(name);d.classList.add("collection-page");
+ let lastGroup=null,lastSources=null,lastReady=null;
  function draw(){
   const group=collectionState.collections.find(c=>c.name===name);
+  if(lastGroup===group&&lastSources===sources&&lastReady===collectionsReady)return;
+  lastGroup=group;lastSources=sources;lastReady=collectionsReady;
+  const focused=d.contains(document.activeElement)?document.activeElement.dataset.collectionFocus:null;
+  const scroll=d.isConnected&&visiblePage()===d?main.scrollTop:null;
   d.replaceChildren();
   if(!group){d.append(el("h1","Collection unavailable"),el("p","This collection no longer exists."));return;}
   d.dataset.pageTitle=group.name;
@@ -293,7 +301,7 @@ function openCollectionDetails(name){
   const heading=el("div");heading.className="collection-heading";heading.append(el("h1",group.name),el("p",(group.author||"Local collection")+" · "+group.members.length+" package"+(group.members.length===1?"":"s")));
   const head=el("div");head.className="actions collection-page-actions";
   const edit=packageActionIcon("edit","Edit collection"),remove=packageActionIcon("trash","Delete collection "+group.name);
-  edit.disabled=remove.disabled=collectionBusy;edit.dataset.collectionEdit=remove.dataset.collectionEdit="true";
+  edit.disabled=remove.disabled=collectionBusy;edit.dataset.collectionEdit=remove.dataset.collectionEdit="true";edit.dataset.collectionFocus="edit";remove.dataset.collectionFocus="delete";
   edit.onclick=async()=>{const identity=await collectionIdentity("Edit collection",group);if(identity&&await saveCollectionChange(gs=>{requireUniqueCollection(gs,identity.name,group.name);const current=gs.find(c=>c.name===group.name);if(!current)throw Error("Collection no longer exists.");Object.assign(current,identity);})){name=identity.name;d.collectionName=name;if(d.isConnected){draw();if(activePage!=="usb")updatePageChrome();}}};
   remove.onclick=async()=>{if(collectionBusy)return;if(await saveCollectionChange(gs=>{const index=gs.findIndex(c=>c.name===group.name);if(index<0)throw Error("Collection no longer exists.");gs.splice(index,1);})){if(d.isConnected&&activePage!=="usb")d.close();}};
   head.append(collectionInstall(group,"Install collection"),edit,remove);top.append(heading,head);d.append(top);
@@ -306,10 +314,11 @@ function openCollectionDetails(name){
   const automatic=el("option",p?mode+(preferred?" · "+preferred.tag_name:""):"Latest Release");automatic.value="";version.append(automatic);
   const history=p?packageReleaseHistory(s,p):[];for(const release of history){const opt=el("option",release.tag_name+(release.prerelease?" · Prerelease":""));opt.value=release.tag_name;version.append(opt);}
   if(m.tag&&!history.some(r=>r.tag_name===m.tag)){const missing=el("option",m.tag+" · Unavailable");missing.value=m.tag;version.append(missing);}
-  version.value=m.tag||"";version.disabled=!p||collectionBusy;version.dataset.collectionEdit="true";version.dataset.collectionBlocked=String(!p);version.onchange=()=>saveCollectionChange(gs=>{const member=gs.find(c=>c.name===group.name)?.members.find(x=>x.repository===m.repository&&x.packageId===m.packageId);if(!member)throw Error("Collection member no longer exists.");member.tag=version.value||null;});
-  del.disabled=collectionBusy;del.dataset.collectionEdit="true";del.title="Remove from collection only";del.onclick=()=>saveCollectionChange(gs=>{const c=gs.find(x=>x.name===group.name);if(!c)throw Error("Collection no longer exists.");c.members=c.members.filter(x=>x.repository!==m.repository||x.packageId!==m.packageId);});
+  version.value=m.tag||"";version.disabled=!p||collectionBusy;version.dataset.collectionEdit="true";version.dataset.collectionFocus=JSON.stringify([m.repository,m.packageId,"version"]);version.dataset.collectionBlocked=String(!p);version.onchange=()=>saveCollectionChange(gs=>{const member=gs.find(c=>c.name===group.name)?.members.find(x=>x.repository===m.repository&&x.packageId===m.packageId);if(!member)throw Error("Collection member no longer exists.");member.tag=version.value||null;});
+  del.disabled=collectionBusy;del.dataset.collectionEdit="true";del.dataset.collectionFocus=JSON.stringify([m.repository,m.packageId,"remove"]);del.title="Remove from collection only";del.onclick=()=>saveCollectionChange(gs=>{const c=gs.find(x=>x.name===group.name);if(!c)throw Error("Collection no longer exists.");c.members=c.members.filter(x=>x.repository!==m.repository||x.packageId!==m.packageId);});
   controls.append(version,del);row.append(info,controls);root.append(row);
  }
+ if(scroll!==null){main.scrollTop=scroll;if(focused){const target=Array.from(d.querySelectorAll("[data-collection-focus]")).find(b=>b.dataset.collectionFocus===focused);if(target&&!target.disabled)target.focus({preventScroll:true});else d.focus({preventScroll:true});}}
  }
  d.collectionName=name;d.refreshCollectionDetails=draw;draw();d.showModal();
 }
