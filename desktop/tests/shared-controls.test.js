@@ -1,0 +1,14 @@
+// Shared control contract; actual WebView rendering remains physical acceptance.
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path");
+const css=fs.readFileSync(path.join(__dirname,"../ui/theme.css"),"utf8");
+assert.match(css,/--checkbox-size:22px/);
+assert.match(css,/input\[type=checkbox\]\{[^}]*width:var\(--checkbox-size\)[^}]*height:var\(--checkbox-size\)/s);
+assert.match(css,/input\[type=checkbox\]:checked,input\[type=checkbox\]:indeterminate\{background:var\(--accent\)/);
+assert.match(css,/input\[type=checkbox\]:focus-visible\{outline:2px solid var\(--accent\)/);
+assert.match(css,/input\[type=checkbox\]:disabled\{opacity:\.45;cursor:not-allowed/);
+assert.match(css,/@media\(forced-colors:active\)\{input\[type=checkbox\]\{appearance:auto/);
+assert.match(css,/\.manifest-dialog input:not\(\[type=checkbox\]\)/);
+assert.match(css,/\.trash-action::before\{[^}]*clip-path 400ms cubic-bezier\(\.22,1,\.36,1\)/);
+assert.match(css,/\.trash-lid\{[^}]*transform 320ms cubic-bezier\(\.22,1,\.36,1\)/);
+console.log("Shared checkbox and approved trash animation contract passed");
