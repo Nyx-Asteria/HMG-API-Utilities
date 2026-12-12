@@ -960,6 +960,7 @@ pub(crate) fn execute_fresh(
    finish_retirement(&destination,&stage,stored)?;
    crate::recovery_store::mark_complete(local,&stored.id)?;
    let cleanup=if stored.intent.retirements.is_empty(){stage.compact_completed(&destination,stored)}else{usb_inventory::retirement_inventory(&stored.intent,&stored.payload).and_then(|bytes|stage.compact_retirement(&destination,stored,&bytes))};
+   let cleanup=cleanup.and_then(|_|stage.remove_compacted(&destination,stored));
    if let Err(e)=cleanup{eprintln!("[Warning] Completed USB stage retained: {e}");}
    if let Err(e)=crate::recovery_store::reclaim_completed(local){eprintln!("[Warning] Completed local payload retained: {e}");}
   }
@@ -1165,13 +1166,15 @@ pub async fn list_usb_recovery(id:String,root:String,recovery:tauri::State<'_,st
    if rid.len()!=64||!rid.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){continue}
    if rows.len()>=64{return Err("Too many transaction directories; manual review required".into())}
    let result=recovery.with_stored(d.root(),rid,|_,stored|{
-    let stage=crate::owned_stage::OwnedStage::reopen(&d,stored)?;
     if stored.completed()?{
      if stored.intent.volume_id!=volume.id||stored.intent.root!=volume.root||stored.intent.capacity!=volume.capacity{return Err("Completion belongs to another volume".into())}
+     if stored.stage_cleanup_authorized()?&&fs::read_dir(&path).map_err(|e|e.to_string())?.next().is_none(){return Ok("Verified complete")}
+     let stage=crate::owned_stage::OwnedStage::reopen(&d,stored)?;
      stage.check(&d)?;stage.review_entries(stored)?;
      // Historical completion remains valid after authorized package edits.
      return Ok("Verified complete")
     }
+    let stage=crate::owned_stage::OwnedStage::reopen(&d,stored)?;
     review_resume(&volume,&d,stored,&stage)?;
     Ok("Ready for recovery")
    });
@@ -1212,6 +1215,7 @@ fn execute_resume(recovery:&crate::recovery_store::AppRecovery,id:&str,root:&str
    finish_retirement(&d,&stage,stored)?;
    crate::recovery_store::mark_complete(local,&stored.id)?;
    let cleanup=if stored.intent.retirements.is_empty(){stage.compact_completed(&d,stored)}else{usb_inventory::retirement_inventory(&stored.intent,&stored.payload).and_then(|bytes|stage.compact_retirement(&d,stored,&bytes))};
+   let cleanup=cleanup.and_then(|_|stage.remove_compacted(&d,stored));
    if let Err(e)=cleanup{eprintln!("[Warning] Completed USB stage retained: {e}");}
    if let Err(e)=crate::recovery_store::reclaim_completed(local){eprintln!("[Warning] Completed local payload retained: {e}");}
   }

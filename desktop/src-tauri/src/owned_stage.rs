@@ -161,6 +161,20 @@ mod tests{
   stage.compact_completed(&d,&stored).unwrap();
   assert_eq!(fs::read(d.updates().unwrap().path().join("a.zip")).unwrap(),b"package");
  }
+ #[test]fn completed_compaction_removes_stage_without_touching_package(){
+  let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();
+  let stored=fixture(local.path());let mut d=Destination::open(t.path()).unwrap();d.ensure_updates().unwrap();
+  let stage=OwnedStage::create(&d,&stored).unwrap();let path=stage.path().to_owned();
+  fs::write(d.updates().unwrap().path().join("a.zip"),b"package").unwrap();
+  fs::write(d.root().path().join("SPARK-Inventory.json"),b"new").unwrap();
+  recovery_store::mark_complete(local.path(),&stored.id).unwrap();
+  stage.compact_completed(&d,&stored).unwrap();
+  stage.remove_compacted(&d,&stored).unwrap();
+  assert!(!path.exists());
+  assert!(stored.completed().unwrap());assert!(stored.stage_cleanup_authorized().unwrap());
+  assert_eq!(fs::read(d.updates().unwrap().path().join("a.zip")).unwrap(),b"package");
+  assert_eq!(fs::read(d.root().path().join("SPARK-Inventory.json")).unwrap(),b"new");
+ }
  #[test]fn interrupted_cleanup_requires_durable_permit(){
   let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();
   let stored=fixture(local.path());let d=Destination::open(t.path()).unwrap();
