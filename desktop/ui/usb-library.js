@@ -14,20 +14,34 @@
  }
  // Known package classification requires an exact export folder, never a filename prefix.
  const packageFolders={ncpu_logs:"NCPU",cpul_logs:"NCPU",nwp_logs:"NWP",wcp_logs:"NWP",stbt_logs:"STBT",comfort_logs:"Comfort"};
+ const diagnosticCategories=["HMG-API Core","HMG-API Daemon","Android Logcat","HMG-API Logcat","HMG-API Diagnostics"];
+ function rawExport(path){
+  const parts=path.split("/"),i=parts[0]?.toLowerCase()==="hmgapi"?1:0;
+  const match=parts[i]?.match(/^HMGAPI-RAW-LOGS-(\d{8})-(\d{6})$/i);
+  return match?{root:parts.slice(0,i+1).join("/"),relative:parts.slice(i+1).join("/"),stamp:match[1]+"-"+match[2]}:null;
+ }
  function logCategory(path){
   if(typeof path!=="string"||internal(path))return null;
-  const parts=path.split("/"),name=parts.pop()||"",folders=parts.map(x=>x.toLowerCase());
-  const session=/_Session_\d+_(Short|Long)(?:\.(log|txt))?$/i.test(name);
-  const text=/\.(log|txt|json)$/i.test(name);
+  const parts=path.split("/"),name=parts.pop()||"",folders=parts.map(x=>x.toLowerCase()),lower=name.toLowerCase();
+  const session=/_Session_\d+_(Short|Long)(?:\.(log|txt))?$/i.test(name),rotation=/\.log\.\d{1,6}$/i.test(name);
+  const text=/\.(log|txt|json)$/i.test(name)||rotation;
   if(!text&&!session)return null;
   const known=[...new Set(folders.map(x=>Object.hasOwn(packageFolders,x)?packageFolders[x]:null).filter(Boolean))];
-  if(known.length===1)return known[0];
-  if(known.length>1)return "Unknown";
-  const reportFolder=folders.some(x=>/^(car[_ -]?reports?)$/.test(x));
-  const core=folders[0]==="hmgapi";
-  if(core&&(reportFolder||/^car[_ -]?report(?:[_ -].*)?\.(txt|json|log)$/i.test(name)))return "Car Report";
-  if(core&&folders.slice(1).some(x=>/^(logs|hmgapi_logs)$/.test(x)))return "Other HMG-API Official";
-  if(/\.log$/i.test(name)||session||folders.some(x=>/^(logs|.+_logs|car[_ -]?reports?)$/.test(x))||/^(log|crash|session|car[_ -]?report)(?:[_ -]|\.)/i.test(name))return "Unknown";
+  if(known.length===1)return known[0];if(known.length>1)return "Unknown";
+  const raw=rawExport(path),core=folders[0]==="hmgapi",legacy=core&&/^(logs|hmgapi_logs)$/.test(folders[1]||"");
+  const report=/^car[_ -]?report(?:[_ -].*)?\.(txt|json|log)$/i.test(name);
+  if((core&&/^(car[_ -]?reports?)$/.test(folders[1]||""))||(raw&&/^reports\//i.test(raw.relative)&&report))return "Car Report";
+  if(raw&&/^mods\/wireless-carplay-aa\//i.test(raw.relative)&&(/\.log$/i.test(name)||rotation||session))return "NWP";
+  const direct=raw&&!raw.relative.includes("/")||legacy&&folders.length===2;
+  if(direct){
+   if(/^hmgapi-log\.log(?:\.\d{1,6})?$/.test(lower))return "HMG-API Core";
+   if(/^hmgapid\.log(?:\.\d{1,6})?$/.test(lower))return "HMG-API Daemon";
+   if(lower==="android-logcat.txt")return "Android Logcat";
+   if(lower==="hmgapi-filtered-logcat.txt")return "HMG-API Logcat";
+   if(raw&&(lower==="collection.txt"||lower==="hmgapi-settings.json"))return "HMG-API Diagnostics";
+  }
+  if(raw&&/^mods\/[^/]+\/[^/]+\.json$/i.test(raw.relative))return "HMG-API Diagnostics";
+  if(/\.log$/i.test(name)||rotation||session||folders.some(x=>/^(logs|.+_logs|car[_ -]?reports?)$/.test(x))&&/\.(log|txt)$/i.test(name)||/^(log|crash|session)(?:[_ -]|\.)/i.test(name))return "Unknown";
   return null;
  }
  function internal(path){return path.split("/").some(x=>/^\.SPARK$/i.test(x)||/^SPARK-(?:Inventory\.json|TXN-|EDIT-)/i.test(x));}
@@ -46,24 +60,31 @@
   });
  }
  function newestLogGroups(entries,category){
-  if(["Car Report","Unknown","Other HMG-API Official"].includes(category))return [...entries].sort((a,b)=>(b.modified||0)-(a.modified||0)||a.path.localeCompare(b.path)).map(e=>({name:e.path.split("/").at(-1),files:[{...e,kind:"log",label:"Open"}]}));
-  return groupLogs(entries).sort((a,b)=>Math.max(...b.files.map(f=>f.modified||0))-Math.max(...a.files.map(f=>f.modified||0))||b.name.localeCompare(a.name,undefined,{numeric:true}));
+  const rawGroups=new Map(),ordinary=[];
+  for(const e of entries){const raw=rawExport(e.path);if(!raw||(!diagnosticCategories.includes(category)&&category!=="Car Report")){ordinary.push(e);continue;}
+   if(!rawGroups.has(raw.root))rawGroups.set(raw.root,{name:raw.stamp.slice(0,4)+"-"+raw.stamp.slice(4,6)+"-"+raw.stamp.slice(6,8)+" "+raw.stamp.slice(9,11)+":"+raw.stamp.slice(11,13)+":"+raw.stamp.slice(13,15),collection:true,stamp:raw.stamp,files:[]});
+   rawGroups.get(raw.root).files.push({...e,kind:"log",label:raw.relative});
+  }
+  const groups=diagnosticCategories.includes(category)||["Car Report","Unknown"].includes(category)?ordinary.map(e=>({name:e.path.split("/").at(-1),files:[{...e,kind:"log",label:"Open"}]})):groupLogs(ordinary);
+  for(const g of rawGroups.values()){g.files.sort((a,b)=>a.path.localeCompare(b.path,undefined,{numeric:true}));groups.push(g);}
+  return groups.sort((a,b)=>a.stamp&&b.stamp?b.stamp.localeCompare(a.stamp):Math.max(...b.files.map(f=>f.modified||0))-Math.max(...a.files.map(f=>f.modified||0))||b.name.localeCompare(a.name,undefined,{numeric:true}));
  }
- const labels={NCPU:"CarPlay Ultra",NWP:"Wireless Projection",STBT:"Standalone Turn By Turn",Comfort:"Comfort","Car Report":"Car Report","Other HMG-API Official":"HMG-API",Unknown:"Unknown"};
- function visibleCategories(entries){const present=new Set(entries.filter(e=>!e.directory&&!internal(e.path)).map(e=>logCategory(e.path)));return ["NCPU","STBT","NWP","Comfort","Car Report","Other HMG-API Official","Unknown"].filter(c=>present.has(c));}
+ const labels={NCPU:"CarPlay Ultra",NWP:"Wireless Projection",STBT:"Standalone Turn By Turn",Comfort:"Comfort","Car Report":"Car Report",Unknown:"Unknown"};
+ for(const c of diagnosticCategories)labels[c]=c;
+ function visibleCategories(entries){const present=new Set(entries.filter(e=>!e.directory&&!internal(e.path)).map(e=>logCategory(e.path)));return ["NCPU","STBT","NWP","Comfort",...diagnosticCategories,"Car Report","Unknown"].filter(c=>present.has(c));}
  function diagnosticPaths(entries){return [...new Set(entries.filter(e=>!e.directory&&!internal(e.path)&&logCategory(e.path)).map(e=>e.path))].sort();}
  function severity(line){const m=String(line).match(/^\s*\[(status|warning|error)\]/i);return m?m[1].toLowerCase():null;}
  // Temporary 1.0 artwork association; ambiguous matches use generated artwork.
  function matchLogArtwork(category,sources){
-  const aliases={NCPU:["carplay ultra","ncpu","cpul"],NWP:["wireless projection","wireless carplay","wireless carplay + aa","nwp","wcp"],STBT:["standalone turn by turn","standalone tbt","stbt"],Comfort:["comfort"],"Other HMG-API Official":["hmg-api","hmgapi"]};
+  const aliases={NCPU:["nyx carplay ultra","carplay ultra","ncpu","cpul"],NWP:["nyx wireless projection","wireless projection","wireless carplay","wireless carplay + aa","nwp","wcp"],STBT:["standalone turn by turn","standalone tbt","stbt"],Comfort:["comfort"],"Other HMG-API Official":["hmg-api","hmgapi"]};
   const normalize=x=>String(x||"").toLowerCase().replace(/[-_]+/g," ").replace(/\s+/g," ").trim();
-  const names=(aliases[category]||[]).map(normalize);
+  const names=(diagnosticCategories.includes(category)?["hmg-api","hmgapi"]:aliases[category]||[]).map(normalize);
   return sources.flatMap(s=>(s.packages||[]).filter(p=>[p.name,p.id,p.internalId].some(x=>names.includes(normalize(x)))).map(p=>({s,p})));
  }
  function logGroupSummary(groups){
   const sessions=groups.filter(g=>g.files.some(f=>f.kind==="short"||f.kind==="long")).length;
-  const files=groups.length-sessions;
-  return [sessions?sessions+" session"+(sessions===1?"":"s"):"",files?files+" standalone file"+(files===1?"":"s"):""].filter(Boolean).join(" · ")||"0 files";
+  const collections=groups.filter(g=>g.collection).length,files=groups.length-sessions-collections;
+  return [collections?collections+" collection"+(collections===1?"":"s"):"",sessions?sessions+" session"+(sessions===1?"":"s"):"",files?files+" standalone file"+(files===1?"":"s"):""].filter(Boolean).join(" · ")||"0 files";
  }
  function updateCandidate(installed,preferred,compare){
   if(!installed||!preferred?.tag_name)return {state:"unavailable"};

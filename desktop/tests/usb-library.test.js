@@ -35,7 +35,7 @@ assert.equal(U.logCategory("random/NCPU_Session_1_Short.log"),"Unknown");
 assert.equal(U.logCategory("NCPU_backup/a.log"),"Unknown");
 assert.equal(U.logCategory("hmgapi/updates/manifest.json"),null);
 assert.equal(U.logCategory("HMGAPI/other/test.log"),"Unknown");
-assert.equal(U.logCategory("HMGAPI/logs/core.log"),"Other HMG-API Official");
+assert.equal(U.logCategory("HMGAPI/logs/core.log"),"Unknown");
 assert.equal(U.logCategory("HMGAPI/CarReports/report.json"),"Car Report");
 assert.equal(U.logCategory("NCPU_logs/NWP_logs/conflict.log"),"Unknown");
 assert.equal(U.logCategory("nCpU_LoGs/a.log"),"NCPU");
@@ -82,4 +82,14 @@ assert(!U.internal("SPARK-notes/session.log"));
  U.reconcileTreeExpansion(expanded,{entries});assert(!expanded.has("gone"));assert(expanded.has("a/x"));
  assert.equal(U.visibleTreeRows(Array.from({length:9000},(_,i)=>({path:"f"+i})),new Set()).length,8192);
  console.log("Nested USB tree expansion, internal filtering, bounds and pruning passed");
+}
+
+{
+ const a="HMGAPI-RAW-LOGS-20261119-143035/",b="HMGAPI/HMGAPI-RAW-LOGS-20261120-101112/";
+ const cases={"hmgapi-log.log":"HMG-API Core","hmgapi-log.log.1":"HMG-API Core","hmgapid.log":"HMG-API Daemon","hmgapid.log.2":"HMG-API Daemon","android-logcat.txt":"Android Logcat","hmgapi-filtered-logcat.txt":"HMG-API Logcat","collection.txt":"HMG-API Diagnostics","hmgapi-settings.json":"HMG-API Diagnostics","mods/example/config.json":"HMG-API Diagnostics","reports/car-report-synthetic.json":"Car Report","mods/wireless-carplay-aa/session.log":"NWP","mods/unknown/session.log":"Unknown","random.json":null,"random.txt":null};
+ for(const [name,category] of Object.entries(cases)){assert.equal(U.logCategory(a+name),category);assert.equal(U.logCategory(b+name),category);}
+ assert.equal(U.logCategory("random/hmgapi-settings.json"),null);assert.equal(U.logCategory("HMGAPI/updates/manifest.json"),null);assert.equal(U.logCategory(".SPARK/"+a+"hmgapi-log.log"),null);
+ const groups=U.newestLogGroups([{path:a+"hmgapi-log.log"},{path:a+"hmgapi-log.log.1"},{path:b+"hmgapi-log.log"}],"HMG-API Core");assert.equal(groups.length,2);assert.equal(groups[0].files[0].path,b+"hmgapi-log.log");assert.equal(groups[1].files.length,2);assert.equal(U.logGroupSummary(groups),"2 collections");
+ assert.equal(U.matchLogArtwork("NCPU",[{packages:[{name:"Nyx CarPlay Ultra"}]}]).length,1);assert.equal(U.matchLogArtwork("NWP",[{packages:[{name:"Nyx Wireless Projection"}]}]).length,1);assert.equal(U.matchLogArtwork("HMG-API Daemon",[{packages:[{name:"HMG-API"}]}]).length,1);
+ console.log("Timestamped diagnostic exports, category separation and artwork aliases passed");
 }

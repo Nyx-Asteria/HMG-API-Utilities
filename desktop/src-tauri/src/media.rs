@@ -165,9 +165,10 @@ const MAX_LOG_BYTES:u64=16*1024*1024;
 fn log_path(root:&Path,relative:&str)->Result<PathBuf,String>{
  if relative.is_empty()||relative.len()>4096||relative.contains('\\')||relative.chars().any(char::is_control){return Err("Invalid USB log path".into())}
  let parts:Vec<_>=relative.split('/').collect();
- if parts.iter().any(|p|p.is_empty()||*p=="."||*p==".."||p.contains(':')){return Err("Invalid USB log path".into())}
+ if parts.iter().any(|p|p.is_empty()||*p=="."||*p==".."||p.contains(':')||p.eq_ignore_ascii_case(".SPARK")||p.eq_ignore_ascii_case("SPARK-Inventory.json")||p.to_ascii_lowercase().starts_with("spark-txn-")||p.to_ascii_lowercase().starts_with("spark-edit-")){return Err("Invalid USB log path".into())}
  let name=parts.last().unwrap().to_ascii_lowercase();
- if !(name.ends_with(".log")||name.ends_with(".txt")||name.ends_with(".json")||name.ends_with("_short")||name.ends_with("_long")){return Err("Unsupported text log type".into())}
+ let rotated=name.rsplit_once(".log.").is_some_and(|(prefix,suffix)|!prefix.is_empty()&&!suffix.is_empty()&&suffix.len()<=6&&suffix.bytes().all(|b|b.is_ascii_digit()));
+ if !(name.ends_with(".log")||name.ends_with(".txt")||name.ends_with(".json")||name.ends_with("_short")||name.ends_with("_long")||rotated){return Err("Unsupported text log type".into())}
  let mut path=root.to_path_buf();
  for (i,part) in parts.iter().enumerate(){
   path.push(part);let meta=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
@@ -260,6 +261,10 @@ mod log_bundle_tests{
   let out=write_log_bundle(std::io::Cursor::new(Vec::new()),d.path(),&paths,||Ok(())).unwrap();
   let mut archive=zip::ZipArchive::new(out).unwrap();assert_eq!(archive.len(),2);
   for p in paths{let mut bytes=Vec::new();archive.by_name(&p).unwrap().read_to_end(&mut bytes).unwrap();assert_eq!(bytes,content);}
+ }
+ #[test]fn rotated_logs_and_internal_exclusion(){
+  let d=tempfile::tempdir().unwrap();fs::write(d.path().join("hmgapi-log.log.1"),b"rotated").unwrap();fs::write(d.path().join("bad.log.exe"),b"bad").unwrap();fs::create_dir(d.path().join(".SPARK")).unwrap();fs::write(d.path().join(".SPARK/receipt.log"),b"private").unwrap();
+  assert!(log_path(d.path(),"hmgapi-log.log.1").is_ok());assert!(log_path(d.path(),"bad.log.exe").is_err());assert!(log_path(d.path(),".SPARK/receipt.log").is_err());
  }
  #[test]fn rejects_unsafe_and_duplicate_paths(){
   for p in ["../file.log","/file.log","x/../file.log","SPARK-TXN-123/a.log","x\\a.log"]{assert!(bundle_log_paths(&[p.into()]).is_err());}
