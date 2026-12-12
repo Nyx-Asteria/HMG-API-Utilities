@@ -18,3 +18,13 @@ assert(app.includes('invoke("prepare_usb_recovery"'),"Normal installation prepar
 const media=fs.readFileSync(path.join(__dirname,"../src-tauri/src/media.rs"),"utf8");
 assert(!media.includes("SPARK_EXPERIMENTAL_USB_WRITE"),"Native writes must not require launch environment variable");
 assert(media.includes("Explicit installation confirmation required"),"Explicit confirmation remains required");
+
+const normal=app.slice(app.indexOf("async function prepareInstall("),app.indexOf("async function syncLibrary("));
+assert(!normal.includes("confirmUsbInstall(review)"),"Normal explicit install must not prompt twice");
+assert(normal.includes("review_usb_install")&&normal.includes("usbKey(review.volume)!==usbKey(v)"),"Native review and exact destination validation remain");
+assert(!normal.includes('installResult("Installation complete"'),"Success belongs in footer");
+const deletion=app.slice(app.indexOf("async function deleteUSBSelection("),app.indexOf("// Static SVG geometry"));
+assert(!deletion.includes("confirmAction("),"Explicit package deletion must not prompt twice");
+assert(deletion.includes("reconcileDeletion")&&deletion.includes("confirmed:true"),"Deletion rechecks selection and retains native authority");
+assert(app.includes("confirmUsbInstall(resumed)"),"Interrupted installation still requires recovery review");
+console.log("Explicit operation authorization and nonmodal success checks passed");

@@ -815,11 +815,13 @@ async function prepareInstall(items,updateContext=null){
   if(plan.recovery_id){
    const review=await invoke("review_usb_install",{id:v.id,root:v.root,recoveryId:plan.recovery_id});
    hideInstallProgress();
-   if(!await confirmUsbInstall(review)){report("Installation canceled · No USB files written");return;}
+   // The explicit Install action authorizes the normal reviewed transaction.
+   // Native review still binds the exact destination, artifacts and recovery ID.
+   if(!review||review.recovery_id!==plan.recovery_id||usbKey(review.volume)!==usbKey(v)||review.resume)throw Error("Prepared installation review changed; no USB files written.");
    writeStarted=true;
    const result=await runUsbInstall(v,review.recovery_id);
    hideInstallProgress();
-   if(result==="complete"){completedVolume=await publishUSBCompletion(v)?v:null;for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("USB installation verified");await installResult("Installation complete","Packages were installed and verified on "+(v.label||v.root)+".");}
+   if(result==="complete"){completedVolume=await publishUSBCompletion(v)?v:null;for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("USB installation verified · "+(v.label||v.root));}
    else{
     report("Installation paused");
     await installResult("Installation paused","Some packages may already be on the USB. Resume from USB Library.");
@@ -828,7 +830,7 @@ async function prepareInstall(items,updateContext=null){
      if(await confirmUsbInstall(resumed)){
       const outcome=await runUsbInstall(v,resumed.recovery_id);
       hideInstallProgress();if(outcome==="complete"){completedVolume=await publishUSBCompletion(v)?v:null;for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}}report(outcome==="complete"?"USB installation verified":"Installation paused");
-      await installResult(outcome==="complete"?"Installation complete":"Installation paused",outcome==="complete"?"Package ZIPs and inventory verified.":"Resume from USB Library when ready.");
+      if(outcome!=="complete")await installResult("Installation paused","Resume from USB Library when ready.");
      }
     }
    }
@@ -839,7 +841,7 @@ async function prepareInstall(items,updateContext=null){
    const blockers=plan.blockers||[];
    const alreadyPresent=!blockers.length&&plan.steps?.length>0&&plan.steps.every(x=>["already_present","duplicate_request"].includes(x.action));
    report(alreadyPresent?"Packages already on USB":"Installation blocked · No USB files written");
-   if(alreadyPresent){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}await installResult("Already installed","The selected packages are already present on the USB.");}
+   if(alreadyPresent){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("Selected packages already on USB · No changes needed");}
    else await installResult("Installation blocked",blockers.length?blockers.join("\n\n"):"No packages were copied to USB. Installation preparation did not return a usable transaction.");
    return;
   }
@@ -966,8 +968,13 @@ let usbDeleteVolume=null;const usbDeleteSelection=new Set();
 async function deleteUSBSelection(result,rows){
  if(!rows.length||usbBusy||selectionBusy||usbLockTask)return;
  let completedVolume=null;
- const names=rows.map(r=>r.package.name+" "+r.package.version).join("\n");
- if(!await confirmAction(rows.length===1?"Delete package":"Delete selected packages","Remove from "+(result.volume.label||result.volume.root)+":\n"+names+"\nLocked and unrelated files will remain unchanged.","Delete"))return;
+ // A deliberate click on an enabled delete control is authorization.
+ // Reconcile against the current cache; native still verifies every exact target.
+ const cache=usbCache.get(usbKey(result.volume));
+ if(!cache?.enabled||cache.inventory.metadata.status==="invalid")return;
+ const reviewed=SparkUsbLibrary.reconcileDeletion(cache.inventory.entries,new Set(rows.map(SparkUsbLibrary.deleteKey)));
+ if(reviewed.length!==rows.length)return;
+ rows=reviewed;
  if(usbBusy||selectionBusy||usbLockTask||usbKey(selectedUSB()||{})!==usbKey(result.volume))return;
  selectionBusy=true;usbControls();
  try{await invoke("delete_usb_packages",{id:result.volume.id,root:result.volume.root,targets:rows.map(r=>({filename:r.filename,sha256:r.package.sha256})),confirmed:true});applyConfirmedUSBEdit(result.volume,rows,null);completedVolume=result.volume;$("status").textContent=rows.length+" package"+(rows.length===1?"":"s")+" deleted";}
@@ -1058,7 +1065,7 @@ function embeddedLogViewer(v,e){
   draw();raw.disabled=copy.disabled=save.disabled=false;
   raw.onclick=()=>{logRaw=!logRaw;raw.textContent=logRaw?"Severity view":"Raw view";draw();};
   copy.onclick=async()=>{try{await invoke("copy_log_text",{text:content});status.textContent=e.path+" · Copied";}catch(err){status.textContent=String(err);}};
-  save.onclick=async()=>{save.disabled=true;try{if(await invoke("export_usb_log",{id:v.id,root:v.root,relative:e.path}))status.textContent=e.path+" · Exported";}catch(err){status.textContent=String(err);}finally{save.disabled=false;}};
+  save.onclick=async()=>{save.disabled=true;try{if(await invoke("export_usb_log",{id:v.id,root:v.root,relative:e.path})){$("status").textContent=e.path+" · Exported";status.textContent=e.path+" · Exported";}}catch(err){status.textContent=String(err);}finally{save.disabled=false;}};
  }).catch(err=>{if(panel.isConnected){body.textContent="Could not read log: "+String(err);const retry=el("button","Retry");retry.onclick=()=>{logViewKey=null;renderUSBExtras();};actions.append(retry);}});
  return panel;
 }
@@ -1094,7 +1101,7 @@ function renderLogLibrary(v,tree,entries){
 function logBundleButton(v,entries,label){
  const b=el("button",label),paths=SparkUsbLibrary.diagnosticPaths(entries);
  b.disabled=!paths.length;b.onclick=async()=>{b.disabled=true;try{
-  if(await invoke("export_usb_logs",{id:v.id,root:v.root,paths}))await installResult("Diagnostics exported",paths.length+" log file"+(paths.length===1?"":"s")+" exported with original folder paths.");
+  if(await invoke("export_usb_logs",{id:v.id,root:v.root,paths}))$("status").textContent=paths.length+" log file"+(paths.length===1?"":"s")+" exported · Original paths preserved";
  }catch(e){await installResult("Diagnostic export could not complete",String(e));}finally{b.disabled=false;}};
  return b;
 }
@@ -1397,7 +1404,7 @@ function renderCachedRecovery(v,rows,enabled,recoveryError){
 async function resumeUSBEdit(v,name){
  if(usbBusy||selectionBusy||usbLockTask)return;selectionBusy=true;usbControls();
  try{const action=await invoke("recover_usb_edit",{id:v.id,root:v.root,name,confirmed:false});if(!await confirmAction("Recover interrupted USB edit",action+". Only the original approved files are involved.","Recover"))return;
- const message=await invoke("recover_usb_edit",{id:v.id,root:v.root,name,confirmed:true,expectedAction:action});await installResult("USB edit recovery",message);
+ const message=await invoke("recover_usb_edit",{id:v.id,root:v.root,name,confirmed:true,expectedAction:action});$("status").textContent=message;
  }catch(e){await installResult("Recovery needs review",String(e));}finally{await finishUSBMutation();}
 }
 async function resumeFromUSB(v,recoveryId){
@@ -1413,7 +1420,7 @@ async function resumeFromUSB(v,recoveryId){
   const result=await runUsbInstall(v,recoveryId);
   hideInstallProgress();if(result==="complete")completedVolume=await publishUSBCompletion(v)?v:null;
   $("status").textContent=result==="complete"?"USB installation verified":"Installation paused";
-  await installResult(result==="complete"?"Installation complete":"Installation paused",result==="complete"?"Package ZIPs and inventory verified on "+(v.label||v.root)+".":"Recovery remains available in USB Browser.");
+  if(result!=="complete")await installResult("Installation paused","Recovery remains available in USB Library.");
  }catch(e){
   hideInstallProgress();$("status").textContent="Recovery needs review";
   await installResult("Recovery could not continue",String(e)+(started?" USB contents may have changed. Preserve transaction files.":" No USB files were written."));
