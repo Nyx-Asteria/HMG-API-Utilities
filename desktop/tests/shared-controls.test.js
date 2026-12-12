@@ -21,10 +21,15 @@ const app=fs.readFileSync(path.join(__dirname,"../ui/app.js"),"utf8");
 assert.match(app,/lock\.dataset\.pending=String\(pending\)/);
 assert.match(app,/pending\?\(value\?"Locking…":"Unlocking…"\)/);
 
-assert.match(css,/\.edit-action::before\{[^}]*bottom:0;height:calc\(var\(--edit-progress\) \* 100%\);background:var\(--accent\)/);
+assert.match(css,/\.edit-action::before\{[^}]*bottom:0;height:0%;background:var\(--accent\)[^}]*transition:height 350ms/);
 assert.doesNotMatch(css,/\.edit-action::before\{[^}]*clip-path/);
 assert.match(app,/ink\.getPointAtLength\(length\*draw\)/);
 assert.match(app,/ink\.style\.strokeDashoffset=String\(length\*\(1-draw\)\)/);
 assert.match(app,/progress=goal>progress\?Math\.min\(goal,progress\+step\):Math\.max\(goal,progress-step\)/);
 assert.match(app,/packageActionIcon\("edit","Edit collection"\)/);
 assert.match(app,/packageActionIcon\("edit","Edit repository "\+s\.key\)/);
+
+assert.match(css,/\.edit-action\[data-edit-active="true"\]:not\(:disabled\)::before\{height:100%\}/);
+assert.match(app,/translate\(8\.4 15\.6\) scale\(0\.6\)/);
+assert.match(app,/pen\.setAttribute\("transform","translate\("\+x\+" "\+y\+"\) scale\(0\.6\)"\)/);
+assert.match(app,/button\.dataset\.editActive=String\(goal===1\)/);

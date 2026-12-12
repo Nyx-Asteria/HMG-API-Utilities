@@ -268,11 +268,13 @@ label:has(>input[type=checkbox]:disabled){cursor:default}
 
 /* Phase 4: explicit bottom-anchored fill, driven by shared writing progress.
    No clip-path or radial fill on this control. */
-.edit-action{--edit-progress:0;color:var(--accent);background:var(--panel)}
-.edit-action::before{content:"";position:absolute;left:0;right:0;bottom:0;height:calc(var(--edit-progress) * 100%);background:var(--accent);pointer-events:none;z-index:0}
+.edit-action{--edit-ink-progress:0;color:var(--accent);background:var(--panel)}
+.edit-action::before{content:"";position:absolute;left:0;right:0;bottom:0;height:0%;background:var(--accent);pointer-events:none;z-index:0;transition:height 350ms cubic-bezier(.22,1,.36,1)}
+.edit-action[data-edit-active="true"]:not(:disabled)::before{height:100%}
 .edit-action .edit-ink-line{visibility:hidden;stroke-width:1.5}
+@media(prefers-reduced-motion:reduce){.edit-action::before{transition:none}}
 .edit-action:not(:disabled):is(:hover,:focus-visible){background:var(--panel);border-color:var(--accent)}
 .edit-action svg{color:var(--accent);transition:none}
-.edit-action[style] svg{color:color-mix(in srgb,var(--accent) calc((1 - var(--edit-progress)) * 100%),white)}
+.edit-action[style] svg{color:color-mix(in srgb,var(--accent) calc((1 - var(--edit-ink-progress)) * 100%),white)}
 .edit-action:disabled{color:var(--muted);background:var(--panel);border-color:var(--line)}
 .edit-action:disabled svg{color:var(--muted)}

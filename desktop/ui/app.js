@@ -1002,9 +1002,9 @@ function packageActionIcon(kind,label,state=""){
   path("M7 11V7a5 5 0 0 1 10 0v4","lock-shackle");path("M5 11h14v10H5z","lock-body");path("M12 15v2","lock-keyhole");
   path("M20 3h2m-1-1v2","lock-unknown");
  }else if(kind==="edit"){
-  const ink=path("M3 20 C5 17 6 17 8 19 S11 21 13 18 S15 17 16 18","edit-ink-line");
+  const ink=path("M3 17 C5 13 6 13 8 16 S11 19 13 15 S15 13 16 15","edit-ink-line");
   const pen=path("M0 0 L1 -4 L9 -12 L12 -9 L4 -1 Z M7 -10 L10 -7","edit-pen");
-  pen.setAttribute("transform","translate(6 19) scale(1.15)");
+  pen.setAttribute("transform","translate(8.4 15.6) scale(0.6)");
   // The same sampled distance determines the visible ink endpoint and nib.
   // Reverse from the current progress on exit, including mid-animation.
   let progress=0,goal=0,frame=0,last=null,hovered=false,focused=false;
@@ -1015,12 +1015,13 @@ function packageActionIcon(kind,label,state=""){
    const draw=Math.max(0,Math.min(1,(p-.25)/.75));
    const point=ink.getPointAtLength(length*draw);
    const approach=Math.min(1,p/.25);
-   const x=6+(point.x-6)*approach,y=19+(point.y-19)*approach;
-   const scale=1.15+(0.62-1.15)*approach;
-   pen.setAttribute("transform","translate("+x+" "+y+") scale("+scale+")");
+   const x=8.4+(point.x-8.4)*approach,y=15.6+(point.y-15.6)*approach;
+   pen.setAttribute("transform","translate("+x+" "+y+") scale(0.6)");
    ink.style.strokeDashoffset=String(length*(1-draw));
    ink.style.visibility=draw>0?"visible":"hidden";
-   button.style.setProperty("--edit-progress",String(p));
+   // Fill completes at 350 ms, writing at 560 ms. Reverse the fill
+   // from its current height immediately on exit, not after writing.
+   button.style.setProperty("--edit-ink-progress",String(p));
   }
   function tick(now){
    frame=0;
@@ -1033,6 +1034,7 @@ function packageActionIcon(kind,label,state=""){
   }
   function sync(){
    goal=!button.disabled&&(hovered||focused)?1:0;
+   button.dataset.editActive=String(goal===1);
    if(reduced.matches){if(frame)cancelAnimationFrame(frame);frame=0;last=null;progress=goal;paint(progress);return;}
    if(!frame&&progress!==goal){last=null;frame=requestAnimationFrame(tick);}
   }
