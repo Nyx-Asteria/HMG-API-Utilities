@@ -182,3 +182,32 @@ mod stage_tests{
   assert!(stages(&root).is_err());assert!(stage_path(&root,&old).is_err());assert!(legacy.path().exists());assert!(nested.path().exists());
  }
 }
+
+// Only after the caller has verified durable completion and removed every
+// exact owned file. Empty-directory removal cannot discard foreign content.
+pub(crate) fn remove_empty_stage(root:&HeldDirectory,stage:HeldDirectory)->Result<(),String>{
+ let name=stage.path().file_name().and_then(|n|n.to_str()).ok_or("Invalid stage name")?.to_owned();
+ check_stage(root,&stage,&name)?;
+ if stage.path().parent()==Some(root.path()){
+  publication::relative_remove_empty_directory(root,stage,&mut ||root.check())
+ }else{
+  let layout=ManagedLayout::open(root)?;
+  publication::relative_remove_empty_directory(layout.transactions_dir(),stage,&mut ||layout.check(root))
+ }
+}
+#[cfg(test)]
+mod cleanup_tests{
+ use super::*;
+ #[test]fn only_empty_stage_is_removed(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let layout=initialize(&root).unwrap();let name=format!("SPARK-TXN-{}","c".repeat(64));
+  let stage=create_stage(&root,&name).unwrap();
+  fs::write(stage.path().join("foreign"),b"keep").unwrap();
+  assert!(remove_empty_stage(&root,stage).is_err());
+  let path=stage_path(&root,&name).unwrap().unwrap();
+  assert_eq!(fs::read(path.join("foreign")).unwrap(),b"keep");
+  fs::remove_file(path.join("foreign")).unwrap();
+  remove_empty_stage(&root,HeldDirectory::open(&path).unwrap()).unwrap();
+  assert!(stage_path(&root,&name).unwrap().is_none());layout.check(&root).unwrap();
+ }
+}

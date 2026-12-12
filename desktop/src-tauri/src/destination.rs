@@ -3,7 +3,7 @@
 //! check followed by a path-based write is not an atomic handle-relative write.
 use std::{fs::{self,File,OpenOptions},path::{Path,PathBuf}};
 #[derive(Debug,PartialEq,Eq)]
-struct Identity{volume:u64,object:u64}
+pub(crate) struct Identity{volume:u64,object:u64}
 #[cfg(target_os="linux")]
 fn open_dir(path:&Path)->Result<File,String>{
  use std::os::unix::fs::OpenOptionsExt;
@@ -40,6 +40,8 @@ fn identity(file:&File)->Result<Identity,String>{
 fn open_dir(_: &Path)->Result<File,String>{Err("Unsupported destination identity platform".into())}
 #[cfg(not(any(target_os="linux",windows)))]
 fn identity(_: &File)->Result<Identity,String>{Err("Unsupported destination identity platform".into())}
+#[cfg(windows)]
+pub(crate) fn directory_identity_token(file:&File)->Result<Identity,String>{identity(file)}
 #[derive(Debug)]
 pub(crate) struct HeldDirectory{path:PathBuf,file:File,original:Identity}
 impl HeldDirectory{
@@ -88,6 +90,9 @@ impl HeldDirectory{
  }
  #[cfg(not(windows))]
  pub(crate) fn hide(&self)->Result<(),String>{self.check()}
+ #[cfg(windows)]
+ pub(crate) fn identity_token(&self)->Result<Identity,String>{identity(&self.file)}
+ pub(crate) fn matches_handle(&self,file:&File)->Result<bool,String>{Ok(identity(file)?==self.original)}
  pub(crate) fn same_volume(&self,other:&Self)->bool{self.original.volume==other.original.volume}
 }
 

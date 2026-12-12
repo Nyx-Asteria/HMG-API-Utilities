@@ -273,6 +273,34 @@ pub(crate) fn relative_remove_verified(dir:&crate::destination::HeldDirectory,na
  guard()?;dir.check()?;vacant(dir.path(),name)?;relative_sync(dir)
 }
 
+// Remove only the exact empty directory already verified by its owner.
+// Never recurse, and never delete an unexpected directory at the same name.
+#[cfg(any(target_os="linux",windows))]
+pub(crate) fn relative_remove_empty_directory(parent:&crate::destination::HeldDirectory,stage:crate::destination::HeldDirectory,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ let name=stage.path().file_name().and_then(|n|n.to_str()).ok_or("Invalid cleanup directory name")?.to_owned();
+ leaf(&name)?;guard()?;parent.check()?;stage.check()?;
+ if stage.path().parent()!=Some(parent.path())||!parent.same_volume(&stage){return Err("Cleanup directory outside held parent".into())}
+ if fs::read_dir(stage.path()).map_err(|e|e.to_string())?.next().is_some(){return Err("Cleanup directory not empty; preserved".into())}
+ #[cfg(windows)]{
+  // Existing directory handle intentionally denies delete sharing. Capture
+  // its identity before releasing it; compare against a native relative
+  // DELETE handle before deleting. The kernel refuses nonempty directories.
+  let expected=stage.identity_token()?;drop(stage);
+  let file=windows_relative::open_kind(parent,&name,false,true,true)?;
+  if crate::destination::directory_identity_token(&file)?!=expected{return Err("Cleanup directory changed".into())}
+  guard()?;parent.check()?;windows_relative::delete(&file)?;drop(file);
+ }
+ #[cfg(target_os="linux")]{
+  use std::{ffi::CString,os::{fd::AsRawFd,unix::fs::OpenOptionsExt}};
+  let current=fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(parent.path().join(&name)).map_err(|e|e.to_string())?;
+  if !stage.matches_handle(&current)?{return Err("Cleanup directory changed".into())}
+  guard()?;parent.check()?;stage.check()?;
+  let leaf=CString::new(name.as_str()).map_err(|_|"NUL cleanup name")?;
+  if unsafe{libc::unlinkat(parent.file().as_raw_fd(),leaf.as_ptr(),libc::AT_REMOVEDIR)}!=0{return Err(io::Error::last_os_error().to_string())}
+ }
+ parent.check()?;vacant(parent.path(),&name)?;relative_sync(parent)
+}
+
 fn create_verified(dir:&Path,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  if bytes.is_empty()||bytes.len() as u64>MAX||digest(bytes)!=hash{return Err("Staging bytes do not match reviewed digest".into())}
  #[cfg(any(target_os="linux",windows))]{

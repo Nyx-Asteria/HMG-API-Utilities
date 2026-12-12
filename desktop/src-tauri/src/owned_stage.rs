@@ -80,6 +80,18 @@ impl OwnedStage{
   for (name,hash,size) in files{if publication::observe(&self.path().join(&name),&hash,size)==crate::transaction::Observed::Exact{publication::relative_remove_verified(&self.held,&name,&hash,size,&mut guard)?;}}
   guard()
  }
+ // Called only after full compaction and durable local completion. Keep
+ // the marker until every other stage entry is proven absent.
+ pub(crate) fn remove_compacted(self,destination:&Destination,stored:&StoredTransaction)->Result<(),String>{
+  if !stored.completed()?{return Err("Transaction not durably completed".into())}
+  self.check(destination)?;self.review_entries(stored)?;
+  for e in fs::read_dir(self.path()).map_err(|e|e.to_string())?{
+   if e.map_err(|e|e.to_string())?.file_name()!=MARKER{return Err("Completed stage still contains recovery evidence".into())}
+  }
+  let bytes=marker(&self.id);
+  publication::relative_remove_verified(&self.held,MARKER,&digest(&bytes),bytes.len() as u64,&mut ||destination.check())?;
+  crate::inventory_route::remove_empty_stage(destination.root(),self.held)
+ }
  pub(crate) fn path(&self)->&Path{self.held.path()}
  pub(crate) fn held(&self)->&HeldDirectory{&self.held}
  // Reject unknown stage entries before execution. Never clean them up.
