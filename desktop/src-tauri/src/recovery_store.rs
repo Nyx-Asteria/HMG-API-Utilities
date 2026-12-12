@@ -108,6 +108,12 @@ impl AppRecovery{
  }
  // Caller must already hold with_exclusive; avoids recursive mutex acquisition.
  pub(crate) fn completed_under_lock(&self,id:&str)->Result<bool,String>{is_complete(&self.base.join("InstallRecovery"),id)}
+ // Caller already holds the recovery store lock. No recursive lock acquisition.
+ pub(crate) fn completed_record_under_lock(&self,id:&str)->Result<Option<StoredTransaction>,String>{
+  let dir=self.base.join("InstallRecovery");
+  if !is_complete(&dir,id)?{return Ok(None)}
+  Ok(Some(load_for_review(&dir,id)?))
+ }
  // Caller holds with_exclusive. The local record is the authority for
  // an explicitly approved metadata edit; removable-media JSON is not.
  pub(crate) fn save_edit_under_lock(&self,name:&str,bytes:&[u8])->Result<(),String>{

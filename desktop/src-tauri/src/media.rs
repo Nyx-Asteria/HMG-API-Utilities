@@ -327,6 +327,40 @@ fn create_edit_stage(d:&crate::destination::Destination,recovery:&crate::recover
  recovery.save_edit_under_lock(&name,&bytes)?;
  crate::inventory_route::create_stage(d.root(),&name)
 }
+// Run only under existing mutation exclusion, after independently selecting
+// the volume. Passive discovery remains read-only. Historical stages with
+// missing receipts or unexpected contents are preserved.
+fn cleanup_historical_stages(recovery:&crate::recovery_store::AppRecovery,d:&crate::destination::Destination,v:&Volume)->Result<(),String>{
+ for path in crate::inventory_route::stages(d.root())?{
+  let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid stage name")?;
+  if let Some(id)=name.strip_prefix("SPARK-TXN-"){
+   let result=(||->Result<(),String>{
+    let Some(stored)=recovery.completed_record_under_lock(id)? else{return Ok(())};
+    if stored.intent.volume_id!=v.id||stored.intent.root!=v.root||stored.intent.capacity!=v.capacity{return Err("Historical completion belongs to another volume".into())}
+    crate::owned_stage::OwnedStage::cleanup_historical(d,&stored)?;
+    Ok(())
+   })();
+   if let Err(e)=result{eprintln!("[Warning] Historical install stage preserved: {e}");}
+  }else if name.starts_with("SPARK-EDIT-")&&recovery.has_edit_receipt(name)?{
+   let result=(||->Result<(),String>{
+    let bytes=recovery.load_edit_under_lock(name)?;
+    let receipt:EditReceipt=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+    if receipt.volume_id!=v.id||receipt.root!=v.root||receipt.capacity!=v.capacity{return Err("Historical edit belongs to another volume".into())}
+    if !recovery.edit_cleanup_authorized(name,&bytes)?{return Ok(())}
+    let stage=crate::destination::HeldDirectory::open(&path)?;
+    if fs::read_dir(stage.path()).map_err(|e|e.to_string())?.next().is_none(){
+     crate::inventory_route::remove_empty_stage(d.root(),stage)?;
+     recovery.finish_edit_cleanup(name,&bytes)?;
+    }else{
+     remove_compacted_edit(d,stage,recovery,&receipt)?;
+    }
+    Ok(())
+   })();
+   if let Err(e)=result{eprintln!("[Warning] Historical edit stage preserved: {e}");}
+  }
+ }
+ Ok(())
+}
 fn require_editable_usb(recovery:&crate::recovery_store::AppRecovery,d:&crate::destination::Destination)->Result<(),String>{
  crate::usb_layout::require_readable_layout(d.root())?;
  if pending_edit(d.root().path())?{return Err("Pending USB metadata edit requires review".into())}
@@ -434,6 +468,7 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
   let _session=session.0.lock().map_err(|_|"Installation session unavailable")?;
   if _session.status.running{return Err("Installation in progress".into())}
   recovery.with_exclusive(d.root(),||{
+   cleanup_historical_stages(&recovery,&d,&v)?;
    require_editable_usb(&recovery,&d)?;
    let prior=usb_inventory::read_exact(d.root().path())?;
    let updates=d.updates().ok_or("Missing updates directory")?;
@@ -483,6 +518,7 @@ async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecov
   let state=session.0.lock().map_err(|_|"Installation session unavailable")?;
   if state.status.running{return Err("Installation in progress".into())}
   recovery.with_exclusive(d.root(),||{
+   cleanup_historical_stages(&recovery,&d,&v)?;
    require_editable_usb(&recovery,&d)?;
    let prior=usb_inventory::read_exact(d.root().path())?.ok_or("Package lock state is unknown; explicitly unlock before deletion")?;
    let (rows,warnings)=scan(d.root().path())?;
@@ -970,6 +1006,7 @@ pub(crate) fn execute_fresh(
   if intent.volume_id!=volume.id||intent.root!=volume.root||intent.capacity!=volume.capacity{return Err("Prepared transaction belongs to a different USB volume".into())}
   usb_inventory::validate_transaction_inventory(intent,&stored.payload)?;
   destination.check()?;local_guard.check()?;
+  cleanup_historical_stages(recovery,&destination,&volume)?;
   require_editable_usb(recovery,&destination)?;
   let previous=usb_inventory::read_exact(path)?;
   if previous!=stored.payload.previous{return Err("USB inventory changed after preparation; review again".into())}

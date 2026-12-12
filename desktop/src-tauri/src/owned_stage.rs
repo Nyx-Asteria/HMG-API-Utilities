@@ -102,6 +102,19 @@ impl OwnedStage{
   if fs::read_dir(stage.path()).map_err(|e|e.to_string())?.next().is_some(){return Ok(false)}
   crate::inventory_route::remove_empty_stage(destination.root(),stage)?;Ok(true)
  }
+ // Historical marker-only stages can be removed using durable local
+ // completion, even if subsequent authorized edits changed the inventory.
+ // Payload-bearing stages still require the full exact compaction checks.
+ pub(crate) fn cleanup_historical(destination:&Destination,stored:&StoredTransaction)->Result<bool,String>{
+  if !stored.completed()?{return Ok(false)}
+  if Self::resume_empty_cleanup(destination,stored)?{return Ok(true)}
+  let stage=Self::reopen(destination,stored)?;
+  stage.review_entries(stored)?;
+  for e in fs::read_dir(stage.path()).map_err(|e|e.to_string())?{
+   if e.map_err(|e|e.to_string())?.file_name()!=MARKER{return Ok(false)}
+  }
+  stage.remove_compacted(destination,stored)?;Ok(true)
+ }
  pub(crate) fn path(&self)->&Path{self.held.path()}
  pub(crate) fn held(&self)->&HeldDirectory{&self.held}
  // Reject unknown stage entries before execution. Never clean them up.
@@ -174,6 +187,19 @@ mod tests{
   assert!(stored.completed().unwrap());assert!(stored.stage_cleanup_authorized().unwrap());
   assert_eq!(fs::read(d.updates().unwrap().path().join("a.zip")).unwrap(),b"package");
   assert_eq!(fs::read(d.root().path().join("SPARK-Inventory.json")).unwrap(),b"new");
+ }
+ #[test]fn historical_marker_only_cleanup_preserves_unknown_and_pending(){
+  let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();
+  let stored=fixture(local.path());let d=Destination::open(t.path()).unwrap();
+  let stage=OwnedStage::create(&d,&stored).unwrap();let path=stage.path().to_owned();drop(stage);
+  assert!(!OwnedStage::cleanup_historical(&d,&stored).unwrap());
+  recovery_store::mark_complete(local.path(),&stored.id).unwrap();
+  fs::write(path.join("foreign"),b"keep").unwrap();
+  assert!(OwnedStage::cleanup_historical(&d,&stored).is_err());
+  assert_eq!(fs::read(path.join("foreign")).unwrap(),b"keep");
+  fs::remove_file(path.join("foreign")).unwrap();
+  assert!(OwnedStage::cleanup_historical(&d,&stored).unwrap());
+  assert!(!path.exists());
  }
  #[test]fn interrupted_cleanup_requires_durable_permit(){
   let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();
