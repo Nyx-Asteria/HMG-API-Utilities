@@ -6,7 +6,7 @@ const v={id:"a",root:"F:",capacity:100},row={filename:"a.zip",package:{sha256:"h
 const key=JSON.stringify([v.id,v.root,v.capacity]);
 const cache={enabled:true,inventory:{volume:v,metadata:{status:"present"},entries:[row]},tree:{}};
 const calls=[],draws=[],refreshes=[],waiters=[],status={};
-const ctx=vm.createContext({usbBusy:false,selectionBusy:false,usbLockTask:null,usbLockIntents:new Map(),usbEpoch:0,usbRefreshPending:false,usbCache:new Map([[key,cache]]),usbKey:x=>JSON.stringify([x.id,x.root,x.capacity]),selectedUSB:()=>v,usbDeleteSelection:new Set(),SparkUsbLibrary:{deleteKey:x=>x.filename},$:()=>status,usbControls(){},renderUSBInventory(){},refreshUSB:(...args)=>refreshes.push(args),invoke:(name,args)=>{assert.equal(name,"set_usb_package_lock");calls.push(args);return new Promise((resolve,reject)=>waiters.push({resolve,reject}));}});
+const ctx=vm.createContext({usbBusy:false,selectionBusy:false,usbLockTask:null,usbLockIntents:new Map(),usbEpoch:0,usbRefreshPending:false,usbPassivePending:false,usbCache:new Map([[key,cache]]),usbKey:x=>JSON.stringify([x.id,x.root,x.capacity]),selectedUSB:()=>v,usbDeleteSelection:new Set(),SparkUsbLibrary:{deleteKey:x=>x.filename},$:()=>status,usbControls(){},renderUSBInventory(){},refreshUSB:(...args)=>refreshes.push(args),invoke:(name,args)=>{assert.equal(name,"set_usb_package_lock");calls.push(args);return new Promise((resolve,reject)=>waiters.push({resolve,reject}));}});
 vm.runInContext(code+"\nthis.toggle=queueUSBLock;",ctx);
 const draw=(value,pending)=>draws.push([value,pending]);
 (async()=>{
@@ -17,11 +17,12 @@ const draw=(value,pending)=>draws.push([value,pending]);
  assert.equal(draws.length,20);assert.equal(draws[19][0],false);
  assert.equal(cache.inventory.entries[0].association.lock_state,"unlocked");
  assert.equal(calls.length,1);assert.equal(refreshes.length,0);
+ ctx.usbRefreshPending=true; // explicit refresh requested while saving
  waiters[0].resolve();
  while(calls.length<2)await new Promise(setImmediate);
  assert.equal(calls[1].locked,false);waiters[1].resolve();await task;
  assert.equal(cache.inventory.entries[0].association.lock_state,"unlocked");
- assert.equal(ctx.usbLockTask,null);assert.equal(refreshes.length,1);
+ assert.equal(ctx.usbLockTask,null);assert.equal(refreshes.length,1);assert.equal(ctx.usbRefreshPending,true);
  assert(ctx.toggle(v,row,draw));const failed=ctx.usbLockTask;await Promise.resolve();waiters[2].reject(Error("disconnected"));await failed;
  assert.equal(cache.enabled,false);assert.equal(cache.inventory.entries[0].association.lock_state,"unlocked");assert.equal(ctx.usbLockIntents.size,0);assert.match(status.textContent,/need review/);
  assert.equal(ctx.toggle(v,row,draw),false);

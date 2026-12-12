@@ -914,7 +914,7 @@ var usbVolumes=[],usbBusy=false,usbDiscovered=false;
 let usbDestination=null;
 const usbCache=new Map();
 let usbPolling=false,usbRefreshRunning=false,usbRefreshPending=false,usbEpoch=0;
-let usbRefreshTask=null,usbFocusedPending=false;
+let usbRefreshTask=null,usbFocusedPending=false,usbPassivePending=false;
 var usbLockTask=null;
 const usbLockIntents=new Map();
 const usbKey=v=>JSON.stringify([v.id,v.root,v.capacity]);
@@ -926,7 +926,7 @@ function selectedUSB(){
  return value===""?null:usbVolumes[Number(value)]||null;
 }
 function usbControls(){
- if(selectionBusy&&usbRefreshRunning&&!usbBusy){usbEpoch++;usbRefreshPending=true;}
+ if(selectionBusy&&usbRefreshRunning&&!usbBusy){usbEpoch++;usbPassivePending=true;}
  refreshInstallControls();
  $("usb-refresh").disabled=usbBusy||selectionBusy||!!usbLockTask;
  $("usb-volume").disabled=usbBusy||selectionBusy||!!usbLockTask||!usbVolumes.length;
@@ -1130,8 +1130,9 @@ async function cacheUSB(v,force=false,epoch=usbEpoch){
  const key=usbKey(v),old=usbCache.get(key);
  const tree=await invoke("inspect_usb_tree",{id:v.id,root:v.root});
  if(epoch!==usbEpoch||selectionBusy)return false;
+ if(tree.volume&&usbKey(tree.volume)!==key)throw Error("USB identity changed during tree scan");
  // Metadata fingerprint is only a UI cache hint, never write authorization.
- if(!force&&old?.inventory&&old.tree?.fingerprint===tree.fingerprint&&old.inventory.volume.free===v.free&&!tree.limited&&!old.recoveryError){old.tree=tree;return false;}
+ if(!force&&old?.enabled&&old.inventory&&old.tree?.fingerprint===tree.fingerprint&&old.inventory.volume.free===v.free&&!tree.limited&&!tree.unreadable?.length&&!old.recoveryError){old.tree=tree;return false;}
  const inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
  if(epoch!==usbEpoch||selectionBusy)return false;
  if(usbKey(inventory.volume)!==key)throw Error("USB identity changed during inventory scan");
@@ -1144,7 +1145,7 @@ async function cacheUSB(v,force=false,epoch=usbEpoch){
 async function scanUSB(force,focused){
  usbRefreshRunning=true;usbBusy=force||focused;const epoch=++usbEpoch;usbControls();
  try{
-  const next=await invoke("list_usb_volumes");if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;return;}usbDiscovered=true;
+  const next=await invoke("list_usb_volumes");if(selectionBusy||epoch!==usbEpoch){if(force&&!usbLockTask)usbRefreshPending=true;else usbPassivePending=true;return;}usbDiscovered=true;
   const previous=usbDestination;
   const changed=JSON.stringify(next.map(v=>[v.id,v.root,v.label,v.capacity]))!==JSON.stringify(usbVolumes.map(v=>[v.id,v.root,v.label,v.capacity]));
   const live=new Set(next.map(usbKey));for(const key of usbCache.keys())if(!live.has(key))usbCache.delete(key);
@@ -1158,16 +1159,17 @@ async function scanUSB(force,focused){
   if(force||changed||switched||!usbCache.has(usbKey(v)))showCachedUSB(v);
   for(const volume of focused?[v]:[v,...next.filter(x=>usbKey(x)!==usbKey(v))]){
    try{
-    if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;break;}
+    if(selectionBusy||epoch!==usbEpoch){if(force&&!usbLockTask)usbRefreshPending=true;else usbPassivePending=true;break;}
     const updated=await (focused?cacheFocusedUSB(volume,epoch):cacheUSB(volume,force,epoch));
-    if(!selectionBusy&&epoch===usbEpoch&&usbKey(volume)===usbKey(selectedUSB()||{})&&(updated||force||changed||switched))showCachedUSB(volume);
+    if(epoch!==usbEpoch||selectionBusy){if(force&&!usbLockTask)usbRefreshPending=true;else usbPassivePending=true;break;}
+    if(usbKey(volume)===usbKey(selectedUSB()||{})&&(updated||force||changed||switched))showCachedUSB(volume);
    }catch(e){
-    if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;break;}
+    if(selectionBusy||epoch!==usbEpoch){if(force&&!usbLockTask)usbRefreshPending=true;else usbPassivePending=true;break;}
     usbCache.delete(usbKey(volume));
     if(usbKey(volume)===usbKey(selectedUSB()||{})){showCachedUSB(volume);$("usb-status").textContent="USB scan failed: "+String(e);}
    }
   }
- }catch(e){if(selectionBusy||epoch!==usbEpoch){usbRefreshPending=true;return;}usbVolumes=[];usbDestination=null;usbCache.clear();$("usb-volume").replaceChildren();showCachedUSB(null);$("usb-status").textContent="Drive discovery failed: "+String(e);}
+ }catch(e){if(selectionBusy||epoch!==usbEpoch){if(force&&!usbLockTask)usbRefreshPending=true;else usbPassivePending=true;return;}usbVolumes=[];usbDestination=null;usbCache.clear();$("usb-volume").replaceChildren();showCachedUSB(null);$("usb-status").textContent="Drive discovery failed: "+String(e);}
  finally{usbRefreshRunning=false;usbBusy=!usbLockTask&&(usbFocusedPending||usbRefreshPending);usbControls();}
 }
 async function cacheFocusedUSB(v,epoch){
@@ -1183,14 +1185,14 @@ async function cacheFocusedUSB(v,epoch){
  return true;
 }
 function refreshUSB(force=true,focused=false){
- if(focused)usbFocusedPending=true;else if(force)usbRefreshPending=true;
+ if(focused)usbFocusedPending=true;else if(force)usbRefreshPending=true;else usbPassivePending=true;
  if(selectionBusy||usbLockTask)return Promise.resolve();
  if(usbRefreshTask)return usbRefreshTask;
  usbRefreshTask=(async()=>{
   let first=true;
-  try{while(!selectionBusy&&!usbLockTask&&(first||usbFocusedPending||usbRefreshPending)){
+  try{while(!selectionBusy&&!usbLockTask&&(first||usbFocusedPending||usbRefreshPending||usbPassivePending)){
    first=false;const focus=usbFocusedPending,full=usbRefreshPending;
-   usbFocusedPending=false;usbRefreshPending=false;
+   usbFocusedPending=false;usbRefreshPending=false;usbPassivePending=false;
    await scanUSB(full||focus,focus);
    // A focused authoritative scan satisfies an already queued full refresh;
    // subsequent passive polling can refresh the tree and other volumes.
@@ -1280,7 +1282,7 @@ async function drainUSBLocks(){
   // A successful burst does not depend on a full scan to become interactive.
   // Native mutation checks are still mandatory; reconciliation is passive.
   if(failure)void refreshUSB(true,true);
-  else {usbRefreshPending=false;void refreshUSB(false);}
+  else void refreshUSB(false);
  }
 }
 function finishUSBMutation(){
