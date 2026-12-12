@@ -74,6 +74,10 @@ Inventory migration and reader native CI 48983860334/48984067105 passed. Extract
 ## Pass 6 — metadata edit and retirement routing (2026-12-12)
 Shared installation routing native 48985069364 and journal 48985069351 passed. Metadata edit commit, interrupted edit rollback/finalization, and update retirement now bind InventoryRoute across exact backup and publication, use the fixed parent/name, and verify managed inventory readback. Added native managed edit commit fixture preserving original exact bytes. Production managed writer gate remains until stage discovery/creation/reopen and migration are integrated. New CI pending; no physical build.
 
+
+## Pass 6 — transaction directory routing (2026-12-12)
+Native metadata edit routing CI 48987119582 passed. Shared stage discovery/creation supports legacy root and managed .SPARK/Transactions, strict IDs, duplicate refusal, same-volume held identity checks. Install/edit stages, pending checks, recovery listing and matching duplicate guards use shared routing. Transaction engine permits managed nested path. Existing legacy records remain readable; no automatic migration or production managed writer activation yet. New CI pending. No physical build.
+
 ## Observed test pass 5 results (physical Windows)
 - User launched test build, 1280x750. 18 enabled / 19 sources / 18 packages. Drive HMG-API F:, 57.3 GiB. Screenshots show Kia, Genesis and Hyundai Dark. Normal install without environment gate intended and worked in this pass; not independently verified how launched.
 - Created Nyx Ultimate Collection, author Nyx Asteria, 8 packages from Hub selection. Collection installed successfully (confirmation listed seven new archives; Comfort was already present, inferred from earlier baseline and eight total). Listed Phone Projection Scaling 1.0.1, Engineering & Dealer Menus 1.0.0, Standalone Turn By Turn 1.0.0, Nyx Wireless Projection 1.0.0, Firmware Dumper 1.2.0, Nyx CarPlay Ultra 1.0.0, Gen5W Split Screen Blocker 1.2.0. Comfort 2.0.0 was eighth. USB reported 8, then 7 after one delete, later 2 after bulk operations. Actual archive hashes not independently inspected from screenshots.

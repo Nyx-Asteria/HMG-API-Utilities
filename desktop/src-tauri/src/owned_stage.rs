@@ -16,7 +16,7 @@ impl OwnedStage{
  #[cfg(any(target_os="linux",windows))]
  pub(crate) fn create(destination:&Destination,stored:&StoredTransaction)->Result<Self,String>{
   destination.check()?;
-  let held=destination.root().create_child(&name(&stored.id)?)?;
+  let held=crate::inventory_route::create_stage(destination.root(),&name(&stored.id)?)?;
   let bytes=marker(&stored.id);
   publication::relative_create(&held,MARKER,&bytes,&digest(&bytes),&mut ||destination.check())?;
   let stage=Self{held,id:stored.id.clone()};stage.check(destination)?;Ok(stage)
@@ -24,13 +24,14 @@ impl OwnedStage{
  #[cfg(any(target_os="linux",windows))]
  pub(crate) fn reopen(destination:&Destination,stored:&StoredTransaction)->Result<Self,String>{
   destination.check()?;
-  let held=HeldDirectory::open(&destination.root().path().join(name(&stored.id)?))?;
+  let path=crate::inventory_route::stage_path(destination.root(),&name(&stored.id)?)?.ok_or("Missing transaction stage")?;
+  let held=HeldDirectory::open(&path)?;
   let stage=Self{held,id:stored.id.clone()};stage.check(destination)?;Ok(stage)
  }
  #[cfg(any(target_os="linux",windows))]
  pub(crate) fn check(&self,destination:&Destination)->Result<(),String>{
   destination.check()?;self.held.check()?;
-  if !destination.root().same_volume(&self.held)||self.held.path()!=destination.root().path().join(name(&self.id)?){return Err("Transaction stage is on a different destination".into())}
+  crate::inventory_route::check_stage(destination.root(),&self.held,&name(&self.id)?)?;
   let bytes=marker(&self.id);
   publication::relative_verify(&self.held,MARKER,&digest(&bytes),bytes.len() as u64)
  }

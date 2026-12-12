@@ -306,10 +306,10 @@ pub async fn list_usb_volumes()->Result<Vec<Volume>,String>{
 // A separate metadata-edit receipt preserves exact old/new bytes. Pending
 // receipts block subsequent writes until manually reviewed, never auto-adopted.
 fn pending_edit(root:&Path)->Result<bool,String>{
- for entry in fs::read_dir(root).map_err(|e|e.to_string())?{
-  let entry=entry.map_err(|e|e.to_string())?;let name=entry.file_name().to_string_lossy().into_owned();
-  if name.to_ascii_lowercase().starts_with("spark-edit-"){
-   let path=entry.path();crate::publication::directory(&path)?;
+ let held=crate::destination::HeldDirectory::open(root)?;
+ for path in crate::inventory_route::stages(&held)?{
+  let name=path.file_name().unwrap_or_default().to_string_lossy();
+  if name.to_ascii_lowercase().starts_with("spark-edit-"){crate::publication::directory(&path)?;
    // Completion is a fixed marker; unknown/malformed receipts block edits.
    let done=path.join("complete");
    if crate::publication::observe(&done,&edit_digest(b"SPARK metadata edit complete\n"),b"SPARK metadata edit complete\n".len() as u64)!=crate::transaction::Observed::Exact{return Ok(true)}
@@ -325,13 +325,13 @@ fn create_edit_stage(d:&crate::destination::Destination,recovery:&crate::recover
  let name=format!("SPARK-EDIT-{}",edit_digest(format!("{seed}:{nonce}").as_bytes()));
  let bytes=serde_json::to_vec(receipt).map_err(|e|e.to_string())?;
  recovery.save_edit_under_lock(&name,&bytes)?;
- d.root().create_child(&name)
+ crate::inventory_route::create_stage(d.root(),&name)
 }
 fn require_editable_usb(recovery:&crate::recovery_store::AppRecovery,d:&crate::destination::Destination)->Result<(),String>{
  crate::usb_layout::require_legacy_writer(d.root())?;
  if pending_edit(d.root().path())?{return Err("Pending USB metadata edit requires review".into())}
- for entry in fs::read_dir(d.root().path()).map_err(|e|e.to_string())?{
-  let entry=entry.map_err(|e|e.to_string())?;let name=entry.file_name().to_string_lossy().into_owned();
+ for path in crate::inventory_route::stages(d.root())?{
+  let name=path.file_name().unwrap_or_default().to_string_lossy();
   if name.to_ascii_lowercase().starts_with("spark-txn-"){
    let rid=name.strip_prefix("SPARK-TXN-").ok_or("Unexpected transaction name")?;
    if !recovery.completed_under_lock(rid)?{return Err("Interrupted installation requires review before editing packages".into())}
@@ -502,7 +502,8 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
  let bytes=recovery.load_edit_under_lock(name)?;
  let receipt:EditReceipt=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
  if receipt.volume_id!=v.id||receipt.root!=v.root||receipt.capacity!=v.capacity||receipt.targets.is_empty()||receipt.targets.len()>crate::limits::PACKAGES||!["lock","delete"].contains(&receipt.operation.as_str()){return Err("Edit receipt does not match this USB".into())}
- let stage=crate::destination::HeldDirectory::open(&d.root().path().join(name))?;
+ let path=crate::inventory_route::stage_path(d.root(),name)?.ok_or("Missing edit stage")?;
+ let stage=crate::destination::HeldDirectory::open(&path)?;
  if !d.root().same_volume(&stage){return Err("Edit stage crosses volume boundary".into())}
  let updates=d.updates().ok_or("Missing updates directory")?;
  let next_hash=edit_digest(&receipt.next);usb_inventory::parse(&receipt.next)?;
@@ -949,9 +950,7 @@ pub(crate) fn execute_fresh(
   // Refuse an existing stage before creating the installation layout.
   // Recovery will use a separate, explicitly reviewed path.
   let stage_name=format!("SPARK-TXN-{}",stored.id);
-  for entry in fs::read_dir(path).map_err(|e|e.to_string())?{
-   if entry.map_err(|e|e.to_string())?.file_name().to_string_lossy().eq_ignore_ascii_case(&stage_name){return Err("Transaction stage already exists; use recovery review".into())}
-  }
+  if crate::inventory_route::stage_path(destination.root(),&stage_name)?.is_some(){return Err("Transaction stage already exists; use recovery review".into())}
   destination.ensure_updates()?;
   let stage=OwnedStage::create(&destination,stored)?;
   let updates=destination.updates().ok_or("Missing updates directory")?;
@@ -995,9 +994,7 @@ pub async fn review_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::r
    if destination_snapshot(&entries,&warnings,&metadata)?!=intent.destination_snapshot{return Err("USB contents changed; prepare again".into())}
    if intent.entries.iter().any(|e|entries.iter().any(|x|x.filename.eq_ignore_ascii_case(&e.filename))){return Err("Prepared target already exists; preserved".into())}
    let stage_name=format!("SPARK-TXN-{}",stored.id);
-   for entry in fs::read_dir(path).map_err(|e|e.to_string())?{
-    if entry.map_err(|e|e.to_string())?.file_name().to_string_lossy().eq_ignore_ascii_case(&stage_name){return Err("Existing transaction requires recovery review".into())}
-   }
+   if crate::inventory_route::stage_path(destination.root(),&stage_name)?.is_some(){return Err("Existing transaction requires recovery review".into())}
    let required_bytes=intent.entries.iter().try_fold(2*1024*1024u64,|a,e|a.checked_add(e.bytes)).ok_or("Transfer size overflow")?;
    let now=select_volume(&id,&root)?;
    if !same_volume(&volume,&now)||now.free<required_bytes{return Err("USB changed or insufficient space".into())}
@@ -1154,10 +1151,10 @@ pub async fn list_usb_recovery(id:String,root:String,recovery:tauri::State<'_,st
  tauri::async_runtime::spawn_blocking(move||{
   let volume=select_volume(&id,&root)?;let d=crate::destination::Destination::open(Path::new(&volume.root))?;
   let mut rows=Vec::new();
-  for entry in fs::read_dir(d.root().path()).map_err(|e|e.to_string())?{
-   let entry=entry.map_err(|e|e.to_string())?;let name=entry.file_name();
+  for path in crate::inventory_route::stages(d.root())?{
+   let name=path.file_name().unwrap_or_default();
    if let Some(n)=name.to_str().filter(|n|n.starts_with("SPARK-EDIT-")){
-    let done=crate::publication::observe(&entry.path().join("complete"),&edit_digest(b"SPARK metadata edit complete\n"),b"SPARK metadata edit complete\n".len() as u64)==crate::transaction::Observed::Exact;
+    let done=crate::publication::observe(&path.join("complete"),&edit_digest(b"SPARK metadata edit complete\n"),b"SPARK metadata edit complete\n".len() as u64)==crate::transaction::Observed::Exact;
     if done&&matches!(recovery.has_edit_receipt(n),Ok(false)){continue}
     if rows.len()>=64{return Err("Too many pending recovery records; manual review required".into())}
     let status=recovery.with_exclusive(d.root(),||recover_edit(&d,&volume,&recovery,n,false,None)).map(|_|if done{"Ready for edit cleanup".to_string()}else{"Ready for edit recovery".to_string()}).unwrap_or_else(|e|format!("Review required: {e}"));

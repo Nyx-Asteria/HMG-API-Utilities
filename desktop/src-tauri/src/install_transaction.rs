@@ -18,7 +18,7 @@ fn paths(root:&Path,stage:&Path,updates:&Path)->Result<(),String>{
  let rel=updates.strip_prefix(&root).map_err(|_|"Updates outside destination root")?;
  let parts:Vec<_>=rel.components().map(|c|c.as_os_str().to_string_lossy().into_owned()).collect();
  let stage_rel=stage.strip_prefix(&root).map_err(|_|"Stage outside destination root")?;
- if parts.len()!=2||!parts[0].eq_ignore_ascii_case("HMGAPI")||!parts[1].eq_ignore_ascii_case("updates")||stage_rel.components().count()!=1||stage_rel.to_string_lossy().eq_ignore_ascii_case("HMGAPI"){
+ if parts.len()!=2||!parts[0].eq_ignore_ascii_case("HMGAPI")||!parts[1].eq_ignore_ascii_case("updates")||!((stage_rel.components().count()==1&&!stage_rel.to_string_lossy().eq_ignore_ascii_case("HMGAPI"))||(stage_rel.components().count()==3&&stage_rel.parent()==Some(Path::new(".SPARK").join("Transactions").as_path())&&stage_rel.file_name().and_then(|n|n.to_str()).is_some_and(crate::inventory_route::valid_stage_name))){
   return Err("Unexpected transaction directory layout".into())
  }
  Ok(())

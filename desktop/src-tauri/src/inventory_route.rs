@@ -118,3 +118,67 @@ impl<'a> InventoryRoute<'a>{
   self.check()
  }
 }
+
+// Both layouts are discoverable; duplicate IDs never grant recovery authority.
+pub(crate) fn valid_stage_name(name:&str)->bool{
+ let Some(id)=name.strip_prefix("SPARK-TXN-").or_else(||name.strip_prefix("SPARK-EDIT-"))else{return false};
+ id.len()==64&&id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+}
+pub(crate) fn stages(root:&HeldDirectory)->Result<Vec<PathBuf>,String>{
+ let managed=match inspect(root)?{Layout::Legacy=>None,Layout::Managed=>Some(ManagedLayout::open(root)?),Layout::Conflict=>return Err("Conflicting SPARK storage layout".into())};
+ let mut names=std::collections::HashSet::new();let mut out=Vec::new();
+ let mut collect=|parent:&HeldDirectory,strict:bool|->Result<(),String>{
+  parent.check()?;
+  for e in fs::read_dir(parent.path()).map_err(|e|e.to_string())?{
+   let e=e.map_err(|e|e.to_string())?;let name=e.file_name();let n=name.to_string_lossy();
+   let reserved=n.to_ascii_lowercase().starts_with("spark-txn-")||n.to_ascii_lowercase().starts_with("spark-edit-");
+   if !reserved&&!strict{continue}
+   if !valid_stage_name(&n)||!names.insert(n.to_ascii_lowercase()){return Err("Unknown or duplicate SPARK transaction directory; preserved".into())}
+   let stage=HeldDirectory::open(&e.path())?;
+   if !root.same_volume(&stage){return Err("Transaction crosses volume boundary".into())}
+   out.push(e.path());if out.len()>8192{return Err("Too many transaction directories".into())}
+  }
+  parent.check()
+ };
+ collect(root,false)?;
+ if let Some(layout)=&managed{collect(layout.transactions_dir(),true)?;layout.check(root)?;}
+ root.check()?;out.sort();Ok(out)
+}
+pub(crate) fn stage_path(root:&HeldDirectory,name:&str)->Result<Option<PathBuf>,String>{
+ if !valid_stage_name(name){return Err("Invalid SPARK transaction name".into())}
+ let old=child(root.path(),name)?;
+ let new=match inspect(root)?{Layout::Legacy=>None,Layout::Managed=>{let layout=ManagedLayout::open(root)?;child(layout.transactions_dir().path(),name)?},Layout::Conflict=>return Err("Conflicting SPARK storage layout".into())};
+ if old.is_some()&&new.is_some(){return Err("Duplicate transaction directory; preserved".into())}
+ let result=new.or(old);
+ if let Some(p)=&result{if p.file_name().and_then(|n|n.to_str())!=Some(name){return Err("Unexpected transaction name casing".into())}let stage=HeldDirectory::open(p)?;if !root.same_volume(&stage){return Err("Transaction crosses volume boundary".into())}}
+ root.check()?;Ok(result)
+}
+pub(crate) fn create_stage(root:&HeldDirectory,name:&str)->Result<HeldDirectory,String>{
+ if stage_path(root,name)?.is_some(){return Err("Transaction directory already exists; preserved".into())}
+ let stage=match inspect(root)?{
+  Layout::Legacy=>root.create_child(name)?,
+  Layout::Managed=>{let layout=ManagedLayout::open(root)?;let stage=layout.transactions_dir().create_child(name)?;layout.check(root)?;stage},
+  Layout::Conflict=>return Err("Conflicting SPARK storage layout".into())
+ };
+ check_stage(root,&stage,name)?;Ok(stage)
+}
+pub(crate) fn check_stage(root:&HeldDirectory,stage:&HeldDirectory,name:&str)->Result<(),String>{
+ root.check()?;stage.check()?;
+ if !root.same_volume(stage)||stage_path(root,name)?.as_deref()!=Some(stage.path()){return Err("Transaction stage identity or location changed".into())}
+ Ok(())
+}
+#[cfg(test)]
+mod stage_tests{
+ use super::*;
+ #[test]fn both_layouts_discover_and_create_without_duplicate_adoption(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let old=format!("SPARK-TXN-{}","a".repeat(64));let new=format!("SPARK-EDIT-{}","b".repeat(64));
+  let legacy=create_stage(&root,&old).unwrap();
+  let managed=initialize(&root).unwrap();let nested=create_stage(&root,&new).unwrap();
+  assert_eq!(nested.path().parent(),Some(managed.transactions_dir().path()));
+  assert_eq!(stages(&root).unwrap().len(),2);check_stage(&root,&legacy,&old).unwrap();
+  assert!(create_stage(&root,&old).is_err());
+  let _duplicate=managed.transactions_dir().create_child(&old).unwrap();
+  assert!(stages(&root).is_err());assert!(stage_path(&root,&old).is_err());assert!(legacy.path().exists());assert!(nested.path().exists());
+ }
+}
