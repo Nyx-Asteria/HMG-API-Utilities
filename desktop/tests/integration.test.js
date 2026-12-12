@@ -11,7 +11,8 @@ const wrap={classList:{contains:()=>true},setAttribute(k,v){this[k]=v;}},button=
 ctx.apply(button,true);assert.equal(button.disabled,true);assert.equal(wrap.title,"Pinned release unavailable");
 ctx.apply(button,false);assert.equal(button.disabled,false);assert.equal(wrap.title,"");
 ctx.usbVolumes=[];ctx.apply(button,false);assert.equal(button.disabled,true);assert.equal(wrap.title,"Insert a USB to install");
-console.log("Static UI contract and shared install availability passed");
+const collect={};for(const missing of [false,true])for(const blocked of [false,true])for(const usbBusy of [false,true])for(const lock of [false,true])for(const collectionBlocked of [false,true]){ctx.usbVolumes=missing?[]:[{}];ctx.usbBusy=usbBusy;ctx.usbLockTask=lock?{}:null;ctx.apply(button,blocked,collect,collectionBlocked);assert.equal(button.disabled,missing||blocked||usbBusy||lock);assert.equal(collect.disabled,blocked||usbBusy||lock||collectionBlocked);}
+console.log("Static UI contract and shared install availability passed (32 paired states)");
 
 assert(!app.includes("usb_install_enabled"),"Normal installation must not depend on a launch gate");
 assert(app.includes('invoke("prepare_usb_recovery"'),"Normal installation prepares a durable transaction");

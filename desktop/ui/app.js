@@ -207,10 +207,10 @@ $("selection-collect").onclick=()=>addToCollection(selectionRows().map(r=>({repo
 async function saveCollectionChange(edit){
  if(!collectionsReady||collectionBusy)return false;
  const expected=collectionState,next=JSON.parse(JSON.stringify(expected));
- collectionBusy=true;updateSelectionToolbar();
+ collectionBusy=true;refreshInstallControls();
  try{edit(next.collections);collectionState=await invoke("save_collections",{expected,next});$("status").textContent="Collections saved";return true;}
  catch(e){$("status").textContent=String(e);await installResult("Collection could not be saved",String(e));return false;}
- finally{collectionBusy=false;drawCatalog();}
+ finally{collectionBusy=false;drawCatalog();refreshInstallControls();}
 }
 function collectionIdentity(title,current={}){
  return new Promise(resolve=>{
@@ -660,7 +660,7 @@ function openPackageDetails(s,p){
  const controls=el("div");controls.className="store-controls";
  const install=el("button","Install"),versions=el("select"),msg=el("p");
  install.className="primary-action";install.dataset.usbInstall="true";versions.setAttribute("aria-label","Published version");
- const collect=el("button","Add to collection");collect.onclick=()=>addToCollection([{repository:s.key,packageId:p.id,tag:explicit?tag:null}]);controls.append(installTooltip(install),versions,collect);top.append(identity,controls);d.append(top);
+ const collect=el("button","Add to collection");collect.onclick=()=>{refreshActions();if(!collect.disabled)return addToCollection([{repository:s.key,packageId:p.id,tag:explicit?tag:null}]);};const pair=el("div");pair.className="store-action-pair";pair.append(installTooltip(install),collect);controls.append(pair,versions);top.append(identity,controls);d.append(top);
  const description=el("div");description.className="store-description";
  if(p.longDescription?.trim()){const rendered=SparkMarkdown.render(document,p.longDescription);rendered.className="store-long-description";description.append(rendered);}
  else description.append(el("p",p.description||"No description supplied."));
@@ -685,13 +685,18 @@ function openPackageDetails(s,p){
   versions.value=explicit?tag||"":"";versions.disabled=!history.length||selectionBusy;
   show();
  }
+ function refreshActions(){
+  const blocked=selectionBusy||sourceBusy||!sourceReady||install.dataset.installBlocked==="true";
+  setInstallAvailability(install,blocked,collect,!collectionsReady||collectionBusy);
+  versions.disabled=!current||!packageReleaseHistory(current,p).length||selectionBusy||sourceBusy;
+ }
  function show(){
   const r=current?packageReleaseHistory(current,p).find(x=>x.tag_name===tag):null;
   const actual=r?inspectedVersion(current,p,r.tag_name):null;
   const version=actual?("v"+actual.replace(/^v/,"")):r?.tag_name;
   install.textContent=r?"Install "+version:"Install";
   const reason=!current?"Repository or package unavailable.":explicit&&!r?"Selected release unavailable. Choose another version explicitly.":["release_error","mapping_error"].includes(current.discovery?.status)?"Refresh or correct repository metadata.":!r?(current.discovery?.status==="catalog_only"?"Use the publisher’s installation instructions for this framework.":"No installable published package available."):"";
-  install.dataset.installBlocked=String(!!reason);install.dataset.blockReason=reason;setInstallAvailability(install,selectionBusy||sourceBusy||!!reason);
+  install.dataset.installBlocked=String(!!reason);install.dataset.blockReason=reason;refreshActions();
   msg.textContent=reason;
   relations.replaceChildren();
   const candidate=r?SparkSelection.uniqueCandidate(inspectedCandidates(current,p,r.tag_name)):null;
@@ -706,7 +711,7 @@ function openPackageDetails(s,p){
  }
  versions.onchange=()=>{explicit=!!versions.value;tag=versions.value||(current?preferredRelease(current,p)?.tag_name:null)||null;show();};
  install.onclick=async()=>{await prepareInstall([{repository:s.key,packageId:p.id,tag,explicit}]);if(d.isConnected)populate();};
- d.refreshPackageDetails=populate;populate();d.showModal();
+ d.refreshPackageDetails=populate;d.refreshPackageActions=refreshActions;populate();d.showModal();refreshActions();
 
 }
 function chooseModal(title,message,options,action="Continue"){
@@ -934,8 +939,8 @@ var usbLockTask=null;
 const usbLockIntents=new Map();
 const usbKey=v=>JSON.stringify([v.id,v.root,v.capacity]);
 function installTooltip(button){const wrap=el("span");wrap.className="install-tooltip";wrap.append(button);return wrap;}
-function setInstallAvailability(button,blocked){const missing=!usbVolumes?.length;button.disabled=blocked||missing||usbBusy||!!usbLockTask;const reason=missing?"Insert a USB to install":blocked?button.dataset.blockReason||"":usbBusy?"USB scan in progress":usbLockTask?"Saving USB lock changes":"";const wrap=button.parentElement;if(wrap?.classList.contains("install-tooltip")){wrap.title=reason;wrap.tabIndex=reason?0:-1;wrap.setAttribute("aria-label",reason);}button.title=reason;}
-function refreshInstallControls(){updateSelectionToolbar();for(const b of document.querySelectorAll("[data-usb-install]"))setInstallAvailability(b,selectionBusy||sourceBusy||b.dataset.installBlocked==="true");}
+function setInstallAvailability(button,blocked,collect=null,collectionBlocked=false){const missing=!usbVolumes?.length;const shared=blocked||usbBusy||!!usbLockTask;button.disabled=shared||missing;if(collect)collect.disabled=shared||collectionBlocked;const reason=blocked?button.dataset.blockReason||"Operation unavailable":usbBusy?"USB scan in progress":usbLockTask?"Saving USB lock changes":missing?"Insert a USB to install":"";const wrap=button.parentElement;if(wrap?.classList.contains("install-tooltip")){wrap.title=reason;wrap.tabIndex=reason?0:-1;wrap.setAttribute("aria-label",reason);}button.title=reason;}
+function refreshInstallControls(){updateSelectionToolbar();for(const b of document.querySelectorAll("[data-usb-install]"))setInstallAvailability(b,selectionBusy||sourceBusy||b.dataset.installBlocked==="true");for(const entry of pageStack)entry.node.refreshPackageActions?.();}
 function selectedUSB(){
  const value=$("usb-volume").value;
  return value===""?null:usbVolumes[Number(value)]||null;
