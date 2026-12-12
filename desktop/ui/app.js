@@ -997,13 +997,52 @@ async function deleteUSBSelection(result,rows){
 function packageActionIcon(kind,label,state=""){
  const button=el("button");button.type="button";button.className="package-action-icon "+kind+"-action";button.title=label;button.setAttribute("aria-label",label);if(state)button.dataset.lockState=state;
  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");svg.setAttribute("fill","none");svg.setAttribute("stroke","currentColor");svg.setAttribute("stroke-width","1.7");svg.setAttribute("stroke-linecap","round");svg.setAttribute("stroke-linejoin","round");
- function path(d,cls){const node=document.createElementNS(ns,"path");node.setAttribute("d",d);if(cls)node.setAttribute("class",cls);svg.append(node);}
+ function path(d,cls){const node=document.createElementNS(ns,"path");node.setAttribute("d",d);if(cls)node.setAttribute("class",cls);svg.append(node);return node;}
  if(kind==="lock"){
   path("M7 11V7a5 5 0 0 1 10 0v4","lock-shackle");path("M5 11h14v10H5z","lock-body");path("M12 15v2","lock-keyhole");
   path("M20 3h2m-1-1v2","lock-unknown");
  }else if(kind==="edit"){
-  path("M4 20c2-4 4-4 6-1s4 3 6 0 3-2 5-1","edit-ink-line");
-  path("M5 16l-1 5 5-1L21 8l-4-4zM14 7l4 4","edit-pen");
+  const ink=path("M3 20 C5 17 6 17 8 19 S11 21 13 18 S15 17 16 18","edit-ink-line");
+  const pen=path("M0 0 L1 -4 L9 -12 L12 -9 L4 -1 Z M7 -10 L10 -7","edit-pen");
+  pen.setAttribute("transform","translate(6 19) scale(1.15)");
+  // The same sampled distance determines the visible ink endpoint and nib.
+  // Reverse from the current progress on exit, including mid-animation.
+  let progress=0,goal=0,frame=0,last=null,hovered=false,focused=false;
+  const reduced=window.matchMedia("(prefers-reduced-motion: reduce)");
+  const length=ink.getTotalLength();
+  ink.style.strokeDasharray=String(length);
+  function paint(p){
+   const draw=Math.max(0,Math.min(1,(p-.25)/.75));
+   const point=ink.getPointAtLength(length*draw);
+   const approach=Math.min(1,p/.25);
+   const x=6+(point.x-6)*approach,y=19+(point.y-19)*approach;
+   const scale=1.15+(0.62-1.15)*approach;
+   pen.setAttribute("transform","translate("+x+" "+y+") scale("+scale+")");
+   ink.style.strokeDashoffset=String(length*(1-draw));
+   ink.style.visibility=draw>0?"visible":"hidden";
+   button.style.setProperty("--edit-progress",String(p));
+  }
+  function tick(now){
+   frame=0;
+   if(!button.isConnected)return;
+   if(last===null)last=now;
+   const step=Math.min(1,(now-last)/560);last=now;
+   progress=goal>progress?Math.min(goal,progress+step):Math.max(goal,progress-step);
+   paint(progress);
+   if(progress!==goal)frame=requestAnimationFrame(tick);else last=null;
+  }
+  function sync(){
+   goal=!button.disabled&&(hovered||focused)?1:0;
+   if(reduced.matches){if(frame)cancelAnimationFrame(frame);frame=0;last=null;progress=goal;paint(progress);return;}
+   if(!frame&&progress!==goal){last=null;frame=requestAnimationFrame(tick);}
+  }
+  button.addEventListener("pointerenter",()=>{hovered=true;sync();});
+  button.addEventListener("pointerleave",()=>{hovered=false;sync();});
+  button.addEventListener("focus",()=>{focused=button.matches(":focus-visible");sync();});
+  button.addEventListener("blur",()=>{focused=false;sync();});
+  // Attribute changes while hovered must return the icon to its resting state.
+  new MutationObserver(sync).observe(button,{attributes:true,attributeFilter:["disabled"]});
+  paint(0);
  }else{
   path("M6 8l1 13h10l1-13M10 11v6m4-6v6","trash-body");path("M4 6h16M9 6V3h6v3","trash-lid");
  }
