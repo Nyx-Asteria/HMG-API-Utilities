@@ -73,6 +73,50 @@ pub(crate) fn initialize(root:&HeldDirectory)->Result<ManagedLayout,String>{
  publication::relative_create(&directory,OWNER,OWNER_BYTES,&hash(OWNER_BYTES),&mut ||{root.check()?;directory.check()?;transactions.check()})?;
  let layout=ManagedLayout{directory,transactions};layout.check(root)?;Ok(layout)
 }
+// Inventory location is resolved from a single checked layout. A legacy
+// inventory can remain temporarily during migration; never merge two files.
+pub(crate) fn inventory_location(root:&HeldDirectory)->Result<Option<PathBuf>,String>{
+ match inspect(root)?{
+  Layout::Conflict=>Err("Conflicting SPARK storage layout; preserve for review".into()),
+  Layout::Legacy=>child(root.path(),usb_inventory::FILENAME),
+  Layout::Managed=>{
+   let layout=ManagedLayout::open(root)?;
+   let old=child(root.path(),usb_inventory::FILENAME)?;
+   let new=child(layout.inventory_dir().path(),INVENTORY)?;
+   if old.is_some()&&new.is_some(){return Err("Conflicting inventories; preserve for review".into())}
+   layout.check(root)?;Ok(new.or(old))
+  }
+ }
+}
+// Move exact, schema-validated bytes using the existing no-replace publication
+// primitive. This is a rename, not copy/delete; a retry sees old OR new.
+// Caller must hold exclusive mutation authority and establish that no pending
+// transaction depends on the legacy layout. Not yet wired to live operations.
+pub(crate) fn migrate_inventory(root:&HeldDirectory,layout:&ManagedLayout)->Result<(),String>{
+ layout.check(root)?;
+ let old=child(root.path(),usb_inventory::FILENAME)?;
+ let new=child(layout.inventory_dir().path(),INVENTORY)?;
+ match (old,new){
+  (None,None)=>Ok(()),
+  (None,Some(path))=>{
+   let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid inventory filename")?;
+   let (bytes,_file)=publication::relative_read_bounded(layout.inventory_dir(),name,1024*1024)?;
+   usb_inventory::parse(&bytes)?;layout.check(root)
+  },
+  (Some(path),None)=>{
+   let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid inventory filename")?;
+   let (bytes,file)=publication::relative_read_bounded(root,name,1024*1024)?;
+   usb_inventory::parse(&bytes)?;
+   let digest=hash(&bytes);drop(file);
+   let mut guard=||layout.check(root);
+   publication::relative_publish(root,name,layout.inventory_dir(),INVENTORY,&digest,bytes.len() as u64,&mut guard)?;
+   layout.check(root)?;
+   if child(root.path(),usb_inventory::FILENAME)?.is_some(){return Err("Legacy inventory remains after migration".into())}
+   publication::relative_verify(layout.inventory_dir(),INVENTORY,&digest,bytes.len() as u64)
+  },
+  _=>Err("Conflicting inventories; preserve for review".into()),
+ }
+}
 // Strict names only; unknown entries cannot be moved or deleted by migration.
 pub(crate) fn legacy_stage_name(name:&str)->bool{
  let Some(id)=name.strip_prefix("SPARK-TXN-").or_else(||name.strip_prefix("SPARK-EDIT-"))else{return false};
@@ -109,6 +153,28 @@ mod tests{
   let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
   let foreign=root.create_child(DIRECTORY).unwrap();fs::write(foreign.path().join("keep"),b"foreign").unwrap();
   assert!(initialize(&root).is_err());assert_eq!(fs::read(foreign.path().join("keep")).unwrap(),b"foreign");
+ }
+ #[test]fn migrate_exact_inventory_and_retry(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let old=root.path().join(usb_inventory::FILENAME);
+  let bytes=br#"{"schemaVersion":1,"builds":[{"filename":"example.zip","id":"example","version":"1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","locked":true}]}"#;
+  fs::write(&old,bytes).unwrap();
+  assert_eq!(inventory_location(&root).unwrap(),Some(old.clone()));
+  let layout=initialize(&root).unwrap();
+  migrate_inventory(&root,&layout).unwrap();
+  let new=layout.inventory_dir().path().join(INVENTORY);
+  assert!(!old.exists());assert_eq!(fs::read(&new).unwrap(),bytes);
+  assert_eq!(inventory_location(&root).unwrap(),Some(new.clone()));
+  migrate_inventory(&root,&layout).unwrap();
+  fs::write(&old,bytes).unwrap();
+  assert!(migrate_inventory(&root,&layout).is_err());assert!(inventory_location(&root).is_err());
+  assert_eq!(fs::read(&new).unwrap(),bytes);assert_eq!(fs::read(&old).unwrap(),bytes);
+ }
+ #[test]fn malformed_inventory_is_not_migrated(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let old=root.path().join(usb_inventory::FILENAME);fs::write(&old,b"invalid").unwrap();
+  let layout=initialize(&root).unwrap();assert!(migrate_inventory(&root,&layout).is_err());
+  assert_eq!(fs::read(&old).unwrap(),b"invalid");assert!(!layout.inventory_dir().path().join(INVENTORY).exists());
  }
  #[test]fn strict_legacy_names(){
   assert!(legacy_stage_name(&format!("SPARK-TXN-{}","a".repeat(64))));
