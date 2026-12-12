@@ -211,3 +211,32 @@ mod cleanup_tests{
   assert!(stage_path(&root,&name).unwrap().is_none());layout.check(&root).unwrap();
  }
 }
+
+// Only call with a stage whose local receipt and marker have been verified.
+// Unknown/unowned root entries remain untouched.
+pub(crate) fn relocate_verified_stage(root:&HeldDirectory,stage:HeldDirectory)->Result<(),String>{
+ let name=stage.path().file_name().and_then(|n|n.to_str()).ok_or("Invalid migration stage")?.to_owned();
+ check_stage(root,&stage,&name)?;
+ if stage.path().parent()!=Some(root.path()){return Ok(())}
+ let layout=ManagedLayout::open(root)?;
+ publication::relative_move_directory(root,stage,layout.transactions_dir(),&mut ||layout.check(root))?;
+ let path=stage_path(root,&name)?.ok_or("Missing relocated transaction")?;
+ if path.parent()!=Some(layout.transactions_dir().path()){return Err("Unexpected migrated stage location".into())}
+ Ok(())
+}
+#[cfg(test)]
+mod relocation_tests{
+ use super::*;
+ #[test]fn verified_stage_relocation_preserves_bytes_and_is_idempotent(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let name=format!("SPARK-TXN-{}","d".repeat(64));let stage=create_stage(&root,&name).unwrap();
+  fs::write(stage.path().join("receipt"),b"exact evidence").unwrap();
+  let layout=initialize(&root).unwrap();
+  relocate_verified_stage(&root,stage).unwrap();
+  let path=stage_path(&root,&name).unwrap().unwrap();
+  assert_eq!(path.parent(),Some(layout.transactions_dir().path()));
+  assert_eq!(fs::read(path.join("receipt")).unwrap(),b"exact evidence");
+  assert!(!root.path().join(&name).exists());
+  relocate_verified_stage(&root,HeldDirectory::open(&path).unwrap()).unwrap();
+ }
+}

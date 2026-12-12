@@ -337,7 +337,15 @@ fn cleanup_historical_stages(recovery:&crate::recovery_store::AppRecovery,d:&cra
    let result=(||->Result<(),String>{
     let Some(stored)=recovery.completed_record_under_lock(id)? else{return Ok(())};
     if stored.intent.volume_id!=v.id||stored.intent.root!=v.root||stored.intent.capacity!=v.capacity{return Err("Historical completion belongs to another volume".into())}
-    crate::owned_stage::OwnedStage::cleanup_historical(d,&stored)?;
+    if crate::owned_stage::OwnedStage::cleanup_historical(d,&stored)?{return Ok(())}
+    if path.parent()==Some(d.root().path())&&crate::inventory_route::inspect(d.root())?==crate::inventory_route::Layout::Managed{
+     let stage=crate::owned_stage::OwnedStage::reopen(d,&stored)?;
+     stage.review_entries(&stored)?;
+     // Release the OwnedStage handle before obtaining the relocation handle.
+     drop(stage);
+     let stage=crate::destination::HeldDirectory::open(&path)?;
+     crate::inventory_route::relocate_verified_stage(d.root(),stage)?;
+    }
     Ok(())
    })();
    if let Err(e)=result{eprintln!("[Warning] Historical install stage preserved: {e}");}
@@ -475,6 +483,7 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
    let next=usb_inventory::change_lock(prior.as_deref(),&filename,&c,locked)?;
    if prior.as_deref()==Some(next.as_slice()){return Ok(())}
    crate::usb_layout::activate_managed(d.root())?;
+   cleanup_historical_stages(&recovery,&d,&v)?;
    let receipt=EditReceipt{volume_id:v.id.clone(),root:v.root.clone(),capacity:v.capacity,operation:"lock".into(),targets:vec![crate::transaction_journal::FileIntent{filename:filename.clone(),sha256:sha256.clone(),bytes,package_id:c.id.clone(),version:c.version.clone(),locked}],prior:prior.clone(),next:next.clone()};
    let stage=create_edit_stage(&d,&recovery,&format!("{}:{}:{}:{}",v.id,filename,sha256,edit_digest(&next)),&receipt)?;
    // Windows relative_open grants read sharing only: keeping this exact
@@ -536,6 +545,7 @@ async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecov
    if !same_volume(&v,&select_volume(&id,&root)?){return Err("USB changed before deletion".into())}
    if usb_inventory::read_exact(d.root().path())?.as_deref()!=Some(prior.as_slice()){return Err("Inventory changed before deletion".into())}
    crate::usb_layout::activate_managed(d.root())?;
+   cleanup_historical_stages(&recovery,&d,&v)?;
    let receipt=EditReceipt{volume_id:v.id.clone(),root:v.root.clone(),capacity:v.capacity,operation:"delete".into(),targets:reviewed.clone(),prior:Some(prior.clone()),next:next.clone()};
    let stage=create_edit_stage(&d,&recovery,&format!("delete:{}:{}",v.id,edit_digest(&next)),&receipt)?;
    let intent=serde_json::to_vec(&serde_json::json!({"operation":"delete-batch","volume":v.id,"targets":reviewed,"previous":edit_digest(&prior),"next":edit_digest(&next)})).map_err(|e|e.to_string())?;
@@ -1023,6 +1033,7 @@ pub(crate) fn execute_fresh(
   let stage_name=format!("SPARK-TXN-{}",stored.id);
   if crate::inventory_route::stage_path(destination.root(),&stage_name)?.is_some(){return Err("Transaction stage already exists; use recovery review".into())}
   crate::usb_layout::activate_managed(destination.root())?;
+  cleanup_historical_stages(recovery,&destination,&volume)?;
   destination.ensure_updates()?;
   let stage=OwnedStage::create(&destination,stored)?;
   let updates=destination.updates().ok_or("Missing updates directory")?;

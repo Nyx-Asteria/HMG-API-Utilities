@@ -301,6 +301,33 @@ pub(crate) fn relative_remove_empty_directory(parent:&crate::destination::HeldDi
  parent.check()?;vacant(parent.path(),&name)?;relative_sync(parent)
 }
 
+// Move an already authenticated directory intact, never merge or replace.
+// Caller verifies transaction ownership before consuming the held directory.
+#[cfg(any(target_os="linux",windows))]
+pub(crate) fn relative_move_directory(parent:&crate::destination::HeldDirectory,stage:crate::destination::HeldDirectory,target:&crate::destination::HeldDirectory,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ let name=stage.path().file_name().and_then(|n|n.to_str()).ok_or("Invalid migration name")?.to_owned();
+ leaf(&name)?;guard()?;parent.check()?;stage.check()?;target.check()?;
+ if stage.path().parent()!=Some(parent.path())||!parent.same_volume(&stage)||!parent.same_volume(target){return Err("Directory migration crosses held boundaries".into())}
+ vacant(target.path(),&name)?;
+ #[cfg(windows)]{
+  let expected=stage.identity_token()?;drop(stage);
+  let file=windows_relative::open_kind(parent,&name,false,true,true)?;
+  if crate::destination::directory_identity_token(&file)?!=expected{return Err("Migration directory changed".into())}
+  guard()?;parent.check()?;target.check()?;
+  windows_relative::rename(&file,target,&name)?;drop(file);
+  let moved=crate::destination::HeldDirectory::open(&target.path().join(&name))?;
+  if moved.identity_token()?!=expected{return Err("Migration readback identity mismatch".into())}
+ }
+ #[cfg(target_os="linux")]{
+  guard()?;stage.check()?;parent.check()?;target.check()?;
+  relative_rename(parent,&name,target,&name)?;
+  let moved=crate::destination::HeldDirectory::open(&target.path().join(&name))?;
+  if !stage.matches_handle(moved.file())?{return Err("Migration readback identity mismatch".into())}
+ }
+ parent.check()?;target.check()?;vacant(parent.path(),&name)?;
+ relative_sync(parent)?;relative_sync(target)
+}
+
 fn create_verified(dir:&Path,name:&str,bytes:&[u8],hash:&str,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  if bytes.is_empty()||bytes.len() as u64>MAX||digest(bytes)!=hash{return Err("Staging bytes do not match reviewed digest".into())}
  #[cfg(any(target_os="linux",windows))]{
