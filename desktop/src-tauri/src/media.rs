@@ -420,7 +420,6 @@ fn compact_edit(d:&crate::destination::Destination,stage:&crate::destination::He
  for (file,hash,size) in candidates{p::relative_remove_verified(stage,&file,&hash,size,&mut guard)?;}
  recovery.authorize_edit_cleanup(name,&bytes)
 }
-}
 // Consumes the held stage so Windows can acquire a DELETE handle only
 // after its no-delete-share directory handle has been released.
 fn remove_compacted_edit(d:&crate::destination::Destination,stage:crate::destination::HeldDirectory,recovery:&crate::recovery_store::AppRecovery,receipt:&EditReceipt)->Result<(),String>{
