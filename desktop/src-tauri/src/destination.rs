@@ -81,7 +81,7 @@ fn create_child_native(_:&HeldDirectory,_:&str)->Result<File,String>{Err("Unsupp
 impl HeldDirectory{
  pub(crate) fn create_child(&self,name:&str)->Result<Self,String>{
   // Only fixed application-owned ASCII names; no supplied paths.
-  if name.is_empty()||name.len()>100||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){return Err("Unsafe transaction directory name".into())}
+  if name!=".SPARK"&&(name.is_empty()||name.len()>100||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')){return Err("Unsafe transaction directory name".into())}
   self.check()?;
   if child(&self.path,name)?.is_some(){return Err("Transaction directory already exists; preserved".into())}
   let file=create_child_native(self,name)?;

@@ -8,6 +8,7 @@ mod archive;
 mod relations;
 mod media;
 mod usb_inventory;
+mod usb_layout;
 mod transfer_plan;
 mod dependency_review;
 mod version_match;

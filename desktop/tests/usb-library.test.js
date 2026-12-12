@@ -66,3 +66,8 @@ assert.equal(U.refreshMetadata(inv,{},meta).entries[0].association.lock_state,"u
 assert.equal(U.refreshMetadata(inv,{}, {status:"invalid"}).entries[0].association.lock_state,"unknown");
 assert.equal(U.refreshMetadata(inv,{}, {status:"present",manifest:{builds:[{filename:"A.zip",...c,sha256:"changed",locked:false}]}}).entries[0].association.lock_state,"unknown");
 console.log("Package snapshot and metadata-only reconciliation checks passed");
+
+assert(U.internal(".SPARK/Transactions/SPARK-TXN-example/anything.log"));
+assert(U.internal(".spark/Inventory.json"));
+assert.equal(U.logCategory(".SPARK/Transactions/session.log"),null);
+assert(!U.internal("SPARK-notes/session.log"));

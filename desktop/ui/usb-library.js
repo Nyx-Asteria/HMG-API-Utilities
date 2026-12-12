@@ -30,7 +30,7 @@
   if(/\.log$/i.test(name)||session||folders.some(x=>/^(logs|.+_logs|car[_ -]?reports?)$/.test(x))||/^(log|crash|session|car[_ -]?report)(?:[_ -]|\.)/i.test(name))return "Unknown";
   return null;
  }
- function internal(path){return path.split("/").some(x=>/^SPARK-(?:Inventory\.json|TXN-|EDIT-)/i.test(x));}
+ function internal(path){return path.split("/").some(x=>/^\.SPARK$/i.test(x)||/^SPARK-(?:Inventory\.json|TXN-|EDIT-)/i.test(x));}
  function groupLogs(entries){
   const groups=new Map();
   for(const e of entries){
