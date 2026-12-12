@@ -33,3 +33,10 @@ assert.match(css,/\.edit-action\[data-edit-active="true"\]:not\(:disabled\)::bef
 assert.match(app,/translate\(8\.4 15\.6\) scale\(0\.6\)/);
 assert.match(app,/pen\.setAttribute\("transform","translate\("\+x\+" "\+y\+"\) scale\(0\.6\)"\)/);
 assert.match(app,/button\.dataset\.editActive=String\(goal===1\)/);
+
+assert.match(app,/packageActionIcon\("trash","Delete collection "\+group\.name\)/);
+assert.match(app,/packageActionIcon\("trash","Remove "\+\(p\?\.name\|\|m\.packageId\)\+" from collection"\)/);
+assert.match(app,/packageActionIcon\("trash","Remove repository "\+s\.key\)/);
+assert.match(app,/packageActionIcon\("trash","Remove package from manifest"\)/);
+assert.match(app,/packageActionIcon\("trash","Remove package from selection"\)/);
+assert.doesNotMatch(app,/confirmAction\("(Delete collection|Remove repository)"/);
