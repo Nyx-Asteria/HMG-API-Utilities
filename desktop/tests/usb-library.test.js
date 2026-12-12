@@ -93,3 +93,12 @@ assert(!U.internal("SPARK-notes/session.log"));
  assert.equal(U.matchLogArtwork("NCPU",[{packages:[{name:"Nyx CarPlay Ultra"}]}]).length,1);assert.equal(U.matchLogArtwork("NWP",[{packages:[{name:"Nyx Wireless Projection"}]}]).length,1);assert.equal(U.matchLogArtwork("HMG-API Daemon",[{packages:[{name:"HMG-API"}]}]).length,1);
  console.log("Timestamped diagnostic exports, category separation and artwork aliases passed");
 }
+
+{
+ const content="[Status] synthetic line\r\n".repeat(390000)+"x".repeat(200000)+"😀"+"\n[Error] final";
+ const ranges=U.logPageRanges(content);assert(ranges.length>1);assert.equal(ranges[0][0],0);assert.equal(ranges.at(-1)[1],content.length);
+ for(let i=0;i<ranges.length;i++){const [a,b]=ranges[i];assert(b>a&&b-a<=65536);assert(content.slice(a,b).split("\n").length<=401);if(i)assert.equal(a,ranges[i-1][1]);}
+ assert.equal(ranges.map(([a,b])=>content.slice(a,b)).join(""),content);
+ const unicode="x".repeat(65535)+"😀";assert.deepEqual(U.logPageRanges(unicode),[[0,65535],[65535,65537]]);assert.deepEqual(U.logPageRanges(""),[[0,0]]);
+ console.log("Bounded multi-megabyte log pages preserve complete text and Unicode boundaries");
+}

@@ -141,6 +141,15 @@
   const rows=[];function walk(parent,depth){for(const e of byParent.get(parent)||[]){rows.push({entry:e,depth});if(e.directory&&expanded.has(e.path))walk(e.path,depth+1);}}walk("",0);return rows;
  }
  function reconcileTreeExpansion(expanded,tree){if(!tree||tree.limited||tree.unreadable?.length)return;const dirs=new Set(tree.entries.filter(e=>e.directory).map(e=>e.path));for(const p of expanded)if(!dirs.has(p))expanded.delete(p);}
- const api={visibleTreeRows,reconcileTreeExpansion,matchPackage,matchLogArtwork,logGroupSummary,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion,packageSnapshot,refreshMetadata};
+ // Bound each displayed page by characters and lines, including pathological single-line logs.
+ function logPageRanges(content){
+  const ranges=[];let start=0;
+  while(start<content.length){let end=start,lines=0;const limit=Math.min(content.length,start+65536);
+   while(end<limit&&lines<400){const newline=content.indexOf("\n",end);if(newline<0||newline>=limit){end=limit;break;}end=newline+1;lines++;}
+   if(end<content.length&&end>start&&/[\uD800-\uDBFF]/.test(content[end-1])&&/[\uDC00-\uDFFF]/.test(content[end]))end--;
+   ranges.push([start,end]);start=end;
+  }return ranges.length?ranges:[[0,0]];
+ }
+ const api={logPageRanges,visibleTreeRows,reconcileTreeExpansion,matchPackage,matchLogArtwork,logGroupSummary,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion,packageSnapshot,refreshMetadata};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

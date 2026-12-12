@@ -105,3 +105,17 @@ assert(normal.includes('const completedRequests=requests.filter')&&normal.includ
  assert(app.includes("if(group.files.length>1){for(const e of group.files)"),"No redundant single-file tab");
  console.log("Dedicated USB log page navigation contracts passed");
 }
+
+{
+ const from=app.indexOf("function embeddedLogViewer("),to=app.indexOf("function renderLogLibrary(",from),viewer=app.slice(from,to);
+ assert(viewer.includes("SparkUsbLibrary.logPageRanges(content)")&&viewer.includes("content.slice(start,end)"),"Both raw and severity views bounded");
+ assert(viewer.includes('invoke("copy_log_text",{text:content})')&&viewer.includes('invoke("export_usb_log",{id:v.id,root:v.root,relative:e.path})'),"Copy/export use full source not displayed page");
+ const navFrom=app.indexOf("let logTab="),navTo=app.indexOf("function logArtwork",navFrom);
+ const usb={hidden:false},focus={isConnected:true,focus(){this.restored=true;}},doc={activeElement:focus};
+ const main={scrollTop:123,append(n){n.isConnected=true;}},volume={id:"v"};
+ const ctx=vm.createContext({activePage:"usb",usbTab:"logs",main,document:doc,selectedUSB:()=>volume,usbKey:v=>v.id,$:id=>usb,el:()=>({dataset:{},remove(){this.isConnected=false;},focus(){}}),SparkUsbLibrary:{labels:{NCPU:"CarPlay Ultra"}},updatePageChrome(){},animatePage(){},renderUSBExtras(){}});
+ vm.runInContext(app.slice(navFrom,navTo)+"\nthis.open=openLogCategory;this.close=closeUSBLogPage;this.current=()=>usbLogPage;",ctx);
+ ctx.open(volume,"NCPU","a.log");assert.equal(usb.hidden,true);assert.equal(main.scrollTop,0);assert.equal(ctx.current().volume,"v");ctx.close();assert.equal(usb.hidden,false);assert.equal(main.scrollTop,123);assert.equal(focus.restored,true);assert.equal(ctx.current(),null);
+ ctx.open({id:"different"},"NCPU");assert.equal(ctx.current(),null);
+ console.log("Bounded viewer and actual USB log navigation checks passed");
+}
