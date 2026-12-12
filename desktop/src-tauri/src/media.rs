@@ -328,6 +328,7 @@ fn create_edit_stage(d:&crate::destination::Destination,recovery:&crate::recover
  d.root().create_child(&name)
 }
 fn require_editable_usb(recovery:&crate::recovery_store::AppRecovery,d:&crate::destination::Destination)->Result<(),String>{
+ crate::usb_layout::require_legacy_writer(d.root())?;
  if pending_edit(d.root().path())?{return Err("Pending USB metadata edit requires review".into())}
  for entry in fs::read_dir(d.root().path()).map_err(|e|e.to_string())?{
   let entry=entry.map_err(|e|e.to_string())?;let name=entry.file_name().to_string_lossy().into_owned();
@@ -494,6 +495,7 @@ async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecov
 // is still present (or its exact backup is present). If next is committed,
 // verify all effects and finalize. Never execute a new deletion from a receipt.
 fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::recovery_store::AppRecovery,name:&str,execute:bool,expected_action:Option<&str>)->Result<String,String>{
+ crate::usb_layout::require_legacy_writer(d.root())?;
  use crate::{publication as p,transaction::Observed};
  let bytes=recovery.load_edit_under_lock(name)?;
  let receipt:EditReceipt=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
@@ -692,6 +694,7 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   let volume=select_volume(&id,&root)?;
   let path=Path::new(&volume.root);
   let destination=crate::destination::Destination::open(path)?;
+  crate::usb_layout::require_legacy_writer(destination.root())?;
   if pending_edit(path)?{return Err("Pending USB metadata edit requires review".into())}
   let raw_inventory=usb_inventory::read_exact(path);
   let metadata=match &raw_inventory{Ok(bytes)=>usb_inventory::status_from_bytes(bytes.as_deref()),Err(_)=>usb_inventory::read(path)};
@@ -1094,6 +1097,7 @@ pub async fn execute_usb_install(recovery:tauri::State<'_,std::sync::Arc<crate::
 // reconstruct the original snapshot excluding ONLY verified transaction
 // finals, and compare exact previous inventory from the local journal.
 fn review_resume(volume:&Volume,destination:&crate::destination::Destination,stored:&crate::recovery_store::StoredTransaction,stage:&crate::owned_stage::OwnedStage)->Result<(crate::transaction::Recovery,u64),String>{
+ crate::usb_layout::require_legacy_writer(destination.root())?;
  if pending_edit(destination.root().path())?{return Err("Pending USB metadata edit requires review".into())}
  use crate::{transaction::{Recovery,Next},install_transaction};
  let intent=&stored.intent;

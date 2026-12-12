@@ -75,6 +75,29 @@ pub(crate) fn initialize(root:&HeldDirectory)->Result<ManagedLayout,String>{
 }
 // Inventory location is resolved from a single checked layout. A legacy
 // inventory can remain temporarily during migration; never merge two files.
+// Resolve the existing file through held parent handles, not through a
+// path that could traverse a substituted managed directory.
+pub(crate) fn read_inventory(root:&HeldDirectory)->Result<Option<Vec<u8>>,String>{
+ let location=inventory_location(root)?;
+ let Some(path)=location else{return Ok(None)};
+ let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid inventory filename")?;
+ let bytes=if path.parent()==Some(root.path()){
+  publication::relative_read_bounded(root,name,1024*1024)?.0
+ }else{
+  let layout=ManagedLayout::open(root)?;
+  if path.parent()!=Some(layout.inventory_dir().path()){return Err("Inventory parent changed".into())}
+  let (bytes,_file)=publication::relative_read_bounded(layout.inventory_dir(),name,1024*1024)?;
+  layout.check(root)?;bytes
+ };
+ if inventory_location(root)?.as_ref()!=Some(&path){return Err("Inventory location changed during read".into())}
+ usb_inventory::parse(&bytes)?;Ok(Some(bytes))
+}
+// Until every publication and recovery path is migrated, refuse legacy writers
+// on any managed or partial layout. Never create a second root inventory.
+pub(crate) fn require_legacy_writer(root:&HeldDirectory)->Result<(),String>{
+ if inspect(root)?!=Layout::Legacy{return Err("Managed SPARK storage requires compatible transaction routing; files preserved".into())}
+ Ok(())
+}
 pub(crate) fn inventory_location(root:&HeldDirectory)->Result<Option<PathBuf>,String>{
  match inspect(root)?{
   Layout::Conflict=>Err("Conflicting SPARK storage layout; preserve for review".into()),
@@ -169,6 +192,20 @@ mod tests{
   fs::write(&old,bytes).unwrap();
   assert!(migrate_inventory(&root,&layout).is_err());assert!(inventory_location(&root).is_err());
   assert_eq!(fs::read(&new).unwrap(),bytes);assert_eq!(fs::read(&old).unwrap(),bytes);
+ }
+ #[test]fn managed_reads_and_legacy_writer_gate(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let bytes=br#"{"schemaVersion":1,"builds":[]}"#;
+  assert!(require_legacy_writer(&root).is_ok());
+  fs::write(root.path().join(usb_inventory::FILENAME),bytes).unwrap();
+  assert_eq!(usb_inventory::read_exact(root.path()).unwrap().as_deref(),Some(bytes.as_slice()));
+  let layout=initialize(&root).unwrap();
+  assert!(require_legacy_writer(&root).is_err());
+  migrate_inventory(&root,&layout).unwrap();
+  assert_eq!(usb_inventory::read_exact(root.path()).unwrap().as_deref(),Some(bytes.as_slice()));
+  fs::write(root.path().join(usb_inventory::FILENAME),bytes).unwrap();
+  assert!(usb_inventory::read_exact(root.path()).is_err());
+  assert_eq!(usb_inventory::read(root.path()).status,"invalid");
  }
  #[test]fn malformed_inventory_is_not_migrated(){
   let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();

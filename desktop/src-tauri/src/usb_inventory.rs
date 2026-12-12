@@ -1,7 +1,7 @@
 //! Portable metadata is advisory until the file identity and exact digest match.
 //! This module does not write anything to removable media.
 use serde::{Deserialize,Serialize};
-use std::{collections::HashSet,fs,io::Read,path::Path};
+use std::{collections::HashSet,fs,path::Path};
 pub const FILENAME:&str="SPARK-Inventory.json";
 const MAX_BYTES:u64=1024*1024;
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -112,16 +112,8 @@ pub(crate) fn validate_transaction_inventory(r:&crate::transaction_journal::Inte
 }
 fn status(status:&str,message:impl Into<String>,manifest:Option<Manifest>)->MetadataStatus{MetadataStatus{status:status.into(),message:message.into(),manifest}}
 pub(crate) fn read_exact(root:&Path)->Result<Option<Vec<u8>>,String>{
-  let mut matches=vec![];
-  for e in fs::read_dir(root).map_err(|e|e.to_string())?{let e=e.map_err(|e|e.to_string())?;if e.file_name().to_string_lossy().eq_ignore_ascii_case(FILENAME){matches.push(e)}}
-  if matches.is_empty(){return Ok(None)}if matches.len()!=1{return Err("Ambiguous inventory filename".into())}
-  let e=matches.pop().unwrap();let meta=fs::symlink_metadata(e.path()).map_err(|e|e.to_string())?;
-  if !meta.is_file()||meta.file_type().is_symlink(){return Err("Inventory is not a regular file".into())}
-  #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err("Inventory is a reparse point".into())}}
-  if meta.len()>MAX_BYTES{return Err("Inventory exceeds 1 MiB".into())}
-  let mut b=vec![];fs::File::open(e.path()).map_err(|e|e.to_string())?.take(MAX_BYTES+1).read_to_end(&mut b).map_err(|e|e.to_string())?;
-  if b.len() as u64!=meta.len(){return Err("Inventory changed during read".into())}
-  parse(&b)?;Ok(Some(b))
+ let held=crate::destination::HeldDirectory::open(root)?;
+ crate::usb_layout::read_inventory(&held)
 }
 pub(crate) fn status_from_bytes(bytes:Option<&[u8]>)->MetadataStatus{
  let result=bytes.map(parse).transpose();
