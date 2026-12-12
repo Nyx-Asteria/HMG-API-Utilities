@@ -28,6 +28,14 @@ pub(crate) fn require_readable_layout(root:&HeldDirectory)->Result<(),String>{
  if inspect(root)?==Layout::Conflict{return Err("Conflicting SPARK storage layout; preserve for review".into())}
  Ok(())
 }
+// Called only after caller has validated the exact previous inventory bytes.
+// Return whether layout activation was needed (historical relocation may follow).
+pub(crate) fn ensure_managed(root:&HeldDirectory)->Result<bool,String>{
+ if inspect(root)?==Layout::Managed&&child(root.path(),LEGACY_INVENTORY)?.is_none(){
+  InventoryRoute::open(root)?.check()?;return Ok(false)
+ }
+ activate_managed(root)?;Ok(true)
+}
 pub(crate) fn activate_managed(root:&HeldDirectory)->Result<(),String>{
  // Validate metadata before creating anything. Caller has already excluded
  // interrupted edits and installs under the recovery store lock.
@@ -149,6 +157,15 @@ mod tests{
   assert!(layout.inventory_dir().path().join(INVENTORY).exists());
   let name=format!("SPARK-EDIT-{}","a".repeat(64));let stage=create_stage(&root,&name).unwrap();
   assert_eq!(stage.path().parent(),Some(layout.transactions_dir().path()));
+ }
+ #[test]fn repeated_managed_mutations_do_not_repeat_migration(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let bytes=br#"{"schemaVersion":1,"builds":[]}"#;
+  fs::write(root.path().join(usb_inventory::FILENAME),bytes).unwrap();
+  assert!(ensure_managed(&root).unwrap());
+  for _ in 0..20{assert!(!ensure_managed(&root).unwrap());assert_eq!(read_inventory(&root).unwrap().as_deref(),Some(bytes.as_slice()));}
+  fs::write(root.path().join(usb_inventory::FILENAME),bytes).unwrap();
+  assert!(ensure_managed(&root).is_err());
  }
  #[test]fn malformed_inventory_is_not_migrated(){
   let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();

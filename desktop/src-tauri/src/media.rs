@@ -482,8 +482,7 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
    let (c,bytes,held_target)=inspect_lock_target(updates,&filename,&sha256)?;
    let next=usb_inventory::change_lock(prior.as_deref(),&filename,&c,locked)?;
    if prior.as_deref()==Some(next.as_slice()){return Ok(())}
-   crate::usb_layout::activate_managed(d.root())?;
-   cleanup_historical_stages(&recovery,&d,&v)?;
+   if crate::usb_layout::ensure_managed(d.root())?{cleanup_historical_stages(&recovery,&d,&v)?;}
    let receipt=EditReceipt{volume_id:v.id.clone(),root:v.root.clone(),capacity:v.capacity,operation:"lock".into(),targets:vec![crate::transaction_journal::FileIntent{filename:filename.clone(),sha256:sha256.clone(),bytes,package_id:c.id.clone(),version:c.version.clone(),locked}],prior:prior.clone(),next:next.clone()};
    let stage=create_edit_stage(&d,&recovery,&format!("{}:{}:{}:{}",v.id,filename,sha256,edit_digest(&next)),&receipt)?;
    // Windows relative_open grants read sharing only: keeping this exact
@@ -544,8 +543,7 @@ async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecov
    }
    if !same_volume(&v,&select_volume(&id,&root)?){return Err("USB changed before deletion".into())}
    if usb_inventory::read_exact(d.root().path())?.as_deref()!=Some(prior.as_slice()){return Err("Inventory changed before deletion".into())}
-   crate::usb_layout::activate_managed(d.root())?;
-   cleanup_historical_stages(&recovery,&d,&v)?;
+   if crate::usb_layout::ensure_managed(d.root())?{cleanup_historical_stages(&recovery,&d,&v)?;}
    let receipt=EditReceipt{volume_id:v.id.clone(),root:v.root.clone(),capacity:v.capacity,operation:"delete".into(),targets:reviewed.clone(),prior:Some(prior.clone()),next:next.clone()};
    let stage=create_edit_stage(&d,&recovery,&format!("delete:{}:{}",v.id,edit_digest(&next)),&receipt)?;
    let intent=serde_json::to_vec(&serde_json::json!({"operation":"delete-batch","volume":v.id,"targets":reviewed,"previous":edit_digest(&prior),"next":edit_digest(&next)})).map_err(|e|e.to_string())?;
@@ -1032,8 +1030,7 @@ pub(crate) fn execute_fresh(
   // Recovery will use a separate, explicitly reviewed path.
   let stage_name=format!("SPARK-TXN-{}",stored.id);
   if crate::inventory_route::stage_path(destination.root(),&stage_name)?.is_some(){return Err("Transaction stage already exists; use recovery review".into())}
-  crate::usb_layout::activate_managed(destination.root())?;
-  cleanup_historical_stages(recovery,&destination,&volume)?;
+  if crate::usb_layout::ensure_managed(destination.root())?{cleanup_historical_stages(recovery,&destination,&volume)?;}
   destination.ensure_updates()?;
   let stage=OwnedStage::create(&destination,stored)?;
   let updates=destination.updates().ok_or("Missing updates directory")?;
