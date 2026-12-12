@@ -370,10 +370,34 @@ fn compact_edit(d:&crate::destination::Destination,stage:&crate::destination::He
  let mut metadata=vec![("inventory.part",receipt.next.as_slice()),("inventory.proposed",receipt.next.as_slice())];
  if let Some(old)=&receipt.prior{metadata.push(("inventory.previous",old));metadata.push(("inventory.original",old));}
  for (file,data) in metadata{let hash=edit_digest(data);match p::observe(&stage.path().join(file),&hash,data.len() as u64){Observed::Missing=>{},Observed::Exact=>candidates.push((file.into(),hash,data.len() as u64)),_=>return Err("Edit metadata changed; evidence retained".into())}}
- // edit.json is historical evidence, not an authority. Keep it and the marker.
+ // Historical delete intent is reconstructible from the exact local receipt.
+ // Unknown files are never deleted or silently ignored.
+ if receipt.operation=="delete"{
+  let prior=receipt.prior.as_ref().ok_or("Missing original deletion inventory")?;
+  let intent=serde_json::to_vec(&serde_json::json!({"operation":"delete-batch","volume":receipt.volume_id,"targets":receipt.targets,"previous":edit_digest(prior),"next":edit_digest(&receipt.next)})).map_err(|e|e.to_string())?;
+  let hash=edit_digest(&intent);
+  match p::observe(&stage.path().join("edit.json"),&hash,intent.len() as u64){Observed::Missing=>{},Observed::Exact=>candidates.push(("edit.json".into(),hash,intent.len() as u64)),_=>return Err("Historical deletion intent differs; preserved".into())}
+ }
+ for entry in fs::read_dir(stage.path()).map_err(|e|e.to_string())?{
+  let entry=entry.map_err(|e|e.to_string())?;let n=entry.file_name();
+  if n!="complete"&&!candidates.iter().any(|(file,_,_)|n.to_str()==Some(file.as_str())){return Err("Unexpected edit stage content; preserved".into())}
+ }
  if !execute{return Ok(())}
  for (file,hash,size) in candidates{p::relative_remove_verified(stage,&file,&hash,size,&mut guard)?;}
- recovery.remove_edit_under_lock(name,&bytes)
+ recovery.authorize_edit_cleanup(name,&bytes)
+}
+}
+// Consumes the held stage so Windows can acquire a DELETE handle only
+// after its no-delete-share directory handle has been released.
+fn remove_compacted_edit(d:&crate::destination::Destination,stage:crate::destination::HeldDirectory,recovery:&crate::recovery_store::AppRecovery,receipt:&EditReceipt)->Result<(),String>{
+ let name=stage.path().file_name().and_then(|n|n.to_str()).ok_or("Invalid edit stage name")?.to_owned();
+ let bytes=serde_json::to_vec(receipt).map_err(|e|e.to_string())?;
+ if !recovery.edit_cleanup_authorized(&name,&bytes)?{return Err("Missing edit cleanup permit".into())}
+ for e in fs::read_dir(stage.path()).map_err(|e|e.to_string())?{if e.map_err(|e|e.to_string())?.file_name()!="complete"{return Err("Edit stage not compacted; preserved".into())}}
+ let marker=b"SPARK metadata edit complete\n";
+ crate::publication::relative_remove_verified(&stage,"complete",&edit_digest(marker),marker.len() as u64,&mut ||d.check())?;
+ crate::inventory_route::remove_empty_stage(d.root(),stage)?;
+ recovery.finish_edit_cleanup(&name,&bytes)
 }
 fn commit_edit_inventory(d:&crate::destination::Destination,stage:&crate::destination::HeldDirectory,prior:Option<&[u8]>,next:&[u8],guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
  let route=crate::inventory_route::InventoryRoute::open(d.root())?;
@@ -432,7 +456,7 @@ pub async fn set_usb_package_lock(recovery:tauri::State<'_,std::sync::Arc<crate:
    commit_edit_inventory(&d,&stage,prior.as_deref(),&next,&mut guard)?;
    complete_edit(&stage,&mut guard)?;
    drop(held_target);
-   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt,true){eprintln!("[Warning] Completed lock receipt retained: {e}");}
+   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt,true).and_then(|_|remove_compacted_edit(&d,stage,&recovery,&receipt)){eprintln!("[Warning] Completed lock receipt retained: {e}");}
    Ok(())
   })
  }).await.map_err(|e|e.to_string())?
@@ -488,7 +512,7 @@ async fn delete_packages(recovery:std::sync::Arc<crate::recovery_store::AppRecov
    let mut inventory_guard=||{d.check()?;stage.check()?;for (i,e) in reviewed.iter().enumerate(){crate::publication::relative_verify(&stage,&format!("retired-{i:03}.package"),&e.sha256,e.bytes)?;}Ok(())};
    commit_edit_inventory(&d,&stage,Some(&prior),&next,&mut inventory_guard)?;
    complete_edit(&stage,&mut inventory_guard)?;
-   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt,true){eprintln!("[Warning] Completed deletion receipt retained: {e}");}
+   if let Err(e)=compact_edit(&d,&stage,&recovery,&receipt,true).and_then(|_|remove_compacted_edit(&d,stage,&recovery,&receipt)){eprintln!("[Warning] Completed deletion receipt retained: {e}");}
    Ok(())
   })
  }).await.map_err(|e|e.to_string())?
@@ -505,6 +529,14 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
  let path=crate::inventory_route::stage_path(d.root(),name)?.ok_or("Missing edit stage")?;
  let stage=crate::destination::HeldDirectory::open(&path)?;
  if !d.root().same_volume(&stage){return Err("Edit stage crosses volume boundary".into())}
+ if recovery.edit_cleanup_authorized(name,&bytes)?&&fs::read_dir(stage.path()).map_err(|e|e.to_string())?.next().is_none(){
+  let action="Remove verified empty completed edit";
+  if !execute{return Ok(action.into())}
+  if expected_action!=Some(action){return Err("Recovery action changed since review".into())}
+  crate::inventory_route::remove_empty_stage(d.root(),stage)?;
+  recovery.finish_edit_cleanup(name,&bytes)?;
+  return Ok("Completed edit cleanup verified".into())
+ }
  let updates=d.updates().ok_or("Missing updates directory")?;
  let next_hash=edit_digest(&receipt.next);usb_inventory::parse(&receipt.next)?;
  if let Some(old)=&receipt.prior{usb_inventory::parse(old)?;}
@@ -521,6 +553,7 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
  if completion==Observed::Exact{
   if execute&&expected_action!=Some("Remove verified temporary files from a completed edit"){return Err("Recovery action changed since review".into())}
   compact_edit(d,&stage,recovery,&receipt,execute)?;
+  if execute{remove_compacted_edit(d,stage,recovery,&receipt)?;}
   return Ok(if execute{"Completed edit cleanup verified"}else{"Remove verified temporary files from a completed edit"}.into())
  }
  if completion!=Observed::Missing{return Err("Edit completion marker is damaged".into())}
@@ -541,7 +574,7 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
   if usb_inventory::read_exact(d.root().path())?!=receipt.prior{return Err("Restored inventory differs".into())}
  }else{route.verify(&next_hash,receipt.next.len() as u64)?;}
  complete_edit(&stage,&mut guard)?;
- if let Err(e)=compact_edit(d,&stage,recovery,&receipt,true){eprintln!("[Warning] Completed recovered edit retained: {e}");}
+ if let Err(e)=compact_edit(d,&stage,recovery,&receipt,true).and_then(|_|remove_compacted_edit(d,stage,recovery,&receipt)){eprintln!("[Warning] Completed recovered edit retained: {e}");}
  Ok(if next_present{"Edit finalized"}else{"Original packages restored"}.into())
 }
 #[tauri::command]

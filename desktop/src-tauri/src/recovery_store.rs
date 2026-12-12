@@ -118,6 +118,37 @@ impl AppRecovery{
   file.persist_noclobber(&path).map_err(|e|e.to_string())?;sync(&dir)?;
   if self.load_edit_under_lock(name)?!=bytes{return Err("Edit receipt readback mismatch".into())}Ok(())
  }
+ // An edit cleanup permit binds the exact local receipt, including volume
+ // identity. It remains until the USB directory is gone.
+ pub(crate) fn authorize_edit_cleanup(&self,name:&str,receipt:&[u8])->Result<(),String>{
+  if self.load_edit_under_lock(name)?!=receipt{return Err("Edit receipt changed".into())}
+  let dir=self.base.join("InstallRecovery");let held=crate::destination::HeldDirectory::open(&dir)?;
+  let bytes=format!("SPARK edit cleanup v1\n{name}\n{}\n",digest(receipt)).into_bytes();
+  let file=format!("{name}.cleanup");
+  match crate::publication::observe(&dir.join(&file),&digest(&bytes),bytes.len() as u64){
+   crate::transaction::Observed::Exact=>Ok(()),
+   crate::transaction::Observed::Missing=>crate::publication::relative_create(&held,&file,&bytes,&digest(&bytes),&mut ||held.check()),
+   _=>Err("Invalid edit cleanup permit; preserved".into())
+  }
+ }
+ pub(crate) fn edit_cleanup_authorized(&self,name:&str,receipt:&[u8])->Result<bool,String>{
+  if !valid_edit_name(name)||self.load_edit_under_lock(name)?!=receipt{return Err("Edit receipt changed".into())}
+  let bytes=format!("SPARK edit cleanup v1\n{name}\n{}\n",digest(receipt)).into_bytes();
+  match crate::publication::observe(&self.base.join("InstallRecovery").join(format!("{name}.cleanup")),&digest(&bytes),bytes.len() as u64){
+   crate::transaction::Observed::Exact=>Ok(true),
+   crate::transaction::Observed::Missing=>Ok(false),
+   _=>Err("Invalid edit cleanup permit; preserved".into())
+  }
+ }
+ pub(crate) fn finish_edit_cleanup(&self,name:&str,receipt:&[u8])->Result<(),String>{
+  if !self.edit_cleanup_authorized(name,receipt)?{return Err("Missing edit cleanup permit".into())}
+  let dir=self.base.join("InstallRecovery");let held=crate::destination::HeldDirectory::open(&dir)?;
+  let bytes=format!("SPARK edit cleanup v1\n{name}\n{}\n",digest(receipt)).into_bytes();
+  // Remove permit first only after USB stage is absent. Interruption leaves
+  // a harmless receipt, never an unauthorized USB cleanup.
+  crate::publication::relative_remove_verified(&held,&format!("{name}.cleanup"),&digest(&bytes),bytes.len() as u64,&mut ||held.check())?;
+  self.remove_edit_under_lock(name,receipt)
+ }
  pub(crate) fn has_edit_receipt(&self,name:&str)->Result<bool,String>{
   if !valid_edit_name(name){return Err("Invalid edit receipt name".into())}
   let path=self.base.join("InstallRecovery").join(format!("{name}.edit"));
