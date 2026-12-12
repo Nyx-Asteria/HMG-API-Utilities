@@ -19,7 +19,8 @@ assert.match(css,/\.lock-action\[data-pending="true"\] \.lock-body\{fill:none\}/
 assert.match(css,/\.lock-action:not\(\[data-lock-state="unknown"\]\) \.lock-unknown\{display:none\}/);
 const app=fs.readFileSync(path.join(__dirname,"../ui/app.js"),"utf8");
 assert.match(app,/lock\.dataset\.pending=String\(pending\)/);
-assert.match(app,/pending\?\(value\?"Locking…":"Unlocking…"\)/);
+assert.match(app,/lock\.setAttribute\("aria-busy",String\(pending\)\)/);
+assert.match(app,/lock\.title=label\+\(pending\?" · Saving…":""\)/);
 
 assert.match(css,/\.edit-action::before\{[^}]*bottom:0;height:0%;background:var\(--accent\)[^}]*transition:height 350ms/);
 assert.doesNotMatch(css,/\.edit-action::before\{[^}]*clip-path/);

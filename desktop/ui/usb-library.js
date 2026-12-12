@@ -109,6 +109,17 @@
  function deleteKey(row){return JSON.stringify([row.filename,row.package?.sha256]);}
  function deletable(row){return !!row.package&&row.association?.lock_state==="unlocked";}
  function reconcileDeletion(rows,selected){return rows.filter(r=>deletable(r)&&selected.has(deleteKey(r)));}
- const api={matchPackage,matchLogArtwork,logGroupSummary,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion,packageSnapshot,refreshMetadata};
+ function visibleTreeRows(entries,expanded,showInternal=false){
+  const byParent=new Map(),seen=new Set();
+  for(const e of entries.slice(0,8192)){
+   if(typeof e.path!=="string"||seen.has(e.path)||(!showInternal&&internal(e.path)))continue;
+   const parts=e.path.split("/");if(parts.length>25||parts.some(p=>!p||p==="."||p===".."||p.includes("\\")))continue;
+   seen.add(e.path);const parent=parts.slice(0,-1).join("/");if(!byParent.has(parent))byParent.set(parent,[]);byParent.get(parent).push(e);
+  }
+  for(const children of byParent.values())children.sort((a,b)=>Number(b.directory)-Number(a.directory)||a.path.localeCompare(b.path));
+  const rows=[];function walk(parent,depth){for(const e of byParent.get(parent)||[]){rows.push({entry:e,depth});if(e.directory&&expanded.has(e.path))walk(e.path,depth+1);}}walk("",0);return rows;
+ }
+ function reconcileTreeExpansion(expanded,tree){if(!tree||tree.limited||tree.unreadable?.length)return;const dirs=new Set(tree.entries.filter(e=>e.directory).map(e=>e.path));for(const p of expanded)if(!dirs.has(p))expanded.delete(p);}
+ const api={visibleTreeRows,reconcileTreeExpansion,matchPackage,matchLogArtwork,logGroupSummary,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion,packageSnapshot,refreshMetadata};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

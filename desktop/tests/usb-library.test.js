@@ -71,3 +71,15 @@ assert(U.internal(".SPARK/Transactions/SPARK-TXN-example/anything.log"));
 assert(U.internal(".spark/Inventory.json"));
 assert.equal(U.logCategory(".SPARK/Transactions/session.log"),null);
 assert(!U.internal("SPARK-notes/session.log"));
+
+{
+ const entries=[{path:"a",directory:true},{path:"a/x",directory:true},{path:"a/x/file.log"},{path:"b",directory:true},{path:"b/file.txt"},{path:".SPARK",directory:true},{path:".SPARK/Inventory.json"},{path:"orphan/file"},{path:"../unsafe"}];
+ const expanded=new Set(["a","a/x","b",".SPARK","gone"]);
+ assert.deepEqual(U.visibleTreeRows(entries,expanded).map(r=>[r.entry.path,r.depth]),[["a",0],["a/x",1],["a/x/file.log",2],["b",0],["b/file.txt",1]]);
+ assert(U.visibleTreeRows(entries,expanded,true).some(r=>r.entry.path===".SPARK/Inventory.json"));
+ expanded.delete("a");assert(!U.visibleTreeRows(entries,expanded).some(r=>r.entry.path==="a/x/file.log"));assert(expanded.has("a/x"));
+ U.reconcileTreeExpansion(expanded,{entries,limited:true});assert(expanded.has("gone"));
+ U.reconcileTreeExpansion(expanded,{entries});assert(!expanded.has("gone"));assert(expanded.has("a/x"));
+ assert.equal(U.visibleTreeRows(Array.from({length:9000},(_,i)=>({path:"f"+i})),new Set()).length,8192);
+ console.log("Nested USB tree expansion, internal filtering, bounds and pruning passed");
+}
