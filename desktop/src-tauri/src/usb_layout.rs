@@ -39,6 +39,40 @@ pub(crate) fn inspect(root:&HeldDirectory)->Result<Layout,String>{
  root.check()?;managed.check()?;stages.check()?;
  Ok(Layout::Managed)
 }
+// Hold every managed component for the lifetime of a storage operation.
+// No automatic adoption of a partial layout or conflicting inventory.
+pub(crate) struct ManagedLayout{directory:HeldDirectory,transactions:HeldDirectory}
+impl ManagedLayout{
+ pub(crate) fn open(root:&HeldDirectory)->Result<Self,String>{
+  if inspect(root)?!=Layout::Managed{return Err("SPARK storage layout requires review".into())}
+  let directory=HeldDirectory::open(&child(root.path(),DIRECTORY)?.ok_or("Missing SPARK directory")?)?;
+  let transactions=HeldDirectory::open(&child(directory.path(),TRANSACTIONS)?.ok_or("Missing transactions directory")?)?;
+  let layout=Self{directory,transactions};layout.check(root)?;Ok(layout)
+ }
+ pub(crate) fn check(&self,root:&HeldDirectory)->Result<(),String>{
+  root.check()?;self.directory.check()?;self.transactions.check()?;
+  if !root.same_volume(&self.directory)||!root.same_volume(&self.transactions)||self.directory.path().parent()!=Some(root.path())||self.transactions.path().parent()!=Some(self.directory.path()){return Err("SPARK storage identity changed".into())}
+  publication::relative_verify(&self.directory,OWNER,&hash(OWNER_BYTES),OWNER_BYTES.len() as u64)?;
+  if inspect(root)?!=Layout::Managed{return Err("SPARK storage layout changed".into())}
+  Ok(())
+ }
+ pub(crate) fn inventory_dir(&self)->&HeldDirectory{&self.directory}
+ pub(crate) fn transactions_dir(&self)->&HeldDirectory{&self.transactions}
+}
+// Only callable under explicit mutation authority and root exclusion.
+// A failed creation leaves evidence; never adopt or recursively remove it.
+pub(crate) fn initialize(root:&HeldDirectory)->Result<ManagedLayout,String>{
+ match inspect(root)?{
+  Layout::Managed=>{let layout=ManagedLayout::open(root)?;layout.directory.hide()?;return Ok(layout)},
+  Layout::Conflict=>return Err("Existing SPARK directory requires review".into()),
+  Layout::Legacy=>{}
+ }
+ let directory=root.create_child(DIRECTORY)?;
+ directory.hide()?;
+ let transactions=directory.create_child(TRANSACTIONS)?;
+ publication::relative_create(&directory,OWNER,OWNER_BYTES,&hash(OWNER_BYTES),&mut ||{root.check()?;directory.check()?;transactions.check()})?;
+ let layout=ManagedLayout{directory,transactions};layout.check(root)?;Ok(layout)
+}
 // Strict names only; unknown entries cannot be moved or deleted by migration.
 pub(crate) fn legacy_stage_name(name:&str)->bool{
  let Some(id)=name.strip_prefix("SPARK-TXN-").or_else(||name.strip_prefix("SPARK-EDIT-"))else{return false};
@@ -60,6 +94,21 @@ mod tests{
   assert_eq!(inspect(&root).unwrap(),Layout::Conflict);
   assert_eq!(fs::read(root.path().join(usb_inventory::FILENAME)).unwrap(),b"old");
   assert_eq!(fs::read(managed.path().join(INVENTORY)).unwrap(),b"new");
+ }
+ #[test]fn managed_initialization_is_idempotent_and_preserves_legacy(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  fs::write(root.path().join(usb_inventory::FILENAME),b"legacy").unwrap();
+  let layout=initialize(&root).unwrap();layout.check(&root).unwrap();
+  assert_eq!(layout.inventory_dir().path(),root.path().join(DIRECTORY));
+  assert_eq!(layout.transactions_dir().path(),root.path().join(DIRECTORY).join(TRANSACTIONS));
+  #[cfg(windows)]{use std::os::windows::fs::MetadataExt;assert_ne!(fs::metadata(layout.inventory_dir().path()).unwrap().file_attributes()&2,0);}
+  drop(layout);initialize(&root).unwrap();
+  assert_eq!(fs::read(root.path().join(usb_inventory::FILENAME)).unwrap(),b"legacy");
+ }
+ #[test]fn initialization_refuses_unowned_directory(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let foreign=root.create_child(DIRECTORY).unwrap();fs::write(foreign.path().join("keep"),b"foreign").unwrap();
+  assert!(initialize(&root).is_err());assert_eq!(fs::read(foreign.path().join("keep")).unwrap(),b"foreign");
  }
  #[test]fn strict_legacy_names(){
   assert!(legacy_stage_name(&format!("SPARK-TXN-{}","a".repeat(64))));

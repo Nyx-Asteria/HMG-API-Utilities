@@ -57,6 +57,37 @@ impl HeldDirectory{
   if identity(&current)?!=self.original{return Err("Destination directory replaced or remounted".into())}
   Ok(())
  }
+ // Set the hidden attribute on the exact held directory, preserving all
+ // other attributes. A dot prefix alone is not hidden on Windows.
+ #[cfg(windows)]
+ pub(crate) fn hide(&self)->Result<(),String>{
+  use std::os::windows::io::AsRawHandle;
+  #[repr(C)]
+  struct BasicInfo{creation:i64,access:i64,write:i64,change:i64,attributes:u32}
+  #[link(name="kernel32")]
+  extern "system"{
+   fn GetFileInformationByHandleEx(handle:*mut std::ffi::c_void,class:i32,info:*mut std::ffi::c_void,size:u32)->i32;
+   fn SetFileInformationByHandle(handle:*mut std::ffi::c_void,class:i32,info:*const std::ffi::c_void,size:u32)->i32;
+  }
+  self.check()?;
+  // The regular directory handle is read-only. Open a second handle with
+  // FILE_WRITE_ATTRIBUTES and no delete sharing, then compare identity.
+  use std::os::windows::fs::OpenOptionsExt;
+  let file=OpenOptions::new().access_mode(0x180).share_mode(3).custom_flags(0x02000000|0x00200000).open(&self.path).map_err(|e|e.to_string())?;
+  if identity(&file)?!=self.original{return Err("Hidden directory identity changed".into())}
+  let mut info=std::mem::MaybeUninit::<BasicInfo>::zeroed();
+  let size=std::mem::size_of::<BasicInfo>() as u32;
+  if unsafe{GetFileInformationByHandleEx(file.as_raw_handle(),0,info.as_mut_ptr().cast(),size)}==0{return Err(std::io::Error::last_os_error().to_string())}
+  let old=unsafe{info.assume_init()};
+  // Zero timestamps request no timestamp changes.
+  let next=BasicInfo{creation:0,access:0,write:0,change:0,attributes:(old.attributes&!0x80)|2};
+  if unsafe{SetFileInformationByHandle(file.as_raw_handle(),0,(&next as *const BasicInfo).cast(),size)}==0{return Err(std::io::Error::last_os_error().to_string())}
+  use std::os::windows::fs::MetadataExt;
+  if file.metadata().map_err(|e|e.to_string())?.file_attributes()&2==0{return Err("Hidden attribute verification failed".into())}
+  self.check()
+ }
+ #[cfg(not(windows))]
+ pub(crate) fn hide(&self)->Result<(),String>{self.check()}
  pub(crate) fn same_volume(&self,other:&Self)->bool{self.original.volume==other.original.volume}
 }
 
