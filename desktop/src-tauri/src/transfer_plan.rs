@@ -132,6 +132,19 @@ mod tests{
  #[test]fn exact_duplicate(){let mut i=new();i.sha256="a".repeat(64);i.version="1".into();let p=run(&[old(Lock::Locked)],&[i]);assert_eq!(p.steps[0].action,"already_present");assert_eq!(p.required_bytes,0);}
  #[test]fn filename_collision(){let mut i=new();i.filename="EXAMPLE-1.ZIP".into();assert_eq!(run(&[old(Lock::Locked)],&[i]).steps[0].action,"blocked");}
  #[test]fn same_version_different_hash(){let mut i=new();i.version="1".into();assert_eq!(run(&[old(Lock::Unlocked)],&[i]).steps[0].action,"blocked");}
+ #[test]fn additive_install_preserves_every_existing_version(){
+  for lock in [Lock::Locked,Lock::Unlocked,Lock::Unknown]{
+   for intent in [Intent::AddPreferred,Intent::AddHistorical]{
+    let mut incoming=new();incoming.intent=intent.clone();incoming.supersedes=None;
+    let existing=vec![old(lock.clone())];let plan=plan_with_skips(&existing,&[incoming.clone()],10_000_000,true,true,true,&HashSet::new());
+    assert!(plan.blockers.is_empty());assert_eq!(plan.steps[0].action,"copy");assert_eq!(plan.steps[0].preserve,vec!["example-1.zip"]);assert!(plan.steps[0].retire_after_verified_commit.is_empty());assert_eq!(plan.steps[0].lock_new,intent==Intent::AddHistorical);
+    incoming.version="0.9".into();incoming.filename="example-0.9.zip".into();let older=run(&existing,&[incoming]);assert!(older.blockers.is_empty());assert_eq!(older.steps[0].action,"copy");assert!(older.steps[0].retire_after_verified_commit.is_empty());
+   }
+  }
+ }
+ #[test]fn additive_install_does_not_consume_locked_update_policy(){
+  let mut i=new();i.intent=Intent::AddPreferred;i.supersedes=None;assert!(locked_decisions(&[old(Lock::Locked)],&[i],&HashSet::new()).is_empty());
+ }
  #[test]fn no_coexistence(){assert!(!plan(&[old(Lock::Unlocked)],&[new()],10_000_000,true,true,false).blockers.is_empty());}
  #[test]fn space_and_corruption(){assert!(!plan(&[],&[new()],0,false,false,false).blockers.is_empty());}
  #[test]fn refuses_downgrade_and_unknown_update(){let mut i=new();i.version="0.9".into();assert!(!run(&[old(Lock::Unlocked)],std::slice::from_ref(&i)).blockers.is_empty());i.version="main".into();assert!(!run(&[old(Lock::Unlocked)],&[i]).blockers.is_empty());}

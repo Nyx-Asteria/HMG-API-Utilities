@@ -825,8 +825,9 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
    }
    update_indices.insert(index);
   }
-  // Allow coexistence only for explicit updates. The head unit's handling of
-  // multiple versions is not established; ordinary installs stay conservative.
+  // USB archives may coexist. Install is additive; only explicit verified
+  // update targets can authorize retirement. This does not assert that the
+  // head unit can activate multiple versions simultaneously.
   let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
   let decisions=locked_decisions(&existing,&planning_incoming,&update_indices);
   // Bind an Ask answer to exact volume, destination snapshot, candidate hashes
@@ -839,12 +840,9 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   // A skipped package must never supply a retirement permit, even if a
   // malformed mixed selection repeats its internal package identity.
   retirements.retain(|e|!skip.iter().any(|&i|planning_incoming[i].id.eq_ignore_ascii_case(&e.package_id)));
-  let mut result=plan_with_skips(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",!update_indices.is_empty(),&skip);
+  let mut result=plan_with_skips(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",true,&skip);
   if skip.iter().any(|&i|planning_incoming.iter().enumerate().any(|(j,x)|j!=i&&!skip.contains(&j)&&x.id.eq_ignore_ascii_case(&planning_incoming[i].id))){result.blockers.push("Skipped update overlaps another request for the same package; review selection".into());}
   for (i,step) in result.steps.iter_mut().enumerate(){
-   if !update_indices.contains(&i)&&step.action=="copy"&&existing.iter().any(|e|e.id.as_deref()==Some(step.id.as_str())){
-    result.blockers.push(format!("{}: ordinary installation cannot introduce an unreviewed second build",step.id));step.action="blocked".into();
-   }
    if update_indices.contains(&i)&&step.action=="copy"{step.retire_after_verified_commit=retirements.iter().filter(|e|e.package_id==step.id).map(|e|e.filename.clone()).collect();}
   }
   // An already-present replacement cannot grant a new retirement permit.
