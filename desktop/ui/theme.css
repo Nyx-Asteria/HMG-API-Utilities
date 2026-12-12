@@ -211,8 +211,8 @@ html[data-theme=kia] .log-severity-error,html[data-theme=hyundai_dark] .log-seve
 @media(prefers-reduced-motion:reduce){.lock-shackle,.trash-lid{transition:none}}
 
 /* Destructive action: reversible center-out radial fill, not a click ripple. */
-:root{--trash-ink:#ff777d;--trash-fill:#bd293e;--locked-ink:#e5bc69}
-:root[data-theme=hyundai_light]{--trash-ink:#b42335;--trash-fill:#b42335;--locked-ink:#855b0b}
+:root{--trash-ink:#ff777d;--trash-fill:#bd293e;--locked-ink:#ffcf57;--locked-keyhole:#302000}
+:root[data-theme=hyundai_light]{--trash-ink:#b42335;--trash-fill:#b42335;--locked-ink:#9b6100;--locked-keyhole:#fff}
 .package-action-icon{position:relative;isolation:isolate;overflow:hidden;border-radius:7px}
 .package-action-icon svg{position:relative;z-index:1;transition:color 200ms ease}
 .lock-action[data-lock-state="locked"]{color:var(--locked-ink)}
@@ -252,3 +252,16 @@ label:has(>input[type=checkbox]){display:flex;align-items:center;gap:10px}
 label:has(>input[type=checkbox]:disabled){cursor:default}
 @media(prefers-reduced-motion:reduce){input[type=checkbox],input[type=checkbox]::before{transition:none}}
 @media(forced-colors:active){input[type=checkbox]{appearance:auto;-webkit-appearance:auto;forced-color-adjust:auto}input[type=checkbox]::before{display:none}}
+
+/* Phase 4: confirmed lock silhouette, not a hover preview of its opposite. */
+.lock-action .lock-shackle{stroke-width:2}
+.lock-action[data-lock-state="locked"] .lock-body{fill:currentColor}
+.lock-action[data-lock-state="locked"] .lock-keyhole{stroke:var(--locked-keyhole);stroke-width:2}
+.lock-action:not(:disabled)[data-lock-state="locked"]:is(:hover,:focus-visible) .lock-shackle{transform:none}
+.lock-action:not(:disabled)[data-lock-state="unlocked"]:is(:hover,:focus-visible) .lock-shackle{transform:translateY(-2px) rotate(-25deg)}
+.lock-action:not([data-lock-state="unknown"]) .lock-unknown{display:none}
+.lock-action[data-pending="true"]{border-style:dashed;border-color:var(--accent)}
+.lock-action[data-pending="true"] .lock-body{fill:none}
+.lock-action[data-pending="true"] .lock-keyhole{stroke:currentColor}
+.lock-state-label{font-size:12px;color:var(--muted);white-space:nowrap}
+.usb-package-card:has(.lock-action[data-lock-state="locked"]:not([data-pending="true"])) .lock-state-label{color:var(--locked-ink)}

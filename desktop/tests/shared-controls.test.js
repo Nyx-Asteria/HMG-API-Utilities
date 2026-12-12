@@ -12,3 +12,11 @@ assert.match(css,/\.manifest-dialog input:not\(\[type=checkbox\]\)/);
 assert.match(css,/\.trash-action::before\{[^}]*clip-path 400ms cubic-bezier\(\.22,1,\.36,1\)/);
 assert.match(css,/\.trash-lid\{[^}]*transform 320ms cubic-bezier\(\.22,1,\.36,1\)/);
 console.log("Shared checkbox and approved trash animation contract passed");
+
+assert.match(css,/--locked-ink:#ffcf57/);
+assert.match(css,/\.lock-action\[data-lock-state="locked"\] \.lock-body\{fill:currentColor\}/);
+assert.match(css,/\.lock-action\[data-pending="true"\] \.lock-body\{fill:none\}/);
+assert.match(css,/\.lock-action:not\(\[data-lock-state="unknown"\]\) \.lock-unknown\{display:none\}/);
+const app=fs.readFileSync(path.join(__dirname,"../ui/app.js"),"utf8");
+assert.match(app,/lock\.dataset\.pending=String\(pending\)/);
+assert.match(app,/pending\?\(value\?"Locking…":"Unlocking…"\)/);

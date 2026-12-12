@@ -999,8 +999,8 @@ function packageActionIcon(kind,label,state=""){
  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");svg.setAttribute("fill","none");svg.setAttribute("stroke","currentColor");svg.setAttribute("stroke-width","1.7");svg.setAttribute("stroke-linecap","round");svg.setAttribute("stroke-linejoin","round");
  function path(d,cls){const node=document.createElementNS(ns,"path");node.setAttribute("d",d);if(cls)node.setAttribute("class",cls);svg.append(node);}
  if(kind==="lock"){
-  path("M7 11V7a5 5 0 0 1 10 0v4","lock-shackle");path("M5 11h14v10H5z");path("M12 15v2");
-  if(state==="unknown")path("M20 3h2m-1-1v2","lock-unknown");
+  path("M7 11V7a5 5 0 0 1 10 0v4","lock-shackle");path("M5 11h14v10H5z","lock-body");path("M12 15v2","lock-keyhole");
+  path("M20 3h2m-1-1v2","lock-unknown");
  }else{
   path("M6 8l1 13h10l1-13M10 11v6m4-6v6","trash-body");path("M4 6h16M9 6V3h6v3","trash-lid");
  }
@@ -1037,11 +1037,11 @@ function renderUSBInventory(result){
   const lockState=intent?(intent.desired?"locked":"unlocked"):(r.association?.lock_state||"unknown"),locked=lockState==="locked";
   const lock=packageActionIcon("lock",locked?"Unlock package":lockState==="unknown"?"Set package lock":"Lock package",lockState);lock.dataset.usbMutation="true";lock.dataset.blocked=String(result.metadata.status==="invalid");lock.disabled=usbBusy||selectionBusy||result.metadata.status==="invalid"||!usbCache.get(usbKey(result.volume))?.enabled;
   lock.dataset.usbLock="true";
-  const lockLabel=el("span",locked?"Locked":lockState==="unknown"?"Lock not set":"Unlocked");
+  const lockLabel=el("span",locked?"Locked":lockState==="unknown"?"Lock not set":"Unlocked");lockLabel.className="lock-state-label";
   function drawLockIntent(value,pending){
    const state=value?"locked":"unlocked",label=value?"Unlock package":"Lock package";
-   lock.dataset.lockState=state;lock.title=label+(pending?" · Saving…":"");lock.setAttribute("aria-label",lock.title);
-   lockLabel.textContent=(value?"Locked":"Unlocked")+(pending?" · Saving…":"");
+   lock.dataset.lockState=state;lock.dataset.pending=String(pending);lock.title=label+(pending?" · Saving…":"");lock.setAttribute("aria-label",lock.title);
+   lockLabel.textContent=pending?(value?"Locking…":"Unlocking…"):(value?"Locked":"Unlocked");
   }
   if(intent)drawLockIntent(intent.desired,true);
   lock.onclick=()=>queueUSBLock(result.volume,r,drawLockIntent);
