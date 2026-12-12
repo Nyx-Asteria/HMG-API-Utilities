@@ -36,5 +36,10 @@ vm.runInContext(slice("function usbControls()","function capacity(")+slice("asyn
  await ctx.cache(v,false,ctx.usbEpoch);
  assert.equal(calls.filter(x=>x==="inspect_usb_metadata").length,1);
  assert.equal(calls.filter(x=>x==="inspect_usb_volume").length,1);
+ // A completed install that has already verified inventory/recovery does not
+ // request another synchronous full scan.
+ ctx.usbCache.get(key).enabled=true;ctx.selectionBusy=true;
+ const count=calls.length;await ctx.finish(v);
+ assert.equal(calls.length,count);assert.equal(ctx.selectionBusy,false);assert.equal(ctx.usbBusy,false);
  console.log("USB mutation refresh waits for authoritative inventory; selection controls recover; stale passive scans stay passive");
 })().catch(e=>{console.error(e);process.exitCode=1;});
