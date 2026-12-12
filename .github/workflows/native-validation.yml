@@ -14,13 +14,20 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Resolve before calculating the cache key, so dependency changes
+      # cannot leave an immutable cache stuck on an older dependency graph.
+      - name: Resolve dependency lockfile
+        run: cargo generate-lockfile --manifest-path desktop/src-tauri/Cargo.toml
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri -> target
-          shared-key: windows-x64
+          shared-key: windows-native-tests-v2
           cache-on-failure: true
       - name: Compile and run native tests
-        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml

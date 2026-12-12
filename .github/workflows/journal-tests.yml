@@ -11,6 +11,7 @@ on:
       - 'desktop/src-tauri/src/recovery_store.rs'
       - 'desktop/src-tauri/src/limits.rs'
       - 'desktop/src-tauri/src/owned_stage.rs'
+      - 'desktop/src-tauri/src/inventory_route.rs'
       - 'desktop/transaction-tests/**'
       - '.github/workflows/journal-tests.yml'
   workflow_dispatch:
@@ -26,5 +27,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve dependency lockfile
+        run: cargo generate-lockfile --manifest-path desktop/transaction-tests/Cargo.toml
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/transaction-tests -> target
+          shared-key: journal-tests-v2
+          cache-on-failure: true
       - name: Test journal and recovery fixtures
-        run: cargo test --manifest-path desktop/transaction-tests/Cargo.toml
+        run: cargo test --locked --manifest-path desktop/transaction-tests/Cargo.toml
