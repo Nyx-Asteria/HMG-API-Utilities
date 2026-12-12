@@ -86,3 +86,13 @@ assert(normal.includes('const completedRequests=requests.filter')&&normal.includ
  assert(usb.includes("queueUSBLock")&&usb.includes("reconcileDeletion"),"Existing native mutation paths retained");
  console.log("USB package layout and accessible lock state contracts passed");
 }
+
+{
+ const from=app.indexOf('$("link-community").onclick='),to=app.indexOf("async function sourceAction",from),link=app.slice(from,to);
+ assert(link.includes("community-link-list")&&link.includes("community-link-footer"),"Community review has separate list and footer");
+ assert(link.includes("row.identical&&!row.local_override"),"Only unchanged unmodified rows preselected");
+ assert(link.includes("rows.filter(r=>selected.has(r.key)).map(({key,expected,proposed})"),"Exact selected review payload preserved");
+ assert(link.includes("confirmed:true")&&link.includes("if(!accepted)return"),"Explicit selected acceptance required");
+ assert(app.includes('usbTab="packages";selectUSBTab("packages")'),"Reentry must not overwrite remembered contents scroll");
+ console.log("Community manifest review and USB reentry contracts passed");
+}

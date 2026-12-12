@@ -77,7 +77,7 @@ function enterUSB(){
  mainReturn.node.hidden=true;activePage="usb";$("usb").hidden=false;main.scrollTop=0;
  $("navigation-shell").classList.add("usb-open");$("main-nav").inert=true;$("usb-nav").inert=false;
  $("window-back").hidden=true;$("window-page-title").hidden=true;
- selectUSBTab("packages");showCachedUSB(selectedUSB());animateUSBPage(false);
+ usbTab="packages";selectUSBTab("packages");showCachedUSB(selectedUSB());animateUSBPage(false);
  if(!usbDiscovered&&!usbBusy&&!selectionBusy)refreshUSB();
 }
 function leaveUSB(target){
@@ -90,7 +90,7 @@ function leaveUSB(target){
  if(target&&target!==activePage)navigate(target);
 }
 function animateUSBPage(back){if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)visiblePage().animate?.([{transform:"translateX("+(back?-16:16)+"px)"},{transform:"translateX(0)"}],{duration:500,easing:"cubic-bezier(.22,1,.36,1)"});}
-function selectUSBTab(tab){if(usbTab==="contents"&&tab!==usbTab)usbTreeScroll=main.scrollTop;usbTab=tab;for(const b of $("usb-nav").querySelectorAll("[data-usb-tab]")){if(b.dataset.usbTab===tab)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}for(const t of ["packages","logs","contents"])$("usb-"+t+"-pane").hidden=t!==tab;$("usb-title").textContent={packages:"Packages",logs:"Logs",contents:"Contents"}[tab];renderUSBExtras();main.scrollTop=tab==="contents"?usbTreeScroll:0;}
+function selectUSBTab(tab){const previous=usbTab;if(previous==="contents")usbTreeScroll=main.scrollTop;usbTab=tab;for(const b of $("usb-nav").querySelectorAll("[data-usb-tab]")){if(b.dataset.usbTab===tab)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}for(const t of ["packages","logs","contents"])$("usb-"+t+"-pane").hidden=t!==tab;$("usb-title").textContent={packages:"Packages",logs:"Logs",contents:"Contents"}[tab];renderUSBExtras();main.scrollTop=tab==="contents"?usbTreeScroll:0;}
 $("usb-back").onclick=()=>leaveUSB();
 for(const b of $("usb-nav").querySelectorAll("[data-usb-tab]"))b.onclick=()=>selectUSBTab(b.dataset.usbTab);
 $("open-repos").addEventListener("click",()=>navigate("repos"));
@@ -384,7 +384,7 @@ function drawSources(){
   if(s.discovery&&["format_unknown","mapping_error","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
   if(refreshingSource===s.key){const progress=el("progress");progress.className="repository-progress";progress.setAttribute("aria-label","Refreshing "+s.name);icons.append(progress);}
   const artIndicator=diagnosticIcon("warning","Artwork retrieval warnings");artIndicator.classList.add("artwork-failure-indicator");artIndicator.hidden=true;icons.append(artIndicator);toggle.append(arrow,identity,icons);
-  const edit=packageActionIcon("edit","Edit repository "+s.key),remove=packageActionIcon("trash","Remove repository "+s.key);edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.onclick=()=>{if(!sourceBusy)return sourceAction("change_source",{key:s.key,action:"remove"});};
+  const edit=packageActionIcon("edit","Edit repository "+s.key),remove=packageActionIcon("trash","Remove repository "+s.key);edit.disabled=remove.disabled=sourceBusy||selectionBusy;edit.onclick=()=>{if(!sourceBusy&&!selectionBusy)return openBuilder(s.key);};remove.onclick=()=>{if(!sourceBusy)return sourceAction("change_source",{key:s.key,action:"remove"});};
   header.append(toggle,edit,remove);row.append(header);
   const body=el("div");body.className="source-diagnostics";
   const bodyId="source-diagnostics-"+Array.from(s.key).map(c=>c.codePointAt(0).toString(16)).join("-");body.id=bodyId;toggle.setAttribute("aria-controls",bodyId);
@@ -411,13 +411,30 @@ $("link-community").onclick=async()=>{
  try{
   const rows=await invoke("preview_community_migration");
   if(!rows.length){await installResult("No matching imports","No unlinked repositories match the community catalog.");return;}
-  const d=el("dialog");d.className="spark-confirm source-import-review";const list=el("div");list.className="manifest-import-list";const selected=new Set();const actions=el("div");actions.className="actions";const cancel=el("button","Cancel"),apply=el("button","Link selected");apply.className="primary-action";
-  function update(){apply.disabled=!selected.size;apply.textContent="Link "+selected.size+" selected";}
-  for(const row of rows){const label=el("label"),check=el("input"),info=el("div");check.type="checkbox";check.checked=row.identical&&!row.local_override;if(check.checked)selected.add(row.key);check.onchange=()=>{if(check.checked)selected.add(row.key);else selected.delete(row.key);update();};info.append(el("strong",row.name),el("p",row.identical?"Identical metadata — link only":"Community metadata differs — review before replacing"));if(row.local_override)info.append(el("p","Local edits detected"));for(const change of row.changes)info.append(el("p",change));label.append(check,info);list.append(label);}
-  update();cancel.onclick=()=>d.close("cancel");apply.onclick=()=>d.close("apply");actions.append(cancel,apply);d.append(el("h2","Link community manifests"),el("p","Existing enable states and package references are preserved. Changed metadata will be replaced only for selected repositories."),list,actions);document.body.append(d);d.showModal();
+  const d=el("dialog");d.className="spark-confirm community-link-dialog";
+  const title=el("h2","Link community manifests"),intro=el("p","Link imported repositories to the community catalog. Existing enable states and package references are preserved.");
+  title.id="community-link-title";d.setAttribute("aria-labelledby",title.id);
+  const list=el("div");list.className="community-link-list";list.tabIndex=0;list.setAttribute("role","group");list.setAttribute("aria-label","Repositories to link");
+  const selected=new Set(),actions=el("div"),count=el("span");actions.className="community-link-footer";count.className="community-link-count";count.setAttribute("role","status");
+  const buttons=el("div");buttons.className="actions";const cancel=el("button","Cancel"),apply=el("button","Link selected");apply.className="primary-action";
+  function update(){apply.disabled=!selected.size;count.textContent=selected.size+" of "+rows.length+" selected";apply.textContent="Link "+selected.size+" selected";}
+  for(const row of rows){
+   const label=el("label"),check=el("input"),info=el("div"),heading=el("div"),state=el("span");
+   label.className="community-link-row";info.className="community-link-info";heading.className="community-link-heading";state.className="community-link-state";
+   check.type="checkbox";check.checked=row.identical&&!row.local_override;if(check.checked)selected.add(row.key);
+   check.onchange=()=>{if(check.checked)selected.add(row.key);else selected.delete(row.key);update();};
+   state.textContent=row.local_override?"Local edits":row.identical?"Identical":"Changes available";state.dataset.review=String(!row.identical||row.local_override);
+   heading.append(el("strong",row.name),state);const repo=el("small",row.key);
+   const explanation=el("p",row.local_override?"Local edits detected. Review before replacing.":row.identical?"Link only — metadata unchanged.":"Community metadata differs. Select only to accept replacement.");
+   info.append(heading,repo,explanation);
+   if(row.changes?.length){const changes=el("ul");changes.className="community-link-changes";for(const change of row.changes)changes.append(el("li",change));info.append(changes);}
+   label.append(check,info);list.append(label);
+  }
+  update();cancel.onclick=()=>d.close("cancel");apply.onclick=()=>{if(selected.size)d.close("apply");};buttons.append(cancel,apply);actions.append(count,buttons);
+  d.append(title,intro,list,actions);document.body.append(d);d.showModal();
   const accepted=await new Promise(resolve=>d.addEventListener("close",()=>{resolve(d.returnValue==="apply");d.remove();},{once:true}));if(!accepted)return;
   const choices=rows.filter(r=>selected.has(r.key)).map(({key,expected,proposed})=>({key,expected,proposed}));
-  sources=await invoke("apply_community_migration",{choices,confirmed:true});invalidateArtwork(choices.map(c=>c.key));await syncLibrary();$("source-status").textContent=choices.length+" repositories linked";
+  sources=await invoke("apply_community_migration",{choices,confirmed:true});invalidateArtwork(choices.map(c=>c.key));await syncLibrary();$("source-status").textContent=choices.length+" repositories linked";$("status").textContent=choices.length+" repositories linked";
  }catch(e){await installResult("Manifest migration needs review",String(e));}
  finally{sourceBusy=false;drawSources();}
 };
