@@ -22,8 +22,22 @@ pub(crate) fn read_inventory(root:&HeldDirectory)->Result<Option<Vec<u8>>,String
  if inventory_location(root)?.as_ref()!=Some(&path){return Err("Inventory location changed during read".into())}
  usb_inventory::parse(&bytes)?;Ok(Some(bytes))
 }
-// Until every publication and recovery path is migrated, refuse legacy writers
-// on any managed or partial layout. Never create a second root inventory.
+// Normal mutation preparation accepts either consistent layout. Recovery
+// binds its existing route and never initiates migration.
+pub(crate) fn require_readable_layout(root:&HeldDirectory)->Result<(),String>{
+ if inspect(root)?==Layout::Conflict{return Err("Conflicting SPARK storage layout; preserve for review".into())}
+ Ok(())
+}
+pub(crate) fn activate_managed(root:&HeldDirectory)->Result<(),String>{
+ // Validate metadata before creating anything. Caller has already excluded
+ // interrupted edits and installs under the recovery store lock.
+ let before=read_inventory(root)?;
+ let layout=match inspect(root)?{Layout::Managed=>ManagedLayout::open(root)?,Layout::Legacy=>initialize(root)?,Layout::Conflict=>return Err("Conflicting SPARK storage layout".into())};
+ migrate_inventory(root,&layout)?;
+ if read_inventory(root)?!=before{return Err("Inventory changed during storage migration".into())}
+ InventoryRoute::open(root)?.check()
+}
+// Retained for regression coverage of the transitional legacy writer gate.
 pub(crate) fn require_legacy_writer(root:&HeldDirectory)->Result<(),String>{
  if inspect(root)?!=Layout::Legacy{return Err("Managed SPARK storage requires compatible transaction routing; files preserved".into())}
  Ok(())
@@ -123,6 +137,18 @@ mod tests{
   fs::write(root.path().join(usb_inventory::FILENAME),bytes).unwrap();
   assert!(usb_inventory::read_exact(root.path()).is_err());
   assert_eq!(usb_inventory::read(root.path()).status,"invalid");
+ }
+ #[test]fn activate_managed_preserves_bytes_and_retries(){
+  let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
+  let bytes=br#"{"schemaVersion":1,"builds":[]}"#;
+  fs::write(root.path().join(usb_inventory::FILENAME),bytes).unwrap();
+  activate_managed(&root).unwrap();activate_managed(&root).unwrap();
+  assert_eq!(read_inventory(&root).unwrap().as_deref(),Some(bytes.as_slice()));
+  assert!(!root.path().join(usb_inventory::FILENAME).exists());
+  let layout=ManagedLayout::open(&root).unwrap();
+  assert!(layout.inventory_dir().path().join(INVENTORY).exists());
+  let name=format!("SPARK-EDIT-{}","a".repeat(64));let stage=create_stage(&root,&name).unwrap();
+  assert_eq!(stage.path().parent(),Some(layout.transactions_dir().path()));
  }
  #[test]fn malformed_inventory_is_not_migrated(){
   let t=tempfile::tempdir().unwrap();let root=HeldDirectory::open(t.path()).unwrap();
