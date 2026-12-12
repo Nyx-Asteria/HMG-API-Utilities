@@ -7,8 +7,8 @@ const key=JSON.stringify([v.id,v.root,v.capacity]);
 let resolveTree,treeStarted;const treeWait=new Promise(r=>resolveTree=r),started=new Promise(r=>treeStarted=r);
 const calls=[],renders=[],selected=new Set(),selection={value:"0",options:[{}],replaceChildren(){}};
 const status={},controls=[{dataset:{blocked:"false"}},{dataset:{blocked:"true"}}];
-const ctx=vm.createContext({usbVolumes:[v],usbDestination:v,usbDiscovered:true,usbCache:new Map([[key,{enabled:true}]]),usbBusy:false,usbLockTask:null,selectionBusy:false,usbEpoch:0,usbRefreshRunning:false,usbRefreshPending:false,usbRefreshTask:null,usbFocusedPending:false,usbPassivePending:false,sourceBusy:false,sourceReady:true,usbKey:x=>JSON.stringify([x.id,x.root,x.capacity]),selectedUSB:()=>v,refreshInstallControls(){},$:id=>id==="usb-volume"?selection:id==="usb-inventory"?{querySelectorAll:q=>q==="[data-usb-selection]"?controls:[]}:id==="usb-recovery"?{querySelectorAll:()=>[]}:status,showCachedUSB:x=>renders.push(x),renderUSBInventory:x=>renders.push(x),usbDeleteSelection:selected,SparkUsbLibrary:{deleteKey:r=>r.filename+":"+r.package.sha256},invoke:async(name)=>{calls.push(name);if(name==="list_usb_volumes")return [v];if(name==="inspect_usb_tree"){treeStarted();return treeWait;}if(name==="inspect_usb_volume")return {volume:v,entries:[],metadata:{status:"valid"}};if(name==="list_usb_recovery")return [];throw Error(name);}});
-vm.runInContext(slice("function usbControls()","function capacity(")+slice("async function cacheUSB(","$(\"usb-refresh\").onclick=")+"\nthis.refresh=refreshUSB;this.finish=finishUSBMutation;this.controls=usbControls;this.edit=applyConfirmedUSBEdit;this.scan=scanUSB;",ctx);
+const ctx=vm.createContext({usbVolumes:[v],usbDestination:v,usbDiscovered:true,usbCache:new Map([[key,{enabled:true}]]),usbBusy:false,usbLockTask:null,selectionBusy:false,usbEpoch:0,usbRefreshRunning:false,usbRefreshPending:false,usbRefreshTask:null,usbFocusedPending:false,usbPassivePending:false,sourceBusy:false,sourceReady:true,usbKey:x=>JSON.stringify([x.id,x.root,x.capacity]),selectedUSB:()=>v,refreshInstallControls(){},$:id=>id==="usb-volume"?selection:id==="usb-inventory"?{querySelectorAll:q=>q==="[data-usb-selection]"?controls:[]}:id==="usb-recovery"?{querySelectorAll:()=>[]}:status,showCachedUSB:x=>renders.push(x),renderUSBInventory:x=>renders.push(x),usbDeleteSelection:selected,SparkUsbLibrary:{...require("../ui/usb-library.js"),deleteKey:r=>r.filename+":"+r.package.sha256},invoke:async(name)=>{calls.push(name);if(name==="list_usb_volumes")return [v];if(name==="inspect_usb_tree"){treeStarted();return treeWait;}if(name==="inspect_usb_volume")return {volume:v,entries:[],metadata:{status:"valid"}};if(name==="inspect_usb_metadata")return {volume:v,metadata:{status:"present",manifest:{builds:[]}}};if(name==="list_usb_recovery")return [];throw Error(name);}});
+vm.runInContext(slice("function usbControls()","function capacity(")+slice("async function cacheUSB(","$(\"usb-refresh\").onclick=")+"\nthis.refresh=refreshUSB;this.finish=finishUSBMutation;this.controls=usbControls;this.edit=applyConfirmedUSBEdit;this.scan=scanUSB;this.cache=cacheUSB;",ctx);
 (async()=>{
  ctx.controls();assert.equal(controls[0].disabled,false);assert.equal(controls[1].disabled,true);
  const poll=ctx.refresh(false);await started;
@@ -32,5 +32,9 @@ vm.runInContext(slice("function usbControls()","function capacity(")+slice("asyn
  const scan=ctx.scan(false,false);ctx.usbEpoch++;
  await scan;
  assert.equal(ctx.usbRefreshPending,false);assert.equal(ctx.usbPassivePending,true);assert.equal(ctx.usbBusy,false);
+ ctx.usbLockTask=null;ctx.usbPassivePending=false;ctx.usbCache.get(key).tree={fingerprint:"before",entries:[]};ctx.usbCache.get(key).lastFullScan=Date.now();
+ await ctx.cache(v,false,ctx.usbEpoch);
+ assert.equal(calls.filter(x=>x==="inspect_usb_metadata").length,1);
+ assert.equal(calls.filter(x=>x==="inspect_usb_volume").length,1);
  console.log("USB mutation refresh waits for authoritative inventory; selection controls recover; stale passive scans stay passive");
 })().catch(e=>{console.error(e);process.exitCode=1;});

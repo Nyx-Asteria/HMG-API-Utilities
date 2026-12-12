@@ -528,6 +528,22 @@ pub async fn recover_usb_edit(recovery:tauri::State<'_,std::sync::Arc<crate::rec
   recovery.with_exclusive(d.root(),||recover_edit(&d,&v,&recovery,&name,confirmed,expected_action.as_deref()))
  }).await.map_err(|e|e.to_string())?
 }
+#[derive(Serialize)]
+pub struct UsbMetadata{volume:Volume,metadata:usb_inventory::MetadataStatus}
+// Read-only portable metadata refresh. Cached package identities remain UI hints;
+// every native mutation still validates the actual destination and target bytes.
+#[tauri::command]
+pub async fn inspect_usb_metadata(id:String,root:String)->Result<UsbMetadata,String>{
+ tauri::async_runtime::spawn_blocking(move||{
+  let volume=select_volume(&id,&root)?;
+  let held=crate::destination::HeldDirectory::open(Path::new(&volume.root))?;
+  let metadata=usb_inventory::read(held.path());
+  held.check()?;
+  let current=select_volume(&id,&root)?;
+  if !same_volume(&volume,&current){return Err("Volume changed during metadata scan".into())}
+  Ok(UsbMetadata{volume:current,metadata})
+ }).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 pub async fn inspect_usb_volume(id:String,root:String)->Result<Inventory,String>{
  tauri::async_runtime::spawn_blocking(move||{

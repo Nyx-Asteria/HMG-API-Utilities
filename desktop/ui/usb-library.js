@@ -83,9 +83,32 @@
   }
   return [...groups.values()].filter(g=>g.rows.every(r=>r.update.tag===g.tag));
  }
+ // A bounded tree comparison is a cache hint, not proof of archive identity.
+ // Ignore unrelated logs and internal receipts; compare only the package directory.
+ function packageSnapshot(tree){
+  if(!tree||tree.limited||tree.unreadable?.length||!Array.isArray(tree.entries))return null;
+  const rows=[];
+  for(const e of tree.entries){
+   const p=e.path.toLowerCase();
+   if(p==="hmgapi"||p==="hmgapi/updates"){rows.push([e.path,e.directory]);continue;}
+   if(!p.startsWith("hmgapi/updates/"))continue;
+   if(!e.directory&&(!Number.isFinite(e.modified)||!Number.isFinite(e.bytes)))return null;
+   rows.push([e.path,e.directory,e.bytes,e.modified]);
+  }
+  return JSON.stringify(rows.sort((a,b)=>a[0].localeCompare(b[0])));
+ }
+ function refreshMetadata(inventory,volume,metadata){
+  const builds=new Map((metadata.manifest?.builds||[]).map(b=>[b.filename.toLowerCase(),b]));
+  const entries=inventory.entries.map(row=>{
+   const c=row.package,b=builds.get(row.filename.toLowerCase());
+   const exact=metadata.status==="present"&&c&&b&&b.id===c.id&&b.version===c.version&&b.sha256===c.sha256;
+   return {...row,association:exact?{lock_state:b.locked?"locked":"unlocked",provenance:b.provenance||null,warning:null}:{lock_state:"unknown",provenance:null,warning:c&&metadata.status==="present"?(b?"Inventory identity or hash mismatch; preserve file":"No matching inventory record"):null}};
+  });
+  return {...inventory,volume,metadata,entries};
+ }
  function deleteKey(row){return JSON.stringify([row.filename,row.package?.sha256]);}
  function deletable(row){return !!row.package&&row.association?.lock_state==="unlocked";}
  function reconcileDeletion(rows,selected){return rows.filter(r=>deletable(r)&&selected.has(deleteKey(r)));}
- const api={matchPackage,matchLogArtwork,logGroupSummary,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion};
+ const api={matchPackage,matchLogArtwork,logGroupSummary,logCategory,internal,groupLogs,newestLogGroups,labels,visibleCategories,diagnosticPaths,severity,updateCandidate,updateGroups,deleteKey,deletable,reconcileDeletion,packageSnapshot,refreshMetadata};
  if(typeof module!=="undefined")module.exports=api;else root.SparkUsbLibrary=api;
 })(typeof globalThis!=="undefined"?globalThis:this);

@@ -1131,15 +1131,23 @@ async function cacheUSB(v,force=false,epoch=usbEpoch){
  const tree=await invoke("inspect_usb_tree",{id:v.id,root:v.root});
  if(epoch!==usbEpoch||selectionBusy)return false;
  if(tree.volume&&usbKey(tree.volume)!==key)throw Error("USB identity changed during tree scan");
- // Metadata fingerprint is only a UI cache hint, never write authorization.
- if(!force&&old?.enabled&&old.inventory&&old.tree?.fingerprint===tree.fingerprint&&old.inventory.volume.free===v.free&&!tree.limited&&!tree.unreadable?.length&&!old.recoveryError){old.tree=tree;return false;}
- const inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
+ // Metadata/tree fingerprints are UI cache hints, never write authorization.
+ // Periodically re-inspect bytes even if timestamps are unchanged.
+ const now=Date.now(),recent=old?.lastFullScan!==undefined&&now-old.lastFullScan<300000;
+ if(!force&&recent&&old?.enabled&&old.inventory&&old.tree?.fingerprint===tree.fingerprint&&old.inventory.volume.free===v.free&&!tree.limited&&!tree.unreadable?.length&&!old.recoveryError){old.tree=tree;return false;}
+ const before=SparkUsbLibrary.packageSnapshot(old?.tree),after=SparkUsbLibrary.packageSnapshot(tree);
+ const reuse=!force&&recent&&old?.enabled&&old.inventory&&before!==null&&before===after;
+ let inventory;
+ if(reuse){
+  const fresh=await invoke("inspect_usb_metadata",{id:v.id,root:v.root});
+  inventory=SparkUsbLibrary.refreshMetadata(old.inventory,fresh.volume,fresh.metadata);
+ }else inventory=await invoke("inspect_usb_volume",{id:v.id,root:v.root});
  if(epoch!==usbEpoch||selectionBusy)return false;
  if(usbKey(inventory.volume)!==key)throw Error("USB identity changed during inventory scan");
  let recovery=[],recoveryError=null;
  try{recovery=await invoke("list_usb_recovery",{id:v.id,root:v.root});}catch(e){recoveryError=String(e);}
  if(epoch!==usbEpoch||selectionBusy||!usbVolumes.some(x=>usbKey(x)===key))return false;
- usbCache.set(key,{tree,inventory,recovery,enabled:!recoveryError&&!recovery.some(r=>r.status!=="Verified complete"),recoveryError});
+ usbCache.set(key,{tree,inventory,recovery,lastFullScan:reuse?old.lastFullScan:now,enabled:!recoveryError&&!recovery.some(r=>r.status!=="Verified complete"),recoveryError});
  return true;
 }
 async function scanUSB(force,focused){
@@ -1181,7 +1189,7 @@ async function cacheFocusedUSB(v,epoch){
  try{recovery=await invoke("list_usb_recovery",{id:v.id,root:v.root});}catch(e){recoveryError=String(e);}
  if(epoch!==usbEpoch||selectionBusy||!usbVolumes.some(x=>usbKey(x)===key))return false;
  // Do not reuse a pre-mutation tree fingerprint; passive polling rebuilds it.
- usbCache.set(key,{tree:null,inventory,recovery,enabled:!recoveryError&&!recovery.some(r=>r.status!=="Verified complete"),recoveryError});
+ usbCache.set(key,{tree:null,inventory,recovery,lastFullScan:Date.now(),enabled:!recoveryError&&!recovery.some(r=>r.status!=="Verified complete"),recoveryError});
  return true;
 }
 function refreshUSB(force=true,focused=false){
@@ -1264,7 +1272,8 @@ async function drainUSBLocks(){
    const locked=intent.desired;
    await invoke("set_usb_package_lock",{id:v.id,root:v.root,filename:row.filename,sha256:row.package.sha256,locked,confirmed:true});
    intent.confirmed=locked;
-   cache.tree=null;
+   // Preserve the pre-edit package tree for read-only reconciliation; a lock
+   // edit changes metadata, never package bytes. Epoch invalidates in-flight scans.
    cache.inventory={...cache.inventory,entries:cache.inventory.entries.map(x=>x.filename===row.filename&&x.package?.sha256===row.package.sha256?{...x,association:{...x.association,lock_state:locked?"locked":"unlocked",warning:null}}:x)};
    if(intent.desired===locked)usbLockIntents.delete(key);
   }

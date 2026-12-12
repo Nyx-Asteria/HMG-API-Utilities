@@ -53,3 +53,16 @@ assert.equal(U.matchLogArtwork("Comfort",[s])[0].p.tile,"tile.png");
 assert.equal(U.matchLogArtwork("STBT",[{packages:[{name:"Standalone Turn-By-Turn"}]}]).length,1);
 assert.equal(U.matchLogArtwork("Unknown",[s]).length,0);
 assert.equal(U.matchLogArtwork("Comfort",[s,{...s,key:"other/comfort"}]).length,2);
+
+// Package snapshot is insensitive to logs/metadata, but never incomplete trees.
+const tree={entries:[{path:"HMGAPI",directory:true},{path:"HMGAPI/updates",directory:true},{path:"HMGAPI/updates/a.zip",directory:false,bytes:10,modified:123}]};
+assert.equal(U.packageSnapshot(tree),U.packageSnapshot({entries:[...tree.entries,{path:"SPARK-Inventory.json",bytes:99,modified:555},{path:"NCPU_logs/session.log",bytes:100,modified:456}]}));
+assert.notEqual(U.packageSnapshot(tree),U.packageSnapshot({entries:tree.entries.map(e=>e.directory?e:{...e,modified:124})}));
+assert.equal(U.packageSnapshot({...tree,limited:true}),null);
+assert.equal(U.packageSnapshot({...tree,unreadable:["HMGAPI/updates"]}),null);
+const inv={entries:[{filename:"a.zip",package:c,association:{lock_state:"locked"}}]};
+const meta={status:"present",manifest:{builds:[{filename:"A.zip",...c,locked:false}]}};
+assert.equal(U.refreshMetadata(inv,{},meta).entries[0].association.lock_state,"unlocked");
+assert.equal(U.refreshMetadata(inv,{}, {status:"invalid"}).entries[0].association.lock_state,"unknown");
+assert.equal(U.refreshMetadata(inv,{}, {status:"present",manifest:{builds:[{filename:"A.zip",...c,sha256:"changed",locked:false}]}}).entries[0].association.lock_state,"unknown");
+console.log("Package snapshot and metadata-only reconciliation checks passed");
