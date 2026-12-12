@@ -77,3 +77,12 @@ assert(normal.includes('const completedRequests=requests.filter')&&normal.includ
  main.scrollTop=77;oldFocus.isConnected=false;ctx.pop(page);assert.equal(main.scrollTop,142);assert.equal(hub.hidden,false);assert.equal(replacement.focused,true);assert.equal(chrome["window-back"].hidden,true);
  console.log("Shared collection navigation and replacement focus regression passed");
 }
+
+{
+ const from=app.indexOf("function renderUSBInventory("),to=app.indexOf("let logTab=",from),usb=app.slice(from,to);
+ assert(usb.includes("usb-package-toolbar")&&usb.includes("usb-delete-actions"),"Separate update and deletion toolbar groups");
+ assert(usb.includes("controls.append(lock,del,pick)")&&usb.includes("card.append(updateSlot,controls)"),"Fixed trailing controls regardless of update availability");
+ assert(!usb.includes("lockLabel")&&usb.includes('lock.setAttribute("aria-pressed"')&&usb.includes('lock.setAttribute("aria-busy"'),"Icon-only lock retains accessible state");
+ assert(usb.includes("queueUSBLock")&&usb.includes("reconcileDeletion"),"Existing native mutation paths retained");
+ console.log("USB package layout and accessible lock state contracts passed");
+}
