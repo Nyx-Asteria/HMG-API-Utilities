@@ -52,3 +52,12 @@ assert(normal.includes('const completedRequests=requests.filter')&&normal.includ
  assert.match(ctx.issue([{...member,packageId:"missing"}]),/unavailable/);
  console.log("Collection addition release eligibility checks passed");
 }
+
+{
+ const start=app.indexOf("function drawCollections()"),end=app.indexOf("async function loadCollections()",start),pages=app.slice(start,end);
+ assert(pages.includes("makeDialog(name)")&&pages.includes("d.showModal()"),"Collection detail uses shared page stack");
+ assert(!pages.includes("All collections")&&!pages.includes('el("button","Add packages")'),"No redundant internal navigation or picker");
+ assert(pages.includes("d.refreshCollectionDetails=draw")&&app.includes("entry.node.refreshCollectionDetails?.()"),"Open collection refreshes in place");
+ assert(pages.includes("m.tag")&&pages.includes("Unavailable"),"Unavailable pins stay explicit");
+ console.log("Dedicated collection page structural checks passed");
+}
