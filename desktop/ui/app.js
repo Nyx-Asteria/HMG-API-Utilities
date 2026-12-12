@@ -192,12 +192,26 @@ function updateArtworkIndicators(repository){
   if(indicator){indicator.hidden=!errors.length;indicator.title=errors.join("; ");}if(details)details.replaceChildren(...errors.map(x=>el("p","⚠ "+x)));
  }
 }
+function collectionAdditionReason(source,p,tag=null){
+ if(!source?.enabled||!p)return "Repository or package unavailable.";
+ if(["release_error","mapping_error"].includes(source.discovery?.status))return "Refresh or correct repository metadata.";
+ const history=packageReleaseHistory(source,p);
+ if(!history.length)return "No installable published release available.";
+ if(tag&&!history.some(r=>r.tag_name===tag))return "Selected release unavailable.";
+ return "";
+}
+function collectionAdditionIssue(members){
+ for(const m of members){const s=sources.find(x=>x.key===m.repository),p=s?.packages.find(x=>x.id===m.packageId);const reason=collectionAdditionReason(s,p,m.tag);if(reason)return (p?.name||m.packageId)+": "+reason;}
+ return "";
+}
 function updateSelectionToolbar(){
  const collections=$("collections").getAttribute("aria-pressed")==="true";
  $("selection-toolbar").hidden=collections||!selected.size;
  $("selection-count").textContent=selected.size+" selected";
  $("selection-clear").disabled=selectionBusy;
- $("selection-collect").disabled=selectionBusy||collectionBusy||!collectionsReady||!selected.size;
+ const rows=selectionRows(),issue=collectionAdditionIssue(rows.map(r=>({repository:r.repository,packageId:r.packageId,tag:r.manual?r.tag:null})));
+ $("selection-collect").disabled=selectionBusy||sourceBusy||usbBusy||!!usbLockTask||collectionBusy||!collectionsReady||!selected.size||rows.length!==selected.size||!!issue;
+ $("selection-collect").title=issue;
  setInstallAvailability($("selection-review"),selectionBusy||sourceBusy||selected.size>256);
  $("selection-review").textContent="Install "+selected.size+" selected";
 }
@@ -225,11 +239,13 @@ function collectionIdentity(title,current={}){
 function requireUniqueCollection(groups,name,except=null){if(groups.some(c=>c.name!==except&&c.name.toLowerCase()===name.toLowerCase()))throw Error("A collection with that name already exists.");}
 function appendCollectionMembers(group,members){for(const m of members){if(!group.members.some(x=>x.repository===m.repository&&x.packageId===m.packageId))group.members.push({...m,tag:m.tag||null});}}
 async function addToCollection(members){
- if(!members.length||!collectionsReady||collectionBusy)return;
+ if(!members.length||!collectionsReady||collectionBusy||sourceBusy||selectionBusy||usbBusy||usbLockTask)return;
+ const issue=collectionAdditionIssue(members);if(issue){$("status").textContent=issue;return;}
  const choice=await chooseModal("Add to collection","Choose a collection or create a new one.",[{label:"New collection",value:{create:true}},...collectionState.collections.map(c=>({label:c.name,value:{name:c.name}}))],"Add");
  if(!choice)return;
  const identity=choice.create?await collectionIdentity("New collection"):null;if(choice.create&&!identity)return;
- await saveCollectionChange(groups=>{let group;if(identity){requireUniqueCollection(groups,identity.name);group={...identity,members:[]};groups.push(group);}else{group=groups.find(c=>c.name===choice.name);if(!group)throw Error("Collection no longer exists.");}appendCollectionMembers(group,members);});
+ if(sourceBusy||selectionBusy||usbBusy||usbLockTask)return;
+ await saveCollectionChange(groups=>{const issue=collectionAdditionIssue(members);if(issue)throw Error(issue);let group;if(identity){requireUniqueCollection(groups,identity.name);group={...identity,members:[]};groups.push(group);}else{group=groups.find(c=>c.name===choice.name);if(!group)throw Error("Collection no longer exists.");}appendCollectionMembers(group,members);});
 }
 function collectionMembers(group){return group.members.map(m=>{const s=sources.find(x=>x.key===m.repository&&x.enabled),p=s?.packages.find(x=>x.id===m.packageId);return {m,s,p};});}
 function collectionInstallReview(group){
@@ -254,12 +270,12 @@ function collectionInstall(group,label="Install"){
 }
 async function addCollectionMembers(group){
  const existing=new Set(group.members.map(m=>JSON.stringify([m.repository,m.packageId])));
- const options=sources.filter(s=>s.enabled).flatMap(s=>s.packages.filter(p=>!existing.has(JSON.stringify([s.key,p.id]))).map(p=>({s,p})));
- if(!options.length){await installResult("No more packages","Enable or add repositories to discover additional packages.");return;}
+ const options=sources.filter(s=>s.enabled).flatMap(s=>s.packages.filter(p=>!existing.has(JSON.stringify([s.key,p.id]))&&!collectionAdditionReason(s,p)).map(p=>({s,p})));
+ if(!options.length){await installResult("No more packages","Enable or add repositories with published releases to discover additional packages.");return;}
  const d=el("dialog");d.className="spark-confirm collection-picker";const body=el("div"),filter=el("input"),chosen=new Set();body.className="collection-picker-list";filter.placeholder="Search packages";const actions=el("div");actions.className="actions";const cancel=el("button","Cancel"),add=el("button","Add selected");add.disabled=true;
  function draw(){body.replaceChildren();for(const {s,p} of options){if(!((p.name+" "+s.key).toLowerCase().includes(filter.value.toLowerCase())))continue;const key=JSON.stringify([s.key,p.id]),row=el("label"),check=el("input");check.type="checkbox";check.checked=chosen.has(key);check.onchange=()=>{if(check.checked)chosen.add(key);else chosen.delete(key);add.disabled=!chosen.size;add.textContent=chosen.size?"Add "+chosen.size+" selected":"Add selected";};row.append(check,el("span",p.name+" · "+s.key));body.append(row);}}
  filter.oninput=draw;cancel.onclick=()=>d.close("cancel");add.onclick=()=>d.close("add");actions.append(cancel,add);d.append(el("h2","Add packages to "+group.name),filter,body,actions);document.body.append(d);draw();
- d.addEventListener("close",async()=>{const accept=d.returnValue==="add";d.remove();if(accept)await saveCollectionChange(gs=>{const c=gs.find(x=>x.name===group.name);if(!c)throw Error("Collection no longer exists.");appendCollectionMembers(c,options.filter(({s,p})=>chosen.has(JSON.stringify([s.key,p.id]))).map(({s,p})=>({repository:s.key,packageId:p.id,tag:null})));});},{once:true});d.showModal();filter.focus();
+ d.addEventListener("close",async()=>{const accept=d.returnValue==="add";d.remove();if(accept)await saveCollectionChange(gs=>{const c=gs.find(x=>x.name===group.name);if(!c)throw Error("Collection no longer exists.");const members=options.filter(({s,p})=>chosen.has(JSON.stringify([s.key,p.id]))).map(({s,p})=>({repository:s.key,packageId:p.id,tag:null}));const issue=collectionAdditionIssue(members);if(issue)throw Error(issue);appendCollectionMembers(c,members);});},{once:true});d.showModal();filter.focus();
 }
 function drawCollections(){
  const root=$("collection-empty");root.replaceChildren();root.classList.add("collection-library");
@@ -687,7 +703,8 @@ function openPackageDetails(s,p){
  }
  function refreshActions(){
   const blocked=selectionBusy||sourceBusy||!sourceReady||install.dataset.installBlocked==="true";
-  setInstallAvailability(install,blocked,collect,!collectionsReady||collectionBusy);
+  const collectionReason=collectionAdditionReason(current,p,explicit?tag:null);
+  setInstallAvailability(install,blocked,collect,!collectionsReady||collectionBusy||!!collectionReason);collect.title=collectionReason;
   versions.disabled=!current||!packageReleaseHistory(current,p).length||selectionBusy||sourceBusy;
  }
  function show(){
