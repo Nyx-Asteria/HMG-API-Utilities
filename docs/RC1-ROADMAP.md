@@ -8,7 +8,7 @@ Owner approved: Test Pass 7 is the first release candidate, not another incremen
 - Approved banner and collection row highlight; preserve. Package details: themed plus icon with Add to collection tooltip/accessibility, same eligibility rules; compact ordinary version width (vXX.XX.XX), long unusual tags can truncate with full title.
 - Repository full-row highlight like Collections, preserve approved pen/trash and Refresh All.
 - Contents approved; clicking recognized log filename opens viewer directly. Preserve nested theme-aware tree.
-- Community linking clarification: Link existing imports, tooltip, no matching imports footer instead of popup. Normal Add field imports catalog. Canonical URL https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Spark-Repositories.json.
+- Community linking clarification: Link existing imports, tooltip, no matching imports footer instead of popup. Normal Add field imports catalog. Canonical URL https://raw.githubusercontent.com/Nyx-Asteria/Spark-Desktop/Custom-Manifests/Spark-Repositories.json.
 - Remaining physical results not assumed; continue test pass matrix.
 
 ## 2. Self-updater
@@ -24,7 +24,7 @@ Agree verification scope, warnings vs hard integrity blockers, explicit trust ov
 Native build and packaging, USB detection/mount/permissions and safe file operations; verify platform capabilities rather than claiming parity.
 
 ## 6. Branding/documentation/release regression
-1.0.0-rc.1 version, title and branding, README, usage, issue templates, screenshots, all themes, final native and frontend tests. One physical RC build after all implementation phases; no premature public release.
+1.0.0-rc.1 version, title and branding, release-quality public README (overview, downloads/install, screenshots, feature guide, community import vs linking, manifest author docs, support/issue templates, credits/license), all themes, final native and frontend tests. Preliminary README refreshed during rename; finalize with actual RC assets and verified platform support. One physical RC build after all implementation phases; no premature public release.
 
 ## 7. RC1 physical acceptance
 Use exact candidate and checksums. Recheck pass 6 failures and all new release features. Promote only after owner approval.

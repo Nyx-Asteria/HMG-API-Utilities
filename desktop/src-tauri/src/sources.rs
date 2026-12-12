@@ -301,7 +301,7 @@ pub async fn open_manifest_file()->Result<Option<String>,String>{
 }
 #[tauri::command]
 pub async fn fetch_manifest_url(url:String)->Result<String,String>{
-    let u=manifest_url(&url)?;
+    let u=manifest_url(canonical_community_origin(url.trim()))?;
     let c=Client::builder().user_agent("SPARK-desktop/0.1").timeout(Duration::from_secs(25)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
     let r=c.get(u).send().await.map_err(|e|e.to_string())?;
     if !r.status().is_success(){return Err(format!("Manifest request returned HTTP {}",r.status()))}
@@ -312,13 +312,16 @@ fn manifest_url(url:&str)->Result<Url,String>{
  if u.scheme()!="https" || u.host_str().is_none() || !u.username().is_empty() || u.password().is_some() || u.port().is_some() || u.fragment().is_some(){return Err("Enter a direct HTTPS manifest URL".into())}
  Ok(u)
 }
-const COMMUNITY_MANIFEST:&str="https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Spark-Repositories.json";
+const COMMUNITY_MANIFEST:&str="https://raw.githubusercontent.com/Nyx-Asteria/Spark-Desktop/Custom-Manifests/Spark-Repositories.json";
+const LEGACY_COMMUNITY_MANIFEST:&str="https://raw.githubusercontent.com/Nyx-Asteria/HMG-API-Utilities/Custom-Manifests/Spark-Repositories.json";
+// Only migrate our exact former catalog URL; other user-provided origins are untouched.
+fn canonical_community_origin(url:&str)->&str{if url==LEGACY_COMMUNITY_MANIFEST{COMMUNITY_MANIFEST}else{url}}
 #[tauri::command]
 pub fn preview_manifest(data:String)->Result<Vec<Source>,String>{decode_import(data.as_bytes())}
 #[tauri::command]
 pub fn import_manifest(store:tauri::State<'_,SourceStore>,data:String,origin:Option<String>)->Result<Vec<Source>,String>{
     let mut incoming=decode_import(data.as_bytes())?;
-    let origin=origin.as_deref().map(manifest_url).transpose()?.map(|u|u.to_string());
+    let origin=origin.as_deref().map(|u|manifest_url(canonical_community_origin(u.trim()))).transpose()?.map(|u|u.to_string());
     for s in &mut incoming{
      let (_,issues)=distribution_rules(s);
      if !issues.is_empty(){return Err(issues.join("; "))}
@@ -335,7 +338,7 @@ fn merge_linked_manifest(old:&Source,mut fresh:Source)->Result<Source,String>{
  if !old.imported_snapshot||old.manifest_origin.is_none()||old.key!=fresh.key{return Err("Manifest origin or repository identity mismatch".into())}
  let (_,issues)=distribution_rules(&fresh);
  if !issues.is_empty(){return Err(issues.join("; "))}
- fresh.enabled=old.enabled;fresh.name=old.name.clone();fresh.manifest_origin=old.manifest_origin.clone();
+ fresh.enabled=old.enabled;fresh.name=old.name.clone();fresh.manifest_origin=old.manifest_origin.as_deref().map(|u|canonical_community_origin(u).to_string());
  fresh.default_branch=old.default_branch.clone();fresh.pushed_at=old.pushed_at.clone();
  fresh.preferences=old.preferences.clone();fresh.preferences.retain(|id,_|fresh.packages.iter().any(|p|&p.id==id));
  fresh.discovery=old.discovery.as_ref().map(|d|{
@@ -1062,4 +1065,14 @@ fn transfer_candidate(state:&State,request:&PlanRequest,global_preference:&str)-
         alternatives.push((Incoming{filename,id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),bytes:c.bytes as u64,intent:if preferred.as_deref()==Some(r.tag_name.as_str()){Intent::AddPreferred}else{Intent::AddHistorical},supersedes:None},origin));
     }
     Ok(alternatives)
+}
+
+#[cfg(test)]
+mod renamed_catalog_tests{
+ use super::*;
+ #[test]fn exact_legacy_catalog_migrates_without_redirects(){
+  assert_eq!(canonical_community_origin(LEGACY_COMMUNITY_MANIFEST),COMMUNITY_MANIFEST);
+  assert_eq!(canonical_community_origin(COMMUNITY_MANIFEST),COMMUNITY_MANIFEST);
+  let unrelated="https://example.com/HMG-API-Utilities/Custom-Manifests/Spark-Repositories.json";assert_eq!(canonical_community_origin(unrelated),unrelated);
+ }
 }
