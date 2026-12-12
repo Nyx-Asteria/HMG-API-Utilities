@@ -262,6 +262,28 @@ pub(crate) fn reclaim_completed(dir:&Path)->Result<u64,String>{
 pub(crate) struct StoredTransaction{dir:PathBuf,pub id:String,pub intent:IntentRecord,pub payload:InventoryPayload}
 impl StoredTransaction{
  pub(crate) fn completed(&self)->Result<bool,String>{is_complete(&self.dir,&self.id)}
+ // A cleanup permit is separate from completion. It is persisted only
+ // after compaction proved the stage contains no remaining payload.
+ pub(crate) fn authorize_stage_cleanup(&self)->Result<(),String>{
+  if !self.completed()?{return Err("Transaction not durably completed".into())}
+  let bytes=format!("SPARK stage cleanup v1\n{}\n",self.id).into_bytes();
+  let held=crate::destination::HeldDirectory::open(&self.dir)?;
+  let name=format!("{}.cleanup",self.id);
+  match crate::publication::observe(&held.path().join(&name),&digest(&bytes),bytes.len() as u64){
+   crate::transaction::Observed::Exact=>Ok(()),
+   crate::transaction::Observed::Missing=>crate::publication::relative_create(&held,&name,&bytes,&digest(&bytes),&mut ||held.check()),
+   _=>Err("Invalid cleanup permit; preserved".into())
+  }
+ }
+ pub(crate) fn stage_cleanup_authorized(&self)->Result<bool,String>{
+  if !self.completed()?{return Ok(false)}
+  let bytes=format!("SPARK stage cleanup v1\n{}\n",self.id).into_bytes();
+  match crate::publication::observe(&self.dir.join(format!("{}.cleanup",self.id)),&digest(&bytes),bytes.len() as u64){
+   crate::transaction::Observed::Exact=>Ok(true),
+   crate::transaction::Observed::Missing=>Ok(false),
+   _=>Err("Invalid cleanup permit; preserved".into())
+  }
+ }
  pub(crate) fn read_package(&self,index:usize)->Result<Vec<u8>,String>{
   let e=self.intent.entries.get(index).ok_or("Unknown stored package")?;
   read_exact(&self.dir,&e.sha256,e.bytes)

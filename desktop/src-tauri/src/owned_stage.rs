@@ -88,9 +88,19 @@ impl OwnedStage{
   for e in fs::read_dir(self.path()).map_err(|e|e.to_string())?{
    if e.map_err(|e|e.to_string())?.file_name()!=MARKER{return Err("Completed stage still contains recovery evidence".into())}
   }
+  stored.authorize_stage_cleanup()?;
   let bytes=marker(&self.id);
   publication::relative_remove_verified(&self.held,MARKER,&digest(&bytes),bytes.len() as u64,&mut ||destination.check())?;
   crate::inventory_route::remove_empty_stage(destination.root(),self.held)
+ }
+ // An interruption after marker deletion leaves an empty directory.
+ // Only the prior durable local cleanup permit authorizes its removal.
+ pub(crate) fn resume_empty_cleanup(destination:&Destination,stored:&StoredTransaction)->Result<bool,String>{
+  if !stored.stage_cleanup_authorized()?{return Ok(false)}
+  let Some(path)=crate::inventory_route::stage_path(destination.root(),&name(&stored.id)?)? else{return Ok(true)};
+  let stage=HeldDirectory::open(&path)?;
+  if fs::read_dir(stage.path()).map_err(|e|e.to_string())?.next().is_some(){return Ok(false)}
+  crate::inventory_route::remove_empty_stage(destination.root(),stage)?;Ok(true)
  }
  pub(crate) fn path(&self)->&Path{self.held.path()}
  pub(crate) fn held(&self)->&HeldDirectory{&self.held}
@@ -150,6 +160,24 @@ mod tests{
   assert!(stage.path().join(MARKER).exists());
   stage.compact_completed(&d,&stored).unwrap();
   assert_eq!(fs::read(d.updates().unwrap().path().join("a.zip")).unwrap(),b"package");
+ }
+ #[test]fn interrupted_cleanup_requires_durable_permit(){
+  let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();
+  let stored=fixture(local.path());let d=Destination::open(t.path()).unwrap();
+  let stage=OwnedStage::create(&d,&stored).unwrap();
+  let path=stage.path().to_owned();drop(stage);
+  recovery_store::mark_complete(local.path(),&stored.id).unwrap();
+  fs::remove_file(path.join(MARKER)).unwrap();
+  assert!(!OwnedStage::resume_empty_cleanup(&d,&stored).unwrap());
+  assert!(path.exists());
+  stored.authorize_stage_cleanup().unwrap();
+  fs::write(path.join("foreign"),b"keep").unwrap();
+  assert!(!OwnedStage::resume_empty_cleanup(&d,&stored).unwrap());
+  assert_eq!(fs::read(path.join("foreign")).unwrap(),b"keep");
+  fs::remove_file(path.join("foreign")).unwrap();
+  assert!(OwnedStage::resume_empty_cleanup(&d,&stored).unwrap());
+  assert!(!path.exists());
+  assert!(OwnedStage::resume_empty_cleanup(&d,&stored).unwrap());
  }
  #[test]fn existing_unmarked_directory_is_never_adopted(){
   let t=tempfile::tempdir().unwrap();let local=tempfile::tempdir().unwrap();let stored=fixture(local.path());
