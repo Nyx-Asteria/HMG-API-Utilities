@@ -43,7 +43,7 @@ impl OwnedStage{
 
   let updates=destination.updates().ok_or("Missing completed updates directory")?;
   for e in &stored.intent.entries{publication::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}
-  publication::relative_verify(destination.root(),"SPARK-Inventory.json",&stored.intent.next_inventory_sha256,stored.payload.next.len() as u64)?;
+  crate::inventory_route::InventoryRoute::open(destination.root())?.verify(&stored.intent.next_inventory_sha256,stored.payload.next.len() as u64)?;
   // No pending object is eligible for cleanup, even if its bytes match.
   for entry in fs::read_dir(self.path()).map_err(|e|e.to_string())?{
    let n=entry.map_err(|e|e.to_string())?.file_name();
@@ -64,7 +64,7 @@ impl OwnedStage{
   let updates=destination.updates().ok_or("Missing completed updates")?;
   let final_hash=digest(final_bytes);
   let mut guard=||{self.check(destination)?;self.review_entries(stored)?;
-   publication::relative_verify(destination.root(),"SPARK-Inventory.json",&final_hash,final_bytes.len() as u64)?;
+   crate::inventory_route::InventoryRoute::open(destination.root())?.verify(&final_hash,final_bytes.len() as u64)?;
    for e in &stored.intent.entries{publication::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}Ok(())};
   guard()?;
   // Only exact named owned files are reclaimed. Missing means already reclaimed.

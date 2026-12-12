@@ -342,16 +342,8 @@ pub(crate) fn publish_initial_inventory(j:&Journal,stage:&Path,updates:&Path,roo
 // with the exact original backup and local intent/payload. No auto-delete.
 // Caller must ensure exclusive directory/volume ownership and validate schema.
 pub(crate) fn inventory_path(root:&Path)->Result<Option<std::path::PathBuf>,String>{
- directory(root)?;
- let mut found=None;
- for e in fs::read_dir(root).map_err(|e|e.to_string())?{
-  let e=e.map_err(|e|e.to_string())?;
-  if e.file_name().to_string_lossy().eq_ignore_ascii_case("SPARK-Inventory.json"){
-   if found.is_some(){return Err("Ambiguous inventory filename".into())}
-   found=Some(e.path());
-  }
- }
- Ok(found)
+ let held=crate::destination::HeldDirectory::open(root)?;
+ crate::inventory_route::inventory_location(&held)
 }
 pub(crate) fn verify_finals(j:&Journal,updates:&Path)->Result<(),String>{
  directory(updates)?;
@@ -374,15 +366,16 @@ pub(crate) fn commit_inventory(record:&IntentRecord,payload:&InventoryPayload,st
  commit_inventory_held(record,payload,&stage,&updates,&root,guard)
 }
 pub(crate) fn commit_inventory_held(record:&IntentRecord,payload:&InventoryPayload,held_stage:&crate::destination::HeldDirectory,held_updates:&crate::destination::HeldDirectory,held_root:&crate::destination::HeldDirectory,guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
- let stage=held_stage.path();let updates=held_updates.path();let root=held_root.path();
- let mut check=||{guard()?;held_stage.check()?;held_updates.check()?;held_root.check()?;if !held_root.same_volume(held_stage)||!held_root.same_volume(held_updates){return Err("Transaction crosses filesystem boundary".into())}Ok(())};
+ let stage=held_stage.path();
+ let route=crate::inventory_route::InventoryRoute::open(held_root)?;
+ let mut check=||{guard()?;route.check()?;held_stage.check()?;held_updates.check()?;held_root.check()?;if !held_root.same_volume(held_stage)||!held_root.same_volume(held_updates){return Err("Transaction crosses filesystem boundary".into())}Ok(())};
  let guard=&mut check;
  payload.validate(record)?;
  let j=record.model();let next_hash=&record.next_inventory_sha256;let next_size=payload.next.len() as u64;
  guard()?;directory(stage)?;verify_finals_held(&j,held_updates)?;
  let backup=stage.join("inventory.previous");
  let pending=stage.join("inventory.part");
- let current=inventory_path(root)?;
+ let current=route.current()?;
  let backup_state=match &payload.previous{
   Some(b)=>observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),b.len() as u64),
   None=>match fs::symlink_metadata(&backup){Err(e) if e.kind()==io::ErrorKind::NotFound=>Observed::Missing,_=>Observed::Different}
@@ -405,21 +398,21 @@ pub(crate) fn commit_inventory_held(record:&IntentRecord,payload:&InventoryPaylo
  if pending_state==Observed::Missing{relative_create(held_stage,"inventory.part",&payload.next,next_hash,guard)?;}
  guard()?;verify_finals_held(&j,held_updates)?;
  if let (Some(old),Some(path))=(&payload.previous,&current){
-  if inventory_path(root)?.as_ref()!=Some(path)||observe(path,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory changed before backup".into())}
+  if route.current()?.as_ref()!=Some(path)||observe(path,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory changed before backup".into())}
   vacant(stage,"inventory.previous")?;
   guard()?;
   let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid inventory filename")?;
-  relative_publish(held_root,name,held_stage,"inventory.previous",record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64,guard)?;
+  relative_publish(route.dir(),name,held_stage,"inventory.previous",record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64,guard)?;
   guard()?;
   if observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory backup readback failed; recovery required".into())}
-  relative_sync(held_root)?;relative_sync(held_stage)?;
+  relative_sync(route.dir())?;relative_sync(held_stage)?;
  }
  guard()?;verify_finals_held(&j,held_updates)?;
  if let Some(old)=&payload.previous{
   if observe(&backup,record.previous_inventory_sha256.as_deref().unwrap(),old.len() as u64)!=Observed::Exact{return Err("Original inventory backup missing; recovery required".into())}
  }
- relative_publish(held_stage,"inventory.part",held_root,"SPARK-Inventory.json",next_hash,next_size,guard)?;
- Ok(())
+ relative_publish(held_stage,"inventory.part",route.dir(),route.filename(),next_hash,next_size,guard)?;
+ route.verify(next_hash,next_size)
 }
 #[cfg(test)]
 mod tests{
@@ -446,6 +439,25 @@ mod tests{
  fn intent(j:&Journal,previous:Option<&[u8]>,next:&[u8])->(IntentRecord,InventoryPayload){
   use crate::transaction_journal::FileIntent;
   (IntentRecord{retirements:vec![],schema_version:1,volume_id:j.volume_id.clone(),root:j.root.clone(),capacity:j.capacity,destination_snapshot:digest(b"scan"),entries:j.entries.iter().map(|e|FileIntent{filename:e.filename.clone(),sha256:e.sha256.clone(),bytes:e.bytes,package_id:"example".into(),version:"1".into(),locked:true}).collect(),previous_inventory_sha256:previous.map(digest),next_inventory_sha256:digest(next)},InventoryPayload{previous:previous.map(|b|b.to_vec()),next:next.to_vec()})
+ }
+ #[test]fn managed_inventory_commit_and_interrupted_backup(){
+  let (d,j,s,u)=fixture();let root=crate::destination::HeldDirectory::open(d.path()).unwrap();
+  let layout=crate::inventory_route::initialize(&root).unwrap();
+  let target=layout.inventory_dir().path().join(crate::inventory_route::INVENTORY);
+  fs::write(&target,b"old").unwrap();
+  let (r,payload)=intent(&j,Some(b"old"),b"new");
+  stage_package(&j,0,&s,b"package",&mut ok).unwrap();publish_package(&j,0,&s,&u,&mut ok).unwrap();
+  // Simulate interruption after moving the original inventory out.
+  fs::rename(&target,s.join("inventory.previous")).unwrap();
+  fs::write(s.join("inventory.part"),b"new").unwrap();
+  commit_inventory(&r,&payload,&s,&u,d.path(),&mut ok).unwrap();
+  assert_eq!(fs::read(&target).unwrap(),b"new");
+  assert_eq!(fs::read(s.join("inventory.previous")).unwrap(),b"old");
+  assert!(!d.path().join("SPARK-Inventory.json").exists());
+  commit_inventory(&r,&payload,&s,&u,d.path(),&mut ok).unwrap();
+  fs::write(d.path().join("SPARK-Inventory.json"),b"foreign").unwrap();
+  assert!(commit_inventory(&r,&payload,&s,&u,d.path(),&mut ok).is_err());
+  assert_eq!(fs::read(&target).unwrap(),b"new");
  }
  #[test]fn existing_inventory_preserved_and_committed(){
   let (d,j,s,u)=fixture();let root=d.path();let p=root.join("SPARK-Inventory.json");fs::write(&p,b"old").unwrap();

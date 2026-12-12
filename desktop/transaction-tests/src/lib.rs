@@ -21,3 +21,6 @@ mod owned_stage;
 
 #[path = "../../src-tauri/src/limits.rs"]
 mod limits;
+
+#[path = "../../src-tauri/src/inventory_route.rs"]
+mod inventory_route;
