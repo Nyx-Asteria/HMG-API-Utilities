@@ -274,7 +274,7 @@ function drawCollections(){
    const open=()=>{activeCollection=c.name;drawCollections();};identity.onclick=open;row.onclick=e=>{if(!e.target.closest("button,.install-tooltip"))open();};right.className="collection-list-actions";right.append(el("span",c.members.length+" package"+(c.members.length===1?"":"s")),collectionInstall(c));row.append(identity,right);root.append(row);
   }return;
  }
- const back=el("button","All collections"),edit=el("button","Edit collection"),remove=el("button","Delete collection"),add=el("button","Add packages");
+ const back=el("button","All collections"),edit=packageActionIcon("edit","Edit collection"),remove=el("button","Delete collection"),add=el("button","Add packages");
  back.onclick=()=>{activeCollection=null;drawCollections();};
  edit.disabled=remove.disabled=add.disabled=collectionBusy;
  edit.onclick=async()=>{const identity=await collectionIdentity("Edit collection",group);if(identity&&await saveCollectionChange(gs=>{requireUniqueCollection(gs,identity.name,group.name);Object.assign(gs.find(c=>c.name===group.name),identity);})){activeCollection=identity.name;drawCollections();}};
@@ -352,7 +352,7 @@ function drawSources(){
   if(s.discovery&&["format_unknown","mapping_error","no_assets","release_error"].includes(s.discovery.status))icons.append(diagnosticIcon("error",s.discovery.message));
   if(refreshingSource===s.key){const progress=el("progress");progress.className="repository-progress";progress.setAttribute("aria-label","Refreshing "+s.name);icons.append(progress);}
   const artIndicator=diagnosticIcon("warning","Artwork retrieval warnings");artIndicator.classList.add("artwork-failure-indicator");artIndicator.hidden=true;icons.append(artIndicator);toggle.append(arrow,identity,icons);
-  const edit=el("button","Edit"),remove=el("button","Remove");edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.className="source-remove";remove.onclick=async()=>{if(await confirmAction("Remove repository","Remove "+s.key+" from SPARK? Local repository files and USB packages will be preserved.","Remove"))sourceAction("change_source",{key:s.key,action:"remove"});};
+  const edit=packageActionIcon("edit","Edit repository "+s.key),remove=el("button","Remove");edit.disabled=remove.disabled=sourceBusy;edit.onclick=()=>openBuilder(s.key);remove.className="source-remove";remove.onclick=async()=>{if(await confirmAction("Remove repository","Remove "+s.key+" from SPARK? Local repository files and USB packages will be preserved.","Remove"))sourceAction("change_source",{key:s.key,action:"remove"});};
   header.append(toggle,edit,remove);row.append(header);
   const body=el("div");body.className="source-diagnostics";
   const bodyId="source-diagnostics-"+Array.from(s.key).map(c=>c.codePointAt(0).toString(16)).join("-");body.id=bodyId;toggle.setAttribute("aria-controls",bodyId);
@@ -1001,6 +1001,9 @@ function packageActionIcon(kind,label,state=""){
  if(kind==="lock"){
   path("M7 11V7a5 5 0 0 1 10 0v4","lock-shackle");path("M5 11h14v10H5z","lock-body");path("M12 15v2","lock-keyhole");
   path("M20 3h2m-1-1v2","lock-unknown");
+ }else if(kind==="edit"){
+  path("M4 20c2-4 4-4 6-1s4 3 6 0 3-2 5-1","edit-ink-line");
+  path("M5 16l-1 5 5-1L21 8l-4-4zM14 7l4 4","edit-pen");
  }else{
   path("M6 8l1 13h10l1-13M10 11v6m4-6v6","trash-body");path("M4 6h16M9 6V3h6v3","trash-lid");
  }

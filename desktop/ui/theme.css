@@ -265,3 +265,18 @@ label:has(>input[type=checkbox]:disabled){cursor:default}
 .lock-action[data-pending="true"] .lock-keyhole{stroke:currentColor}
 .lock-state-label{font-size:12px;color:var(--muted);white-space:nowrap}
 .usb-package-card:has(.lock-action[data-lock-state="locked"]:not([data-pending="true"])) .lock-state-label{color:var(--locked-ink)}
+
+/* Phase 4: reversible bottom-up accent fill and pen-drawn line.
+   The darkened fill retains the theme hue and white-ink contrast. */
+:root{--edit-fill:color-mix(in srgb,var(--accent) 57%,#000)}
+:root[data-theme=hyundai_light]{--edit-fill:var(--accent)}
+.edit-action{color:var(--accent);background:var(--panel);transition:color 320ms ease,border-color 320ms ease}
+.edit-action::before{content:"";position:absolute;inset:0;background:var(--edit-fill);clip-path:inset(100% 0 0);transition:clip-path 400ms cubic-bezier(.22,1,.36,1);pointer-events:none;z-index:0}
+.edit-action .edit-ink-line{stroke-dasharray:26;stroke-dashoffset:26;opacity:0;transition:stroke-dashoffset 400ms cubic-bezier(.22,1,.36,1),opacity 180ms ease}
+.edit-action .edit-pen{transform-box:fill-box;transform-origin:center;transition:transform 400ms cubic-bezier(.22,1,.36,1)}
+.edit-action:not(:disabled):is(:hover,:focus-visible){background:var(--panel);border-color:var(--accent);color:white}
+.edit-action:not(:disabled):is(:hover,:focus-visible)::before{clip-path:inset(0)}
+.edit-action:not(:disabled):is(:hover,:focus-visible) .edit-ink-line{stroke-dashoffset:0;opacity:1}
+.edit-action:not(:disabled):is(:hover,:focus-visible) .edit-pen{transform:translate(2px,-3px) rotate(-9deg)}
+.edit-action:disabled{color:var(--muted);background:var(--panel);border-color:var(--line)}
+@media(prefers-reduced-motion:reduce){.edit-action,.edit-action::before,.edit-action .edit-ink-line,.edit-action .edit-pen{transition:none}}

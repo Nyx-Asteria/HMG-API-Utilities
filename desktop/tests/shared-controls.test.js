@@ -20,3 +20,10 @@ assert.match(css,/\.lock-action:not\(\[data-lock-state="unknown"\]\) \.lock-unkn
 const app=fs.readFileSync(path.join(__dirname,"../ui/app.js"),"utf8");
 assert.match(app,/lock\.dataset\.pending=String\(pending\)/);
 assert.match(app,/pending\?\(value\?"Locking…":"Unlocking…"\)/);
+
+assert.match(css,/\.edit-action::before\{[^}]*clip-path:inset\(100% 0 0\)[^}]*400ms cubic-bezier\(\.22,1,\.36,1\)/);
+assert.match(css,/\.edit-action:not\(:disabled\):is\(:hover,:focus-visible\)::before\{clip-path:inset\(0\)\}/);
+assert.match(css,/\.edit-action \.edit-ink-line\{[^}]*stroke-dashoffset:26/);
+assert.match(css,/\.edit-action:not\(:disabled\):is\(:hover,:focus-visible\) \.edit-ink-line\{stroke-dashoffset:0/);
+assert.match(app,/packageActionIcon\("edit","Edit collection"\)/);
+assert.match(app,/packageActionIcon\("edit","Edit repository "\+s\.key\)/);
