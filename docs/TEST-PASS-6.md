@@ -1,6 +1,6 @@
 # SPARK — Test Pass 6 acceptance
 
-Status: preparation; **no portable artifact published yet**. Record the exact candidate commit, workflow run, artifact URL and checksum after successful final build. Do not use an earlier test build. Do not create a public release/tag for this pass.
+Status: final portable candidate triggered; **no portable artifact verified yet**. Record the exact candidate commit, workflow run, artifact URL and checksum after successful final build. Do not use an earlier test build. Do not create a public release/tag for this pass.
 
 ## Setup
 
@@ -50,7 +50,7 @@ Status: preparation; **no portable artifact published yet**. Record the exact ca
 - Phase 8 community review: frontend 48998525079 passed.
 - Phase 9 taxonomy: frontend 48999049065 and native 48999049016 passed.
 - Phase 9 dedicated log pages: frontend 48999460617 passed.
-- Phase 9 bounded viewer and navigation: frontend 48999688142 passed at original 400-line/65,536-unit budget. Increased budget needs candidate CI verification.
+- Phase 9 bounded viewer and navigation: frontend 48999688142 passed at original 400-line/65,536-unit budget. Increased 2,000-line/524,288-unit budget passed frontend 49000049486.
 - Physical timing, animation and rendering performance are unmeasured. Real previous diagnostic ZIP was not re-opened during these commits; synthetic fixtures reflect documented filenames/structure.
 - Final candidate build and artifact: pending. Do not treat this matrix as results.
 

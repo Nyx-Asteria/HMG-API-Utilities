@@ -1,4 +1,5 @@
 name: Windows portable test build
+# Test Pass 6 candidate: all feature phases implemented; final release-mode validation.
 on:
   push:
     branches: ['main']
