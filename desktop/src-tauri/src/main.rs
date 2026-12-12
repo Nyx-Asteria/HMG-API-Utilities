@@ -25,9 +25,9 @@ mod collections;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-struct Settings { schema_version: u32, theme: String, display_mode: String, catalog_sort: String, #[serde(default, skip_serializing)] release_preference: Option<String> }
+struct Settings { schema_version: u32, theme: String, display_mode: String, catalog_sort: String, locked_version_policy: transfer_plan::LockedPolicy, #[serde(default, skip_serializing)] release_preference: Option<String> }
 impl Default for Settings {
-    fn default() -> Self { Self { schema_version: 1, theme: "kia".into(), display_mode: "icons".into(), catalog_sort: "alphabetical".into(), release_preference: None } }
+    fn default() -> Self { Self { schema_version: 1, theme: "kia".into(), display_mode: "icons".into(), catalog_sort: "alphabetical".into(), locked_version_policy: transfer_plan::LockedPolicy::Ask, release_preference: None } }
 }
 impl Settings {
     fn validate(&self) -> Result<(), String> {
@@ -112,7 +112,7 @@ mod tests {
     #[test] fn round_trip() {
         let dir = tempfile::tempdir().unwrap(); let p = dir.path().join("settings.json");
         assert_eq!(read_settings(&p).unwrap(), Settings::default());
-        let mut s = Settings::default(); s.theme = "genesis".into();
+        let mut s = Settings::default(); s.theme = "genesis".into(); s.locked_version_policy=transfer_plan::LockedPolicy::Skip;
         write_settings(&p, &s).unwrap(); assert_eq!(read_settings(&p).unwrap(), s);
         s.theme = "kia".into(); write_settings(&p, &s).unwrap(); assert_eq!(read_settings(&p).unwrap(), s);
     }

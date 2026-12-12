@@ -28,3 +28,7 @@ assert(!deletion.includes("confirmAction("),"Explicit package deletion must not 
 assert(deletion.includes("reconcileDeletion")&&deletion.includes("confirmed:true"),"Deletion rechecks selection and retains native authority");
 assert(app.includes("confirmUsbInstall(resumed)"),"Interrupted installation still requires recovery review");
 console.log("Explicit operation authorization and nonmodal success checks passed");
+
+assert(html.includes('id="locked-version-policy"'));
+assert(normal.includes("locked_review_token")&&normal.includes("lockedOverride"),"Ask answer must bind to native review");
+assert(normal.includes("skipped_locked")&&normal.includes("skipNotice"),"Skipped updates remain visible");

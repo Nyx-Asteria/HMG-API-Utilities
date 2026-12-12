@@ -1,13 +1,13 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const invoke = window.__TAURI__?.core?.invoke;
-let state = {schema_version:1,theme:"kia",display_mode:"icons",catalog_sort:"alphabetical"};
+let state = {schema_version:1,theme:"kia",display_mode:"icons",catalog_sort:"alphabetical",locked_version_policy:"ask"};
 let busy = false, ready = false;
 function render(){
   document.documentElement.dataset.theme=state.theme;
-  $("theme").value=state.theme; $("view").value=state.display_mode;
+  $("theme").value=state.theme; $("view").value=state.display_mode; $("locked-version-policy").value=state.locked_version_policy||"ask";
   $("hub-sort").value=state.catalog_sort||"alphabetical"; $("hub-view").value=state.display_mode; $("catalog").dataset.mode=state.display_mode;
-  for(const id of ["theme","view","hub-view","hub-sort"]) $(id).disabled=busy||!ready;
+  for(const id of ["theme","view","hub-view","hub-sort","locked-version-policy"]) $(id).disabled=busy||!ready;
 }
 const main=document.querySelector("main"), pageStack=[], pageScroll=new Map();
 let activePage="hub",mainReturn=null,usbTab="packages",usbFolder="";
@@ -91,7 +91,7 @@ $("open-repos").addEventListener("click",()=>navigate("repos"));
 function hubTab(collections){$("packages").setAttribute("aria-pressed",String(!collections));$("collections").setAttribute("aria-pressed",String(collections));$("package-empty").hidden=collections;$("collection-empty").hidden=!collections; drawCatalog();}
 $("packages").addEventListener("click",()=>hubTab(false));
 $("collections").addEventListener("click",()=>hubTab(true));
-for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","display_mode"],["hub-sort","catalog_sort"]]) $(id).addEventListener("change",e=>change(key,e.target.value));
+for(const [id,key] of [["theme","theme"],["view","display_mode"],["hub-view","display_mode"],["hub-sort","catalog_sort"],["locked-version-policy","locked_version_policy"]]) $(id).addEventListener("change",e=>change(key,e.target.value));
 (async()=>{render();try{if(!invoke)throw Error("Desktop runtime required");state=await invoke("load_settings");ready=true;$("status").textContent="Ready";}catch(e){$("status").textContent="Settings unavailable: "+String(e);}render();queueMicrotask(drawCatalog);})();
 
 let sources=[], sourceBusy=false, sourceReady=false;
@@ -811,7 +811,19 @@ async function prepareInstall(items,updateContext=null){
   showInstallProgress("Checking dependencies, downloading and rehearsing installation");
   report("Checking dependencies and verifying package bytes…");
   
-  const plan=await invoke("prepare_usb_recovery",{id:v.id,root:v.root,requests,updateTargets:updateContext?.targets||[]});
+  const args={id:v.id,root:v.root,requests,updateTargets:updateContext?.targets||[]};
+  let plan=await invoke("prepare_usb_recovery",args);
+  if(plan.locked_decisions?.length){
+   hideInstallProgress();
+   const detail=plan.locked_decisions.map(d=>d.id+" → "+d.version+"\n"+d.locked_files.join(", ")).join("\n\n");
+   const policy=await chooseModal("Locked older versions",detail+"\n\nKeeping both preserves locked files. Head-unit handling of multiple versions is not verified.",[{label:"Keep both versions",value:"keep_both"},{label:"Skip affected updates",value:"skip"}],"Continue");
+   if(!policy){report("Installation canceled · No USB files written");return;}
+   showInstallProgress("Revalidating locked-version decision");
+   plan=await invoke("prepare_usb_recovery",{...args,lockedOverride:{policy,token:plan.locked_review_token}});
+   if(plan.locked_decisions?.length)throw Error("Locked-version decision changed; retry.");
+  }
+  const skipped=plan.steps?.filter(s=>s.action==="skipped_locked").length||0;
+  const skipNotice=skipped?" · "+skipped+" locked update"+(skipped===1?"":"s")+" skipped":"";
   if(plan.recovery_id){
    const review=await invoke("review_usb_install",{id:v.id,root:v.root,recoveryId:plan.recovery_id});
    hideInstallProgress();
@@ -821,7 +833,7 @@ async function prepareInstall(items,updateContext=null){
    writeStarted=true;
    const result=await runUsbInstall(v,review.recovery_id);
    hideInstallProgress();
-   if(result==="complete"){completedVolume=await publishUSBCompletion(v)?v:null;for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("USB installation verified · "+(v.label||v.root));}
+   if(result==="complete"){completedVolume=await publishUSBCompletion(v)?v:null;for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("USB installation verified · "+(v.label||v.root)+skipNotice);}
    else{
     report("Installation paused");
     await installResult("Installation paused","Some packages may already be on the USB. Resume from USB Library.");
@@ -829,7 +841,7 @@ async function prepareInstall(items,updateContext=null){
      const resumed=await invoke("review_usb_recovery",{id:v.id,root:v.root,recoveryId:review.recovery_id});
      if(await confirmUsbInstall(resumed)){
       const outcome=await runUsbInstall(v,resumed.recovery_id);
-      hideInstallProgress();if(outcome==="complete"){completedVolume=await publishUSBCompletion(v)?v:null;for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}}report(outcome==="complete"?"USB installation verified":"Installation paused");
+      hideInstallProgress();if(outcome==="complete"){completedVolume=await publishUSBCompletion(v)?v:null;for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}}report(outcome==="complete"?"USB installation verified"+skipNotice:"Installation paused");
       if(outcome!=="complete")await installResult("Installation paused","Resume from USB Library when ready.");
      }
     }
@@ -839,9 +851,9 @@ async function prepareInstall(items,updateContext=null){
   {
    hideInstallProgress();
    const blockers=plan.blockers||[];
-   const alreadyPresent=!blockers.length&&plan.steps?.length>0&&plan.steps.every(x=>["already_present","duplicate_request"].includes(x.action));
+   const alreadyPresent=!blockers.length&&plan.steps?.length>0&&plan.steps.every(x=>["already_present","duplicate_request","skipped_locked"].includes(x.action));
    report(alreadyPresent?"Packages already on USB":"Installation blocked · No USB files written");
-   if(alreadyPresent){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report("Selected packages already on USB · No changes needed");}
+   if(alreadyPresent){for(const r of requests){const k=SparkSelection.key(r.repository,r.packageId);selected.delete(k);selectedReleases.delete(k);}report(skipped?"No files written"+skipNotice:"Selected packages already on USB · No changes needed");}
    else await installResult("Installation blocked",blockers.length?blockers.join("\n\n"):"No packages were copied to USB. Installation preparation did not return a usable transaction.");
    return;
   }

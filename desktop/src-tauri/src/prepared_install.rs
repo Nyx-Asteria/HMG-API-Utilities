@@ -102,7 +102,7 @@ pub(crate) fn bind(volume:&Volume,snapshot:&str,previous:Option<Vec<u8>>,incomin
   let expected:Vec<_>=retirements.iter().filter(|e|e.package_id==i.id).map(|e|e.filename.clone()).collect();
   if expected!=step.retire_after_verified_commit{return Err("Retirement targets differ from reviewed plan".into())}
   match step.action.as_str(){
-   "already_present"|"duplicate_request"=>continue,
+   "already_present"|"duplicate_request"|"skipped_locked"=>continue,
    "copy"=>{},
    _=>return Err("Cannot prepare a blocked transfer".into()),
   }

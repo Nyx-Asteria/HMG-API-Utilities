@@ -642,6 +642,8 @@ pub(crate) struct TransferPreview{
  staged:Vec<crate::staging::StagedSummary>,
  prepared:Option<crate::prepared_install::PreparedSummary>,
  recovery_id:Option<String>,
+ locked_decisions:Vec<crate::transfer_plan::LockedDecision>,
+ locked_review_token:Option<String>,
  #[serde(skip)] inventory_digest:Option<String>,
  #[serde(skip)] stage_allowed:bool,
  #[serde(skip)] volume:Volume,
@@ -663,20 +665,23 @@ fn destination_snapshot(entries:&[Entry],warnings:&[String],metadata:&usb_invent
 #[derive(Clone,serde::Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub(crate) struct UpdateTarget{repository:String,package_id:String,filename:String,sha256:String}
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct LockedOverride{policy:crate::transfer_plan::LockedPolicy,token:String}
 #[tauri::command]
 pub async fn preview_usb_transfer(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:Option<bool>,update_targets:Option<Vec<UpdateTarget>>)->Result<TransferPreview,String>{
- prepare_transfer(&store,&settings,id,root,requests,verify_bytes.unwrap_or(false),None,update_targets.unwrap_or_default()).await
+ prepare_transfer(&store,&settings,id,root,requests,verify_bytes.unwrap_or(false),None,update_targets.unwrap_or_default(),None).await
 }
 // Explicit preparation only; never writes to selected USB. No frontend
 // invocation until the owner-facing installation confirmation is integrated.
 #[tauri::command]
-pub async fn prepare_usb_recovery(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,update_targets:Option<Vec<UpdateTarget>>)->Result<TransferPreview,String>{
- prepare_transfer(&store,&settings,id,root,requests,true,Some(recovery.inner().clone()),update_targets.unwrap_or_default()).await
+pub async fn prepare_usb_recovery(store:tauri::State<'_,crate::sources::SourceStore>,settings:tauri::State<'_,crate::Store>,recovery:tauri::State<'_,std::sync::Arc<crate::recovery_store::AppRecovery>>,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,update_targets:Option<Vec<UpdateTarget>>,locked_override:Option<LockedOverride>)->Result<TransferPreview,String>{
+ prepare_transfer(&store,&settings,id,root,requests,true,Some(recovery.inner().clone()),update_targets.unwrap_or_default(),locked_override).await
 }
-async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::Store,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:bool,recovery:Option<std::sync::Arc<crate::recovery_store::AppRecovery>>,update_targets:Vec<UpdateTarget>)->Result<TransferPreview,String>{
- use crate::transfer_plan::{Existing,Lock,plan};
+async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::Store,id:String,root:String,requests:Vec<crate::sources::PlanRequest>,verify_bytes:bool,recovery:Option<std::sync::Arc<crate::recovery_store::AppRecovery>>,update_targets:Vec<UpdateTarget>,locked_override:Option<LockedOverride>)->Result<TransferPreview,String>{
+ use crate::transfer_plan::{Existing,Lock,LockedPolicy,plan_with_skips,locked_decisions};
  if requests.is_empty()||requests.len()>crate::limits::PACKAGES{return Err("Select between 1 and 256 package releases".into())}
- let _=settings;
+ let policy=crate::read_settings(&settings.0.lock().map_err(|e|e.to_string())?)?.locked_version_policy;
  let preference="latest";
  let (incoming,resolved)=crate::sources::transfer_candidates(store,&requests,&preference)?;
  let mut planning_incoming=incoming.clone();
@@ -720,7 +725,20 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   }
   // Allow coexistence only for explicit updates. The head unit's handling of
   // multiple versions is not established; ordinary installs stay conservative.
-  let mut result=plan(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",!update_indices.is_empty());
+  let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
+  let decisions=locked_decisions(&existing,&planning_incoming,&update_indices);
+  // Bind an Ask answer to exact volume, destination snapshot, candidate hashes
+  // and update targets. A changed review cannot silently reuse the answer.
+  let review_bytes=serde_json::to_vec(&(&current.id,&current.root,current.capacity,&snapshot,planning_incoming.iter().map(|i|(&i.id,&i.version,&i.sha256,&i.filename)).collect::<Vec<_>>(),update_targets.iter().map(|t|(&t.repository,&t.package_id,&t.filename,&t.sha256)).collect::<Vec<_>>())).map_err(|e|e.to_string())?;
+  let token=edit_digest(&review_bytes);
+  let effective=match locked_override{
+   Some(answer) if policy==LockedPolicy::Ask&&answer.token==token&&answer.policy!=LockedPolicy::Ask=>answer.policy,
+   Some(_)=>return Err("Locked-version review changed; retry the update".into()),
+   None=>policy,
+  };
+  let needs_choice=effective==LockedPolicy::Ask&&!decisions.is_empty();
+  let skip:std::collections::HashSet<_>=if effective==LockedPolicy::Skip{decisions.iter().map(|d|d.index).collect()}else{std::collections::HashSet::new()};
+  let mut result=plan_with_skips(&existing,&planning_incoming,current.free,complete,metadata.status!="invalid",!update_indices.is_empty(),&skip);
   for (i,step) in result.steps.iter_mut().enumerate(){
    if !update_indices.contains(&i)&&step.action=="copy"&&existing.iter().any(|e|e.id.as_deref()==Some(step.id.as_str())){
     result.blockers.push(format!("{}: ordinary installation cannot introduce an unreviewed second build",step.id));step.action="blocked".into();
@@ -729,17 +747,16 @@ async fn prepare_transfer(store:&crate::sources::SourceStore,settings:&crate::St
   }
   // An already-present replacement cannot grant a new retirement permit.
   retirements.retain(|e|result.steps.iter().any(|s|s.id==e.package_id&&s.action=="copy"));
-  let selected:Vec<_>=resolved.iter().map(|r|r.review_package()).collect();
+  let selected:Vec<_>=resolved.iter().enumerate().filter(|(i,_)|!skip.contains(i)).map(|(_,r)|r.review_package()).collect();
   let usb:Vec<_>=entries.iter().filter(|e|!retirements.iter().any(|x|x.filename==e.filename)).filter_map(|e|e.package.as_ref()).map(|c|crate::dependency_review::Package{
    id:c.id.clone(),version:c.version.clone(),sha256:c.sha256.clone(),origin:None,requires:c.requires.clone(),conflicts:c.conflicts.clone(),selected:false
   }).collect();
   let dependencies=crate::dependency_review::review(&selected,&usb);
   for f in &dependencies{if f.blocking{result.blockers.push(format!("{}: {} — {}",f.owner,f.relation,f.message));}}
-  let stage_allowed=result.blockers.is_empty()&&raw_inventory.is_ok();
+  let stage_allowed=!needs_choice&&result.blockers.is_empty()&&raw_inventory.is_ok();
   if raw_inventory.is_err(){result.blockers.push("USB inventory could not be read safely.".into());}
-  let snapshot=destination_snapshot(&entries,&warnings,&metadata)?;
   let inventory_digest=if stage_allowed{use sha2::{Sha256,Digest};raw_inventory?.map(|b|format!("{:x}",Sha256::digest(b)))}else{None};
-  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,recovery_id:None,inventory_digest,stage_allowed,volume:current,snapshot,destination,retirements})
+  Ok::<_,String>(TransferPreview{plan:result,resolved,dependencies,staged:vec![],prepared:None,recovery_id:None,locked_decisions:if needs_choice{decisions}else{vec![]},locked_review_token:if needs_choice{Some(token)}else{None},inventory_digest,stage_allowed,volume:current,snapshot,destination,retirements})
  }).await.map_err(|e|e.to_string())??;
  if verify_bytes&&preview.stage_allowed{
   let indices:Vec<_>=preview.plan.steps.iter().enumerate().filter(|(_,s)|s.action=="copy").map(|(i,_)|i).collect();
