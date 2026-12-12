@@ -144,8 +144,8 @@
  // Bound each displayed page by characters and lines, including pathological single-line logs.
  function logPageRanges(content){
   const ranges=[];let start=0;
-  while(start<content.length){let end=start,lines=0;const limit=Math.min(content.length,start+65536);
-   while(end<limit&&lines<400){const newline=content.indexOf("\n",end);if(newline<0||newline>=limit){end=limit;break;}end=newline+1;lines++;}
+  while(start<content.length){let end=start,lines=0;const limit=Math.min(content.length,start+524288);
+   while(end<limit&&lines<2000){const newline=content.indexOf("\n",end);if(newline<0||newline>=limit){end=limit;break;}end=newline+1;lines++;}
    if(end<content.length&&end>start&&/[\uD800-\uDBFF]/.test(content[end-1])&&/[\uDC00-\uDFFF]/.test(content[end]))end--;
    ranges.push([start,end]);start=end;
   }return ranges.length?ranges:[[0,0]];
