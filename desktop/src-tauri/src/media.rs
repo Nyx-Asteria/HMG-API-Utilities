@@ -376,15 +376,17 @@ fn compact_edit(d:&crate::destination::Destination,stage:&crate::destination::He
  recovery.remove_edit_under_lock(name,&bytes)
 }
 fn commit_edit_inventory(d:&crate::destination::Destination,stage:&crate::destination::HeldDirectory,prior:Option<&[u8]>,next:&[u8],guard:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
- let current=crate::publication::inventory_path(d.root().path())?;
+ let route=crate::inventory_route::InventoryRoute::open(d.root())?;
+ let mut checked=||{guard()?;route.check()};let guard=&mut checked;
+ let current=route.current()?;
  if usb_inventory::read_exact(d.root().path())?.as_deref()!=prior{return Err("Inventory changed before edit; preserve receipt".into())}
  let next_hash=edit_digest(next);
  crate::publication::relative_create(stage,"inventory.part",next,&next_hash,guard)?;
  if let Some(old)=prior{
   let name=current.as_ref().and_then(|p|p.file_name()).and_then(|n|n.to_str()).ok_or("Original inventory missing")?;
-  crate::publication::relative_publish(d.root(),name,stage,"inventory.previous",&edit_digest(old),old.len() as u64,guard)?;
- }else if crate::publication::inventory_path(d.root().path())?.is_some(){return Err("Inventory appeared during edit".into())}
- crate::publication::relative_publish(stage,"inventory.part",d.root(),usb_inventory::FILENAME,&next_hash,next.len() as u64,guard)?;
+  crate::publication::relative_publish(route.dir(),name,stage,"inventory.previous",&edit_digest(old),old.len() as u64,guard)?;
+ }else if route.current()?.is_some(){return Err("Inventory appeared during edit".into())}
+ crate::publication::relative_publish(stage,"inventory.part",route.dir(),route.filename(),&next_hash,next.len() as u64,guard)?;
  if usb_inventory::read_exact(d.root().path())?.as_deref()!=Some(next){return Err("Inventory edit readback failed; receipt preserved".into())}
  Ok(())
 }
@@ -505,7 +507,8 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
  let updates=d.updates().ok_or("Missing updates directory")?;
  let next_hash=edit_digest(&receipt.next);usb_inventory::parse(&receipt.next)?;
  if let Some(old)=&receipt.prior{usb_inventory::parse(old)?;}
- let current=p::inventory_path(d.root().path())?;
+ let route=crate::inventory_route::InventoryRoute::open(d.root())?;
+ let current=route.current()?;
  let next_present=current.as_ref().is_some_and(|x|p::observe(x,&next_hash,receipt.next.len() as u64)==Observed::Exact);
  let prior_present=match &receipt.prior{Some(old)=>current.as_ref().is_some_and(|x|p::observe(x,&edit_digest(old),old.len() as u64)==Observed::Exact),None=>current.is_none()};
  let backup=match &receipt.prior{Some(old)=>p::observe(&stage.path().join("inventory.previous"),&edit_digest(old),old.len() as u64),None=>Observed::Missing};
@@ -520,7 +523,7 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
   return Ok(if execute{"Completed edit cleanup verified"}else{"Remove verified temporary files from a completed edit"}.into())
  }
  if completion!=Observed::Missing{return Err("Edit completion marker is damaged".into())}
- let mut guard=||{d.check()?;stage.check()};
+ let mut guard=||{d.check()?;stage.check()?;route.check()};
  for (i,e) in receipt.targets.iter().enumerate(){
   let original=p::observe(&updates.path().join(&e.filename),&e.sha256,e.bytes);
   let retired=p::observe(&stage.path().join(format!("retired-{i:03}.package")),&e.sha256,e.bytes);
@@ -533,9 +536,9 @@ fn recover_edit(d:&crate::destination::Destination,v:&Volume,recovery:&crate::re
  if expected_action!=Some(action){return Err("Recovery action changed since review; review again".into())}
  if !next_present{
   if receipt.operation=="delete"{for (i,e) in receipt.targets.iter().enumerate(){let name=format!("retired-{i:03}.package");if p::observe(&stage.path().join(&name),&e.sha256,e.bytes)==Observed::Exact{p::relative_publish(&stage,&name,updates,&e.filename,&e.sha256,e.bytes,&mut guard)?;}}}
-  if !prior_present{let old=receipt.prior.as_ref().ok_or("Missing original inventory")?;p::relative_publish(&stage,"inventory.previous",d.root(),usb_inventory::FILENAME,&edit_digest(old),old.len() as u64,&mut guard)?;}
+  if !prior_present{let old=receipt.prior.as_ref().ok_or("Missing original inventory")?;p::relative_publish(&stage,"inventory.previous",route.dir(),route.filename(),&edit_digest(old),old.len() as u64,&mut guard)?;}
   if usb_inventory::read_exact(d.root().path())?!=receipt.prior{return Err("Restored inventory differs".into())}
- }else{p::relative_verify(d.root(),usb_inventory::FILENAME,&next_hash,receipt.next.len() as u64)?;}
+ }else{route.verify(&next_hash,receipt.next.len() as u64)?;}
  complete_edit(&stage,&mut guard)?;
  if let Err(e)=compact_edit(d,&stage,recovery,&receipt,true){eprintln!("[Warning] Completed recovered edit retained: {e}");}
  Ok(if next_present{"Edit finalized"}else{"Original packages restored"}.into())
@@ -582,6 +585,18 @@ pub async fn inspect_usb_volume(id:String,root:String)->Result<Inventory,String>
 #[cfg(test)]
 mod tests{
  use super::*;
+ #[test]fn managed_edit_commit_preserves_exact_backup(){
+  let t=tempfile::tempdir().unwrap();let d=crate::destination::Destination::open(t.path()).unwrap();
+  let layout=crate::usb_layout::initialize(d.root()).unwrap();
+  let old=br#"{"schemaVersion":1,"builds":[]}"#;
+  let next=br#"{"schemaVersion":1,"builds":[{"filename":"a.zip","id":"a","version":"1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","locked":true}]}"#;
+  fs::write(layout.inventory_dir().path().join(crate::usb_layout::INVENTORY),old).unwrap();
+  let stage=layout.transactions_dir().create_child("fixture").unwrap();
+  commit_edit_inventory(&d,&stage,Some(old),next,&mut ||d.check()).unwrap();
+  assert_eq!(usb_inventory::read_exact(d.root().path()).unwrap().as_deref(),Some(next.as_slice()));
+  assert_eq!(fs::read(stage.path().join("inventory.previous")).unwrap(),old);
+  assert!(!d.root().path().join(usb_inventory::FILENAME).exists());
+ }
  #[test]fn usb_log_paths_are_bounded_and_relative(){
   let d=tempfile::tempdir().unwrap();let p=d.path().join("NCPU_logs");fs::create_dir(&p).unwrap();fs::write(p.join("NCPU_Session_1_Short"),b"test").unwrap();
   assert!(log_path(d.path(),"NCPU_logs/NCPU_Session_1_Short").is_ok());
@@ -812,9 +827,10 @@ pub(crate) fn retirement_phase(d:&crate::destination::Destination,stage:&crate::
  let updates=d.updates().ok_or("Missing updates directory")?;let held=stage.held();
  let final_bytes=usb_inventory::retirement_inventory(intent,&stored.payload)?;
  let final_hash=edit_digest(&final_bytes);let append_hash=&intent.next_inventory_sha256;let append_size=stored.payload.next.len() as u64;
- let mut guard=||{stage.check(d)?;stage.review_entries(stored)?;for e in &intent.entries{p::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}Ok(())};
+ let route=crate::inventory_route::InventoryRoute::open(d.root())?;
+ let mut guard=||{route.check()?;stage.check(d)?;stage.review_entries(stored)?;for e in &intent.entries{p::relative_verify(updates,&e.filename,&e.sha256,e.bytes)?;}Ok(())};
  guard()?;
- let current=p::inventory_path(d.root().path())?;
+ let current=route.current()?;
  let old_backup=p::observe(&stage.path().join("retirement.inventory.previous"),append_hash,append_size);
  let pending=p::observe(&stage.path().join("retirement.inventory.part"),&final_hash,final_bytes.len() as u64);
  if matches!(old_backup,Observed::Different|Observed::Unreadable)||matches!(pending,Observed::Different|Observed::Unreadable){return Err("Unexpected retirement inventory; preserve for review".into())}
@@ -842,12 +858,12 @@ pub(crate) fn retirement_phase(d:&crate::destination::Destination,stage:&crate::
   }
   if append_present{
    let name=current.as_ref().and_then(|x|x.file_name()).and_then(|x|x.to_str()).ok_or("Missing appended inventory")?;
-   p::relative_publish(d.root(),name,held,"retirement.inventory.previous",append_hash,append_size,&mut guard)?;
+   p::relative_publish(route.dir(),name,held,"retirement.inventory.previous",append_hash,append_size,&mut guard)?;
   }
-  p::relative_publish(held,"retirement.inventory.part",d.root(),usb_inventory::FILENAME,&final_hash,final_bytes.len() as u64,&mut guard)?;
+  p::relative_publish(held,"retirement.inventory.part",route.dir(),route.filename(),&final_hash,final_bytes.len() as u64,&mut guard)?;
  }
  guard()?;
- p::relative_verify(d.root(),usb_inventory::FILENAME,&final_hash,final_bytes.len() as u64)?;
+ route.verify(&final_hash,final_bytes.len() as u64)?;
  for (i,e) in intent.retirements.iter().enumerate(){
   p::relative_verify(held,&format!("retired-{i:03}.package"),&e.sha256,e.bytes)?;
   match fs::symlink_metadata(updates.path().join(&e.filename)){
