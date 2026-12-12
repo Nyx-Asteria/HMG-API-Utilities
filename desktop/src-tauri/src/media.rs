@@ -20,15 +20,22 @@ fn discover()->Result<Vec<Volume>,String>{
  cmd.creation_flags(0x08000000).args(["-NoProfile","-NonInteractive","-Command",r#"
  $ErrorActionPreference='Stop'
  [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
- $rows=@(Get-Disk | Where-Object {$_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem} | ForEach-Object {
-   $disk=$_
-   Get-Partition -DiskNumber $disk.Number | Where-Object {$_.DriveLetter} | ForEach-Object {
-     $v=Get-Volume -DriveLetter $_.DriveLetter
-     if ($v.FileSystem -eq 'exFAT' -and $v.UniqueId) {
-       [pscustomobject]@{id=[string]$v.UniqueId;root=([string]$_.DriveLetter+':\');label=[string]$v.FileSystemLabel;filesystem=[string]$v.FileSystem;capacity=[uint64]$v.Size;free=[uint64]$v.SizeRemaining}
-     }
+ # Query each storage provider once, then join by disk number and drive letter.
+ # Keep the same USB / non-system / exFAT / UniqueId eligibility rules.
+ $disks=@(Get-Disk | Where-Object {$_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem})
+ $rows=@()
+ if ($disks.Count -gt 0) {
+   $numbers=@($disks | ForEach-Object {$_.Number})
+   $parts=@(Get-Partition | Where-Object {$_.DriveLetter -and $numbers -contains $_.DiskNumber})
+   if ($parts.Count -gt 0) {
+     $volumes=@(Get-Volume | Where-Object {$_.DriveLetter -and $_.FileSystem -eq 'exFAT' -and $_.UniqueId})
+     $rows=@(foreach ($part in $parts) {
+       foreach ($v in @($volumes | Where-Object {$_.DriveLetter -eq $part.DriveLetter})) {
+         [pscustomobject]@{id=[string]$v.UniqueId;root=([string]$part.DriveLetter+':\');label=[string]$v.FileSystemLabel;filesystem=[string]$v.FileSystem;capacity=[uint64]$v.Size;free=[uint64]$v.SizeRemaining}
+       }
+     })
    }
- })
+ }
  ConvertTo-Json -InputObject $rows -Compress
  "#]);
  serde_json::from_slice(&output(cmd)?).map_err(|e|format!("Invalid Windows volume response: {e}"))
@@ -66,7 +73,9 @@ fn discover()->Result<Vec<Volume>,String>{
 #[cfg(not(any(target_os="windows",target_os="linux")))]
 fn discover()->Result<Vec<Volume>,String>{Err("Unsupported media platform".into())}
 fn select_volume(id:&str,root:&str)->Result<Volume,String>{
- let volumes=discover()?;
+ select_discovered_volume(&discover()?,id,root)
+}
+fn select_discovered_volume(volumes:&[Volume],id:&str,root:&str)->Result<Volume,String>{
  let mut matches=volumes.iter().filter(|v|v.id==id);
  let v=matches.next().ok_or("Selected USB volume disconnected or changed")?;
  if matches.next().is_some()||v.root!=root||!v.filesystem.eq_ignore_ascii_case("exfat")||volumes.iter().filter(|x|x.root.eq_ignore_ascii_case(root)).count()!=1{return Err("USB volume identity or mount location ambiguous".into())}
@@ -577,6 +586,17 @@ mod tests{
   for bad in ["../outside.txt","/outside.txt","C:/outside.txt","NCPU_logs/../outside.txt","NCPU_logs//a.txt","NCPU_logs/a.zip"]{assert!(log_path(d.path(),bad).is_err());}
  }
  #[test]fn bounded_test_delay(){assert_eq!(test_delay_ms(None),0);assert_eq!(test_delay_ms(Some("invalid")),0);assert_eq!(test_delay_ms(Some("3000")),3000);assert_eq!(test_delay_ms(Some("999999")),10000);}
+ #[test]fn discovery_selection_rejects_ambiguous_and_changed_mounts(){
+  let a=Volume{id:"a".into(),root:"F:\\".into(),label:"USB".into(),filesystem:"exFAT".into(),capacity:100,free:50};
+  assert_eq!(select_discovered_volume(&[a.clone()],"a",&a.root).unwrap(),a);
+  assert!(select_discovered_volume(&[],"a",&a.root).is_err());
+  assert!(select_discovered_volume(&[a.clone(),a.clone()],"a",&a.root).is_err());
+  let mut b=a.clone();b.id="b".into();b.root="f:\\".into();
+  assert!(select_discovered_volume(&[a.clone(),b],"a",&a.root).is_err());
+  assert!(select_discovered_volume(&[a.clone()],"a","G:\\").is_err());
+  let mut b=a.clone();b.filesystem="NTFS".into();
+  assert!(select_discovered_volume(&[b],"a",&a.root).is_err());
+ }
  #[test]fn volume_identity(){let a=Volume{id:"a".into(),root:"/mnt/usb".into(),label:"USB".into(),filesystem:"exFAT".into(),capacity:100,free:50};let mut b=a.clone();b.free=20;assert!(same_volume(&a,&b));b.id="b".into();assert!(!same_volume(&a,&b));}
  #[test]fn snapshot_detects_change(){let d=tempfile::tempdir().unwrap();let p=d.path().join("HMGAPI/updates");fs::create_dir_all(&p).unwrap();let (a,w)=scan(d.path()).unwrap();let m=usb_inventory::read(d.path());let old=destination_snapshot(&a,&w,&m).unwrap();fs::write(p.join("unrelated.txt"),b"x").unwrap();let (b,w)=scan(d.path()).unwrap();assert_ne!(old,destination_snapshot(&b,&w,&m).unwrap());}
  #[test]fn tree_detects_external_changes(){let d=tempfile::tempdir().unwrap();let (_,_,a,_)=tree_snapshot(d.path()).unwrap();fs::create_dir(d.path().join("NCPU_logs")).unwrap();fs::write(d.path().join("NCPU_logs/session.txt"),b"log").unwrap();let (rows,limited,b,_)=tree_snapshot(d.path()).unwrap();assert!(!limited);assert_ne!(a,b);assert!(rows.iter().any(|r|r.path=="NCPU_logs/session.txt"&&!r.directory&&r.bytes==3));}
