@@ -96,3 +96,12 @@ assert(normal.includes('const completedRequests=requests.filter')&&normal.includ
  assert(app.includes('usbTab="packages";selectUSBTab("packages")'),"Reentry must not overwrite remembered contents scroll");
  console.log("Community manifest review and USB reentry contracts passed");
 }
+
+{
+ const from=app.indexOf("let logTab="),to=app.indexOf("function logArtwork",from),nav=app.slice(from,to);
+ assert(nav.includes("usbLogPage={node,category,volume:usbKey(v),scroll:main.scrollTop"),"USB detail has separate volume-bound navigation state");
+ assert(nav.includes('main.append(node);main.scrollTop=0')&&nav.includes("main.scrollTop=page.scroll"),"Open at top and restore library scroll");
+ assert(app.includes('if(activePage==="usb"){closeUSBLogPage();return;}'),"Window back closes USB detail first");
+ assert(app.includes("if(group.files.length>1){for(const e of group.files)"),"No redundant single-file tab");
+ console.log("Dedicated USB log page navigation contracts passed");
+}
